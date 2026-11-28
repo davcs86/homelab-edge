@@ -270,7 +270,7 @@ Limits `authelia` 128m and `lldap` 128m (about twice the observed peak; owner, 2
 | `david_admin` | `commsgun`, `happybabytracker` | commsgun's imported admin row and happybabytracker's admin principal, each by "Link SSO" from the local admin login |
 | `natalia` | `happybabytracker` | a new parent: the admin creates her and sends an invite she redeems by SSO |
 
-The admin creates them in lldap's UI during P1, each with a unique email; nothing about them goes into the repo. `david`,
+The admin creates them in lldap's UI, each with a unique email (`natalia` in P6, before her invite; § 12); nothing about them goes into the repo. `david`,
 `david_admin` and `david_claude` use separate browser profiles (decision 24).
 
 ## 8. Lifecycles (`sso.md` carries the steps)
@@ -315,7 +315,7 @@ existing logins unaffected. Sender `auth@<domain>` (a `commsgun_senders` entry);
 | P3 xstockstrat prod | P2 | Same checks on prod |
 | P4 webhooks-mcp | C1/C4 amended + shipped | In `static+oauth` both kinds of client work; then `oauth`: unauthenticated `POST /mcp` → 401 with `resource_metadata`; wrong audience → 401; a token without the `webhooks-mcp` scope → 403; a person removed from `sso_people` is refused within 5 min (§ 4.11) |
 | P5 commsgun | change shipped; threat-model pass (commsgun § 13 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | S16 against the real listener; the P5 Gatus probes green; a reset email arrives through the SMTP listener over STARTTLS; SSO login completes; a person outside `commsgun` refused; in `both` with Authelia stopped the local login works; disabling a user ends their session; old private name 404 |
-| P6 happybabytracker | change shipped; threat-model pass (happybabytracker § 18 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | the P6 Gatus probes green; `natalia` redeems an invite by SSO and lands on her kids; `david` links his parent row; `david_admin` reaches the admin area by SSO; in `both` with Authelia stopped the local admin login works; an outsider is refused |
+| P6 happybabytracker | create `natalia` in lldap (§ 7 groups); change shipped; threat-model pass (happybabytracker § 18 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | the P6 Gatus probes green; `natalia` redeems an invite by SSO and lands on her kids; `david` links his parent row; `david_admin` reaches the admin area by SSO; in `both` with Authelia stopped the local admin login works; an outsider is refused |
 
 ## 11. Spike items
 - **S1** `resource` parameter accepted. **S2** JWT access tokens with scopes (`scp` array on v4.39.28, 345 spike (b)) and `aud`. **S3** custom scopes. **S4** group re-check on
@@ -379,9 +379,30 @@ existing logins unaffected. Sender `auth@<domain>` (a `commsgun_senders` entry);
   deployed `auth.public`, before any app is wired;
 - `docker compose -p authelia-spike down -v` at the end, and its output recorded here.
 
+**P1 record (2026-11-28, deployed edge, `main` after #133 `7888350` and #134 `4f7d6ef`; every check as `david`, Q13).**
+No `sub`, email, address or token is recorded: "equal" means the values matched, compared by the owner.
+
+| Check | Observed | Consequence |
+|---|---|---|
+| Task 0 Step 2 (memory, ports) | 1196 of 1962 MiB available with today's containers (about 400 MiB in all); 9091 and 17170 free; `python3-yaml` candidate `6.0.3-1build1` | § 6 holds (≥ 400 MiB after the two 128m limits); the package is pinned and held (#134) |
+| CI and deploy | #133 and #134 merged with CI green; deploy runs #74–#79 green except #78, which failed by design (Step 9). Each logged the ensure and reconcile summaries, "the portal answers on its public name", "the portal's discovery names its public issuer exactly", and health `pass` | — |
+| Verify (Step 5) | run #68 green. `backup-now` journal: `happybabytracker`, `authelia`, `lldap` and `commsgun` each `database: integrity ok`, then `restore drill OK`. External SSO step: issuer exact, JWKS 1 key, lldap from outside `000`. Only warning: the expected `xstockstrat unreachable` (#137). Gatus `authelia-public`, `authelia-discovery`, `authelia-jwks`, `lldap-private` green (owner) | backup and drill cover the three new databases (decision 17) |
+| Step 6 / Q12 (first `sub`) | a portal login plus TOTP enrolment minted no `sub` (export: "no data to export"); the first OIDC authorization (`xstockstrat-staging-mcp-claude`, `resource=…/agent`) minted it; deploy #75: `copied_to_lldap: [david]`, lldap `sso-sub` equal to the export | the `sub` is minted at the first OIDC authorization; the wipe check started from there |
+| Step 7 (save) | Authelia stopped, `db.sqlite3` saved (no `-wal`/`-shm` present), Authelia restarted | — |
+| Step 8 (wipe, restore) | after the volume wipe, deploy #76: `added_to_authelia: [david]`, fresh export equal to the saved value; after the exact restore (`recovery.md` shape), deploy #77 had nothing to act on, export equal, `david` logged in with his existing TOTP; temporary files removed | a `sub` survives an Authelia DB wipe (§ 4.7) |
+| Step 9 (mismatch) | lldap `sso-sub` set to another v4 UUID: deploy #78 failed at "Stop on a failed sub reconcile" with `mismatched: [david]`, Authelia kept serving (no digest change, Q7); saved value restored: deploy #79 green (`mismatched: []`), export and lldap both equal | a mismatched `sub` fails the deploy |
+| S1 | access token `typ` `at+jwt`, `alg` `RS256`, `iss` exactly the portal, `aud` `["https://xstockstrat-staging.public.<domain>/agent"]` (`resource` honoured), scopes the four `xstockstrat.*` plus `offline_access`, 3600 s, refresh token issued | P2's resource server checks `aud` against its `/agent` URL |
+| S5 | consent page shown, then the redirect to `https://claude.ai/api/mcp/auth_callback` with a code (blocked in DevTools), exchanged with `curl` | the real connector end to end is P2 |
+| S7 | `POST /api/firstfactor` from outside with `X-Forwarded-For: 203.0.113.9`: Authelia logged the client's real address, never the spoofed one; a nonexistent username logs only "user not found" with the input and the address | regulation keys on Caddy's single XFF entry (EDGE-02) |
+| S15 | Caddy's `public.access.log`, per minute: 600 `POST /api/oidc/token` from the staging VM's source got `400` (empty request) and the 601st got `429` from Authelia's `openid_connect_token` limiter (its response carries Authelia's CSP and Permissions-Policy plus `Via`), not from Caddy's `authelia_backchannel` zone; further bursts keep it tripped; 0 `429` in the 24 h before the test. Prod VM not tested (the VM is down) | the limiter works as Q16 sets it; re-measure the prod VM in P3 and real load in P2 |
+| S15, open finding | bursts of new connections from the home LAN are reset by the home LAN router, not the edge: at 5 parallel connections about 60% of connects fail (curl exit 7 in 5–18 ms); the edge got every SYN, answered each with a SYN-ACK and sent 0 RSTs; the VM received the SYN-ACKs at TTL 50 and RSTs at TTL 63, i.e. from its first-hop gateway with the edge's address spoofed. Sequential: 20 of 20 succeed. Turning off the router's "Port Scan and DoS Protection" changed nothing; NETGEAR Armor is the next suspect (owner to test) | re-check under the real P2 logins |
+| S18 | from `edge_default`, `edge_commsgun` and `edge_happybabytracker`, discovery via `host-gateway` returns issuer `https://auth.public.<domain>` exactly | P4–P6 `extra_hosts` work as designed |
+| Notes | Caddy's `*.public` access log is the file `/var/log/caddy/public.access.log`, not stdout (no runbook says otherwise); `sso_sync.py`'s `unchanged` counts the `sso_people` members lldap returned that nothing was done for | — |
+
 ## 12. Open
 
-- The admin creates the four people in lldap's UI during P1.
+- `david`, `david_admin` and `david_claude` were created in lldap during P1; `natalia` is deferred to P6 (owner,
+  2026-11-28) and is created before her invite.
 
 ## 13. Handoff: work per repo
 
