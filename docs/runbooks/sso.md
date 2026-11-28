@@ -211,7 +211,7 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    (Docker's exec events record argv, not env). The logout ends every lldap UI session of `admin` open at that moment.
 5. `edge-sso-sync reconcile`: `storage migrate up`, an export, then for each `sso_people` member (usernames case-insensitive):
    a `sub` only in Authelia is copied to lldap (`copied_to_lldap`), one only in lldap is added to Authelia
-   (`added_to_authelia`), equal ones are left (`unchanged`). Two different values, an lldap value that is not a
+   (`added_to_authelia`), equal ones are left (`unchanged` counts the `sso_people` members nothing was done for). Two different values, an lldap value that is not a
    version-4 UUID, or one `sub` for two usernames, are `mismatched`: nothing is written for anyone and the deploy stops (§ 9.5).
 6. "Start the stack" starts Authelia if it is not running.
 7. Authelia restarts when `configuration.yml` differs from the last applied one (portal sessions end, § 8); then the deploy
