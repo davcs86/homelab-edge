@@ -94,15 +94,17 @@ reconnect each one afterwards (§ 6).
 ## 6. xstockstrat cutover (once per environment)
 
 Gates before the first `both` (xstockstrat 345 design § 6); each is a hard stop:
-- the login zones cover `POST /accounts/api/sso/confirm` (SSO spec § 4.3), pinned in `caddy-routing-test.sh`;
+- the login zones cover `POST /accounts/api/sso/confirm` (SSO spec § 4.3): in `Caddyfile.j2` `public_routes` for both
+  xstockstrat sites, sharing one counter with `POST /api/auth/login`, pinned in `caddy-routing-test.sh`;
 - spike S17 shows a fresh `auth_time` on `prompt=login` + `max_age=1`;
 - the web client is registered with `openid profile email` and the claims policy (SSO spec § 4.6);
-- the seeded admin row has the owner's password (step 1).
+- the seeded admin row has the owner's password (step 1; staging met 2026-11-28);
+- `identity/jwt.access_ttl_seconds` is at least 660 (default 900): Link SSO refuses to start below it (xstockstrat feature 370).
 
 1. Before the first SSO login, the seeded admin row (`admin@localhost`, `services/xstockstrat-identity/migrations/002_seed_admin.up.sql`)
    gets the owner's password with `manage-users.py reset-password` if it is not known.
 2. In that environment's config set `ui/oidc.issuer`, `ui/oidc.client_id`, `ui/oidc.client_secret` (copied from the edge's
-   SOPS), `ui/oidc.mcp_client_id` and `ui/oidc.mcp_client_id_readonly` (the Claude.ai clients), and `agent/oidc.issuer` (empty in `oidc`, the agent answers 503), then
+   SOPS), `ui/oidc.mcp_client_id` and `ui/oidc.mcp_client_id_readonly` (the Claude.ai clients), and `agent/oidc.issuer` (the same issuer; empty or invalid, every `oidc` MCP call answers 503), then
    `manage-users.py set-auth-mode both --environment <production|staging> --reason …` (345 FR-17). xstockstrat's own
    runbook, `docs/runbooks/authelia-sso-cutover.md` (added by 345), has the exact steps. From here until step 4, MCP
    connectors use the built-in OAuth server.
