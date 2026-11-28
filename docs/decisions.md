@@ -12,7 +12,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **Caddy uses host networking** so rate limits and the tailnet split see real client IPs. Upstreams resolve via
   MagicDNS (`100.100.100.100`); the edge itself runs with `--accept-dns=false`.
 - **Login hardening is upstream's gap.** xstockstrat login has no lockout or MFA; the Caddy limits (5/min, 30/h per
-  IP on `POST /api/auth/login`) are the only brute-force control until the app adds them.
+  IP, one counter over `POST /api/auth/login` and the Link SSO confirmation `POST /accounts/api/sso/confirm`) are the
+  only brute-force control until the app adds them.
 - **Access logs** of the `*.public` and `*.private` sites drop every query, `Referer` and `Location` (Known traps); `hs`'s
   drops the OAuth `code`, `state`, `txn`, `agent_cb` and `code_verifier` values. Caddy redacts credential headers.
 - **Monitoring is Gatus**: public probes resolve through 1.1.1.1 (what the internet sees), home probes through
