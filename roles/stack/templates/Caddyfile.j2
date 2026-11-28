@@ -148,11 +148,11 @@
 			events {{ ratelimit.register.events }}
 			ipv6_prefix 64
 		}
-		# Login has no lockout or MFA upstream; these two zones are the only brute-force control.
+		# Password POSTs (login, Link SSO confirm) have no lockout or MFA upstream; these two zones are the only brute-force control.
 		zone {args[1]}_login {
 			match {
 				method POST
-				path /api/auth/login
+				path /api/auth/login /accounts/api/sso/confirm
 			}
 			key {remote_host}
 			window {{ ratelimit.login.window }}
@@ -162,7 +162,7 @@
 		zone {args[1]}_login_hourly {
 			match {
 				method POST
-				path /api/auth/login
+				path /api/auth/login /accounts/api/sso/confirm
 			}
 			key {remote_host}
 			window {{ ratelimit.login_hourly.window }}
