@@ -140,6 +140,13 @@ for _ in 1 2 3 4 5 6; do codes+="$(req "$app_host" -X POST -d '{}' "$u/api/auth/
 expect "login rate limit (5/min) triggers 429" "200 200 200 200 200 429" "$codes"
 
 expect "login body over cap"                   "413"                              "$(req2 "$app_host" -X POST --data-binary "@$work/big" "$u/api/auth/login")"
+codes=""
+for _ in 1 2 3; do codes+="$(req "$app_host" --interface 127.0.0.8 -X POST -d '{}' "$u/api/auth/login" | cut -c1-3) "; done
+for _ in 1 2 3; do codes+="$(req "$app_host" --interface 127.0.0.8 -X POST -d '{}' "$u/accounts/api/sso/confirm" | cut -c1-3) "; done
+expect "Link confirm shares the login zone (prod)" "200 200 200 200 200 429"    "$codes"
+for _ in 1 2 3 4 5; do req "$app_host" --interface 127.0.0.10 "$u/accounts/api/sso/confirm" >/dev/null; done
+expect "GET on the confirm path is outside the login zone" "200 ui GET /accounts/api/sso/confirm" \
+  "$(req "$app_host" --interface 127.0.0.10 "$u/accounts/api/sso/confirm")"
 
 expect "headscale proxied"                     "200 headscale GET /health"        "$(req "$hs_host" "https://$hs_host/health")"
 expect "headscale API blocked publicly"        "000"                              "$(req "$hs_host" "https://$hs_host/api/v1/node")"
@@ -280,6 +287,11 @@ expect "staging login limit is independent of prod" "200 ui POST /api/auth/login
 expect "unknown public-zone host is 404"       "404"                              "$(req "nope.${staging_host#*.}" "https://nope.${staging_host#*.}/")"
 expect "unknown public-zone host is 404 from the tailnet" "404"                   "$(req "nope.${staging_host#*.}" --interface "$tailnet_ip" "https://nope.${staging_host#*.}/")"
 expect "staging login body over cap"           "413"                              "$(sreq --interface 127.0.0.5 -X POST --data-binary "@$work/big" "$s/api/auth/login")"
+codes=""
+for _ in 1 2 3 4 5 6; do codes+="$(sreq --interface 127.0.0.9 -X POST -d '{}' "$s/accounts/api/sso/confirm" | cut -c1-3) "; done
+expect "staging Link confirm limit (5/min) 429" "200 200 200 200 200 429"       "$codes"
+expect "staging confirm limit is independent of prod" "200 ui POST /accounts/api/sso/confirm" \
+  "$(sreq --interface 127.0.0.8 -X POST -d '{}' "$s/accounts/api/sso/confirm")"
 
 expect "tailnet sees full UI"                  "200 ui GET /trader"               "$(req "$app_host" --interface "$tailnet_ip" "$u/trader")"
 expect "prod tool catalog is private from the tailnet too" "404"                 "$(req "$app_host" --interface "$tailnet_ip" "$u/agent/api/tools")"
