@@ -2,8 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: planning only, blocked on the owner questions below.** Nothing here is executed until the owner answers them
-(`CLAUDE.md` Rule 1). Where an answer changes a task, the task names the question.
+**Status: planning only. The 21 questions below carry working decisions:** each recommendation was adopted on 2026-11-29 on
+the owner's instruction to write the plans with their recommendations and merge them. The owner may still overturn any of
+them; a task that depends on a decision names its question. What only the owner can supply (Q12, Q13, Q15, Q17) stays an
+owner step in Task 0, never a decided value (`CLAUDE.md` Rule 1).
 
 **Goal:** Move happybabytracker from the tailnet-only `happybaby.private.<domain>` to the internet name
 `happybaby.public.<domain>`, wire its UI as an OIDC relying party of the P1 portal, take it from `AUTH_MODE` `local`
@@ -133,9 +135,9 @@ On happybabytracker `main` at `ce4edff`:
 10. **Gatus probes on `/healthz` and `/healthz/api` do not touch the issuer.** The relying party never contacts it at start (hbt spec 13.2 `:835`). Stopping Authelia therefore turns only the three `authelia-*` probes red (`gatus-config.yaml.j2:78-105`).
 11. **The JWKS `TODO(verify)` in `sso.md:260` is resolved for this app by its own spec.** oauth4webapi's cache refetches once it is 300 s old and fails closed (hbt spec `:304-310`). So a rotated key is picked up within 300 s, and no token signed by an unknown `kid` is accepted on a key set older than that. Task 4 records it at `sso.md:260` for happybabytracker only.
 
-## Owner questions (each with a recommendation and its basis)
+## Owner questions and working decisions
 
-| # | Question | Recommendation | Basis |
+| # | Question | Decision (recommended, adopted 2026-11-29; owner may still overturn) | Basis |
 |---|---|---|---|
 | 1 | Run P6 now, before P3 (xstockstrat prod), P4 (webhooks-mcp) and P5 (commsgun)? | **Yes.** No P6 gate names P5 or another phase. Until P5, `natalia`'s reset link and enrolment code come from the file notifier, relayed by the admin | Spec § 10 `:318`; § 9 (`:304`); `sso.md` § 3, § 9.2 |
 | 2 | How is `AUTH_MODE` switched? | **An inventory variable** `happybabytracker_auth_mode` (`local`/`oidc`/`both`) in `main.yml`, always rendered as `AUTH_MODE='<value>'` in `api.env`, with an assert on the three values. Each switch is a one-line PR, CI, merge and **deploy** (`tailnet`). Break-glass is the same path, with no hand edits on the droplet | Rule 5; spec § 3 "Switching mode without a login" (`:94-95`); hbt spec 5.5 `:280` and § 18 residual 6 (`:1035-1036`); EDGE-04 |
@@ -148,15 +150,15 @@ On happybabytracker `main` at `ce4edff`:
 | 9 | Render `OIDC_SCOPES`? | **No.** The app default is `openid profile`, and it reads no email. The client stays registered with `openid profile email`. Never rendered empty (that is refused) | hbt spec 5.5 `:298-300`, 13.2 `:828,838` |
 | 10 | Gatus probe names and shape? | **`happybabytracker-ui-public`** (`/healthz`, keeping the certificate condition) and **`happybabytracker-api-public`** (`/healthz/api`), both group `public` with `<<: *public` as `authelia-public`. Both `-private` probes are removed (EDGE-07). EDGE-10 does not apply: these are not `external-endpoints` | Spec § 4.9 `:209`; `gatus-config.yaml.j2:23,78-85,155-172` |
 | 11 | A `verify.yml` case? | **Yes, a minimal one:** a target `happybaby=happybaby.public.$d`; `/healthz` and `/healthz/api` answer 200 from the runner; `/login` answers 200 | Spec § 4.9 (P1 added verify cases for its new hosts, `:207`); `verify.yml:25-37` |
-| 12 | `natalia`'s **app** account: username, display name, kids and role? | **Owner states each.** Recommended role **`guardian`** on each shared kid, granted by `david` (a guardian) after the admin creates her and **before** she redeems, so she lands on her kids. Nothing about her goes into the repo | Spec § 7 `:271`; hbt spec § 5.2 `:181-195`; `access.go:50` |
+| 12 | `natalia`'s **app** account: username, display name, kids and role? | **Owner supplies the username, display name and kids (Task 0 Step 1).** Decided role: **`guardian`** on each shared kid, granted by `david` (a guardian) after the admin creates her and **before** she redeems, so she lands on her kids. Nothing about her goes into the repo | Spec § 7 `:271`; hbt spec § 5.2 `:181-195`; `access.go:50` |
 | 13 | `natalia`'s **lldap** entry and her first credentials? | **Username `natalia`**, her own unique email, groups `sso_people` and `happybabytracker`. The admin is **present** while she presses "Forgot password" and enrols TOTP or a passkey. The link and code come from the file notifier (relayed by the admin over a trusted channel) or, if P5 is deployed first, by email. Either way, the admin being present closes the "emailed codes alone" residual | Spec § 7 `:271,273`, § 4.10 `:227-228`; `sso.md` § 3, § 9.2 |
 | 14 | Which "outsider" checks? | **Two, with no group change:** (a) **`david_claude`** (holds only `webhooks-mcp`): refused. Either outcome passes: Authelia refuses at the portal without redirecting back (no app session, no UI log line), or it redirects with `error` and the app shows "Single sign-on did not complete" (UI code `idp_error`); (b) **`natalia` before her redemption** (in the group, not linked): **Sign in with SSO** gives `not_linked` | Spec § 7 `:269`, § 4.11 `:233-234`; `callback/+page.server.ts:97-101`; `relying-party.ts:131` |
-| 15 | Is the admin's local password still the SOPS value (no `reset-password` since the import)? | **Owner confirms.** It is needed for the Link SSO re-auth and for the Authelia-stopped login. If it is unknown, run `admin reset-password` first (`happybabytracker.md` § 4 `:146-159`) | hbt spec 5.5 `:255-261`; `cmd/happybabytracker-api/admin.go:25` |
-| 16 | Real-dependency coverage. Today the UI e2e runs against a **stub API** and a **stub issuer** (`ui/e2e/stub-api.ts`, `ui/e2e/stub-issuer.ts`), and the app's `CLAUDE.md` says the UI tests "stay green on a broken contract" (`:22-23`). `scripts/smoke.sh` runs the real images without OIDC. Does its CI cover OIDC against a real issuer? | **It does not.** (a) **Mandatory:** the owner checks in Tasks 5–7 run the real callback, the invite by SSO and the admin link against the deployed portal. (b) **Edge CI (recommended, PR B):** the env test starts the pinned UI and API images with the rendered `ui.env`/`api.env` (fake secrets, `AUTH_MODE` each of the three) and expects `/healthz` 200, which catches every start-up refusal of 13.2 before a deploy. (c) **Optional, in the app repo:** extend `smoke.sh` to run the real API + UI against the stub issuer for SSO login, invite by SSO and link. That is the class of bug P2 found only on real systems | P2 lessons (`IndeterminateDatatype`, the `Role -1` decode); hbt `CLAUDE.md` How to Act 4 |
-| 17 | The origin move: which parents exist today, and who does the push cleanup? | **Owner lists them (count only).** Each existing parent (at least `david`) opens Account → Notifications on the new origin, enables push, deletes the old device's row, and removes the old installed app. Until then each device gets every reminder twice, or none once the old PWA is gone | hbt spec § 15 `:969-972`; `happybabytracker.md:199-204` |
+| 15 | Is the admin's local password still the SOPS value (no `reset-password` since the import)? | **Owner confirms (Task 0 Step 2).** It is needed for the Link SSO re-auth and for the Authelia-stopped login. If it is unknown, run `admin reset-password` first (`happybabytracker.md` § 4 `:146-159`) | hbt spec 5.5 `:255-261`; `cmd/happybabytracker-api/admin.go:25` |
+| 16 | Real-dependency coverage. Today the UI e2e runs against a **stub API** and a **stub issuer** (`ui/e2e/stub-api.ts`, `ui/e2e/stub-issuer.ts`), and the app's `CLAUDE.md` says the UI tests "stay green on a broken contract" (`:22-23`). `scripts/smoke.sh` runs the real images without OIDC. Does its CI cover OIDC against a real issuer? | **It does not.** (a) **Mandatory:** the owner checks in Tasks 5–7 run the real callback, the invite by SSO and the admin link against the deployed portal. (b) **Edge CI (recommended, PR B):** the env test starts the pinned UI and API images with the rendered `ui.env`/`api.env` (fake secrets, `AUTH_MODE` each of the three) and expects `/healthz` 200, which catches every start-up refusal of 13.2 before a deploy. (c) **Not in P6 (owner may ask for it), in the app repo:** extend `smoke.sh` to run the real API + UI against the stub issuer for SSO login, invite by SSO and link. That is the class of bug P2 found only on real systems | P2 lessons (`IndeterminateDatatype`, the `Role -1` decode); hbt `CLAUDE.md` How to Act 4 |
+| 17 | The origin move: which parents exist today, and who does the push cleanup? | **Owner gives the count (Task 0 Step 1).** Each existing parent (at least `david`) opens Account → Notifications on the new origin, enables push, deletes the old device's row, and removes the old installed app. Until then each device gets every reminder twice, or none once the old PWA is gone | hbt spec § 15 `:969-972`; `happybabytracker.md:199-204` |
 | 18 | End state, and the window in `both`? | **End state `oidc`.** `both` lasts only for the two links and the Authelia-stopped check (Task 6). Rollback, or break-glass in an issuer outage, is a Q2 PR to `both` | Spec § 3 `:63-65`; hbt spec § 18 residuals 1, 3 and 6 |
 | 19 | Retire `happybabytracker_admin_username`/`_password` from SOPS and `api.env` now that the import is proven? | **Not in P6.** It is a later edge change, as § 3 says; P6 records the import proof (Task 0 Step 2) | Spec § 3 `:91-93`; hbt spec § 15 `:923-924` |
-| 20 | Where does the P6 record go? Fix the app spec's drift? | **(a)** A homelab-edge follow-up docs PR: the P6 record in spec § 11 and the status in `sso.md`, as in P1/P2. **(b)** An app docs-only PR, at the owner's option, for three points. Its § 15 key names (`happybabytracker_oidc_client_secret`, `:928`) differ from the edge's `authelia_client_secret_happybabytracker`. § 5.5 and § 15 still say "not built" / "not deployed" (`:228`, `:899`, `:906`, `:912`). § 15 lists a `/healthz/reminders` probe (`:942`) that the edge never had | Spec § 11 P1 record shape; app spec "(call: key names)" |
+| 20 | Where does the P6 record go? Fix the app spec's drift? | **(a)** A homelab-edge follow-up docs PR: the P6 record in spec § 11 and the status in `sso.md`, as in P1/P2. **(b)** No app docs PR in P6; it is listed under "Not in this plan" for the owner to request. It would cover three points. Its § 15 key names (`happybabytracker_oidc_client_secret`, `:928`) differ from the edge's `authelia_client_secret_happybabytracker`. § 5.5 and § 15 still say "not built" / "not deployed" (`:228`, `:899`, `:906`, `:912`). § 15 lists a `/healthz/reminders` probe (`:942`) that the edge never had | Spec § 11 P1 record shape; app spec "(call: key names)" |
 | 21 | Accept the `authelia-*` Gatus alerts during the stop? | **Yes**, keeping the stop to ≤ 2 min | P2 Q11; Assumption 10 |
 
 ## Review Focus
@@ -187,13 +189,13 @@ On happybabytracker `main` at `ce4edff`:
 | homelab-edge | `docs/runbooks/happybabytracker.md`, `docs/runbooks/sso.md`, `docs/decisions.md`, `docs/context-constitution.md`, spec § 4.3 sentence | PR B: Teardown (Task 4) |
 | homelab-edge | `inventories/prod/group_vars/all/main.yml` | Q2 mode PRs: `both`, then `oidc` |
 | homelab-edge | spec § 10/§ 11, `docs/runbooks/sso.md` | Task 8: the P6 record (follow-up docs PR) |
-| happybabytracker | `scripts/smoke.sh` (optional, Q16c); `docs/superpowers/specs/2026-11-20-happybabytracker-design.md` (optional, Q20b) | app PRs, only if the owner says yes |
+| happybabytracker | none in P6 | `scripts/smoke.sh` (Q16c) and the spec drift (Q20b) only if the owner asks |
 
 ---
 
 ### Task 0 (owner): gates and pre-checks (no repo change)
 
-- [ ] **Step 1:** Answer Q1–Q21. Each answer is recorded in this plan's PR before Task 1 starts.
+- [ ] **Step 1:** Review the Q1–Q21 decisions (adopted 2026-11-29) and overturn any before Task 1 starts. Supply what only the owner knows, kept out of the repo: `natalia`'s app username, display name and kids (Q12), her email (Q13), and the count of existing parents (Q17).
 - [ ] **Step 2: The shipped image and the import.** On the edge (`ssh david_admin@edge`):
 
   ```sh
@@ -510,7 +512,6 @@ Record outcomes only: never a `sub`, email, IP, token, invite link, code or secr
   - in `sso.md`, update the status line.
 
   Verify (Teardown): re-read both against the code and the outputs. Open the PR, ready for review.
-- [ ] **Step 2 (happybabytracker, optional, Q20b):** a docs-only PR to `main` for the spec drift listed in Q20, following that repo's rules.
 
 ## Done when
 
@@ -533,4 +534,5 @@ Also:
 - **A `/healthz/reminders` probe:** the app spec lists one (`:942`), but neither the edge nor § 4.9 does. Propose it separately if wanted.
 - **An offboarding rehearsal** (unlinking or disabling a parent deletes their sessions, push subscriptions and ntfy topic): unit-tested in the app (`63c7266`, `2145a2f`) and documented in `sso.md` § 4 (`:74`). P6's pass condition does not ask for it.
 - **ntfy for this app:** `happybabytracker_ntfy_enabled` is not set on the edge (`main.yml:113-116`), so no `NTFY_*` is rendered and there is no topic to purge today.
+- **App-repo PRs:** the `smoke.sh` SSO run (Q16c) and the spec-drift docs PR (Q20b), only if the owner asks.
 - **P3, P4 and P5.**
