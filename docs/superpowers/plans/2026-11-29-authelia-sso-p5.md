@@ -71,6 +71,7 @@ On commsgun `main` at `ba56f28`:
   - **L6, CI is the only Docker runner.** The authoring container has a Docker CLI and no daemon. TDD RED/GREEN therefore runs in the PR's CI. Push the test-only commit and wait for its run to finish before pushing the fix: `ci.yml:13-15` cancels in-progress runs.
   - **L7, a planned outage** (Task 10).
   - **L8, no identifier or secret in any record.**
+- **Overlap with P6 (happybabytracker).** Both plans edit the same `_names` line (`roles/tailscale/tasks/main.yml:85`), the `*.public` handle region between `@authelia` and the `edge_sites` loop (`Caddyfile.j2:341-373`), and the routing test's loopback aliases (P6 claims `127.0.0.11`–`.16`, so P5's `.A`/`.B`/`.C` come from outside that range). Whichever PR lands second rebases on the first and re-checks all three: the `_names` list holds every remaining private name, the two handles sit in an order neither plan's routing cases contradict, and `grep -n 'interface 127' scripts/caddy-routing-test.sh` shows no alias used twice.
 - **Diagnostics (L2), used by every owner task.** Run on the edge as `david_admin`, sequentially.
 
   ```sh
@@ -112,8 +113,11 @@ On commsgun `main` at `ba56f28`:
    - S26b (`:361`): pinning a subnet with `up -d </dev/null` recreated the network in place, exit 0.
    - The deploy uses `community.docker.docker_compose_v2` (`roles/stack/tasks/main.yml:524-531`) with `assume_yes` at its default `false`. The module documents prompts only for non-matching volumes (`docker_compose_v2.py`, `assume_yes`, version_added 4.5.0). So the network is recreated as in S26b.
    - Review Focus 1 and Task 11 Step 2 check the deploy log for this.
+   - **Not covered by S26: which network carries the publish.** commsgun-api joins two networks, and `edge_authelia-smtp` sorts before `edge_commsgun`. If the engine picks the endpoint that serves the published port and the default route by priority and then by name, the `127.0.0.1:9200` publish could land on `172.16.200.26`, where nothing listens on 9200. That breaks enqueue (xstockstrat alert mail) and both commsgun probes at the first deploy. S26 used `net_a`/`net_b`, which sorts the other way, so it does not rule this out.
+   - **The design therefore sets it explicitly:** commsgun-api's `commsgun` attachment carries `gw_priority: 1`, the `authelia-smtp` attachment keeps the default `0`. Compose supports `gw_priority` from 2.33.1 and Engine from API 1.48 (Docker 28); the edge runs Compose 5.5.1 and Engine 29.8.2 (`versions.yml:29,33`). `TODO(verify)` that the pinned pair honours it for the published port: Task 6 test 0 proves it RED-then-GREEN in CI.
+   - **Fallback, if neither the ordering nor `gw_priority` holds the publish on `commsgun`** (spec S26, `:340-341`): drop the `127.0.0.1:{{ commsgun_enqueue_port }}:9200` publish and point Caddy's `@commsgun_enqueue` `reverse_proxy` and both commsgun-api Gatus probes' Caddy upstream at `{{ commsgun_api_address }}:9200`. Caddy and Gatus run on the host network and reach that address (S26). This fallback is a Task 4 change, decided by the Task 6 test 0 result, and is recorded in the PR.
 7. **"Redaction moves" needs no new filter.** The `public_zone` logger already drops the query, `Referer` and `Location` for the whole zone (`Caddyfile.j2:326-338`). commsgun has no token in a path: its public paths are `/login`, `/logout`, `/healthz`, `/login/sso` and `/auth/callback` (`ui/src/hooks.server.ts:8`), and `code`/`state` travel only in the query (commsgun spec § 13 `:925`). Task 3 moves the private-log canary case to the public name.
-8. **`deny_staging_vm` stays on the dashboard.** The staging VM is denied on every non-ingest `*.private` name today (`decisions.md:155-156`), and every app handle imports it (`Caddyfile.j2:267`). Only `@authelia` omits it, because the VM is an OIDC client (`:340`).
+8. **`deny_staging_vm` stays on the dashboard.** The staging VM is denied on every non-ingest `*.private` name today (`decisions.md:153-154`), and every app handle imports it (`Caddyfile.j2:267`). Only `@authelia` omits it, because the VM is an OIDC client (`:340`).
 9. **`API_BASE_URL` stays `http://commsgun-api:9201`** (`roles/stack/tasks/main.yml:208`). On network `commsgun`, Docker DNS answers `commsgun-api` with its address on that network, the one `ADMIN_ADDR` binds.
 10. **Memory is unchanged at rest.** No new long-running service starts. `commsgun-admin` exists only during a `run --rm`, within the API's 96m (CG-06).
 11. **Deploy #1 restarts Authelia.** Its container joins a new network, and `configuration.yml` changes. Portal sessions end (`sso.md:147`), and no app session or refresh token is lost.
@@ -131,12 +135,12 @@ On commsgun `main` at `ba56f28`:
 | 3 | SMTP PKI: key names, lifetimes, CA key, certificate name? | One set, created whole, in the `db_tls_*` shape (`init_secrets.py:99-101,204-213`): `commsgun_smtp_tls_ca_crt`, `commsgun_smtp_tls_ca_key`, `commsgun_smtp_tls_server_crt`, `commsgun_smtp_tls_server_key`. ECDSA P-256, CA 10 years, leaf 3 years (`issue()`, `:183-198`), SAN and CN `smtp.commsgun.invalid` (new var `commsgun_smtp_tls_server_name`; `.invalid` as `authelia@ldap.invalid`, `main.yml:140`), `extendedKeyUsage=serverAuth`. Keeping the CA key lets the leaf be renewed without re-trusting a new CA. | Spec § 4.7 (`:187-189`), § 9 (`:300`); commsgun spec 12.8 TLS (`:817-820`) |
 | 4 | How do the TLS files reach the containers, and what restarts them? | commsgun-api mounts `./commsgun/smtp-tls:/smtp-tls:ro`: `server.crt` (`0444`) and `server.key` (`0400`), owned by uid 10001, so `SMTP_TLS_CERT_FILE=/smtp-tls/server.crt` and `SMTP_TLS_KEY_FILE=/smtp-tls/server.key`. Authelia gets `./authelia/config/certs/commsgun-smtp-ca.crt` (`0644`) through its existing `/config` mount, with `certificates_directory: /config/certs`. Each service gets an unconditional hash-compare restart: commsgun-api over its two files; Authelia's existing task extends to `configuration.yml` plus `certs/*`. | commsgun 12.8 reads the files once at start (`:817-819`); spec § 4.8 (`:199-201`); EDGE-04 |
 | 5 | The SMTP Gatus probe: plain TCP, as § 4.9 says, or STARTTLS with a certificate-expiry condition? | **STARTTLS:** `starttls://{{ commsgun_smtp_address }}:9203`, `client.insecure: true` (private CA), `[CONNECTED] == true`, `[CERTIFICATE_EXPIRATION] > 720h`. Authelia runs `disable_startup_check: true`, so an expired leaf would fail every reset email silently. Amend § 4.9 in the same PR. If the owner keeps TCP, use `tcp://…`, `[CONNECTED] == true`, and put the leaf's expiry date in `secrets/README.md`. Either way, each probe adds one `smtp session` log line a minute. | Spec § 4.9 (`:208`), § 9 (`:302`); Gatus `starttls` scheme `TODO(verify)` on v5.38.0 (Task 11 Step 5 proves it green) |
-| 6 | Probe names, and which probe keeps the `*.private` certificate-expiry check? | `commsgun-ui-private` becomes **`commsgun-ui-public`**: group `public`, `<<: *public`, `https://{{ commsgun_ui_public_hostname }}/healthz`, `[STATUS] == 200`, `[CERTIFICATE_EXPIRATION] > 336h`. Add **`commsgun-smtp`**, group `edge`, `1m`. `commsgun-api-private` gains `[CERTIFICATE_EXPIRATION] > 336h`, because `test_each_wildcard_certificate_has_an_expiry_check` needs one `*.private` probe with it. | `gatus-config.yaml.j2:126-143`; `gatus-config-test.py:91-95`; EDGE-10 (endpoints, not external-endpoints) |
+| 6 | Probe names, and which probe keeps the `*.private` certificate-expiry check? | `commsgun-ui-private` becomes **`commsgun-ui-public`**: group `public`, `<<: *public`, `https://{{ commsgun_ui_public_hostname }}/healthz`, `[STATUS] == 200`, `[CERTIFICATE_EXPIRATION] > 336h`. Add **`commsgun-smtp`**, group `edge`, `1m`. No other probe changes: removing `commsgun-ui-private` leaves the `*.private` wildcard's expiry check on `lldap-private` (`gatus-config.yaml.j2:145-152`), which already satisfies `test_each_wildcard_certificate_has_an_expiry_check`. | `gatus-config.yaml.j2:126-152`; `gatus-config-test.py:91-95`; EDGE-10 (endpoints, not external-endpoints) |
 | 7 | How is `AUTH_MODE` delivered? | An inventory var `commsgun_auth_mode` (default `local`), rendered into `api.env` and asserted to be one of `local`/`oidc`/`both`. Each switch is a one-line PR plus **deploy**, with no app login. | Spec § 3 "Switching mode without a login" (`:94-95`); commsgun 12.2 (`:655-656`); Rule 5 |
 | 8 | Is the mode sequence three deploys? | Yes. **#1 `local`:** the move, the zones, the SMTP path and the notifier, all proven before any password POST is accepted outside `local`. **#2 `both`:** link. **#3 `oidc`:** steady state. The zones are therefore live and proven (Task 11 Step 7) before the first `both`. | Spec § 4.3 cutover gate (`:136-137`); P2 Task 3 then Task 5 |
 | 9 | What does "old private name 404" mean once EDGE-07 is undone? | Two observations, both required. (a) From a tailnet device, `commsgun.private.<domain>` no longer resolves: its split-horizon record is gone and the zone has no public records (`Caddyfile.j2:384`). (b) Pinned with `curl --resolve` to the edge's tailnet IPv4, Caddy answers `404` (the site's catch-all, `Caddyfile.j2:452-454`). | Spec § 10 P5 (`:317`); `roles/tailscale/tasks/main.yml:77-88` |
 | 10 | Caddy rate limits and body cap on the new handle? | Three zones: `commsgun_general` (`ratelimit.general`), and `commsgun_login` plus `commsgun_login_hourly` on `method POST`, `path /login /account` (`ratelimit.login`, `ratelimit.login_hourly`). The general zone is commsgun § 13's "Caddy's per-IP zone for the site" for `/auth/callback` and `/auth/link` (`:927`). **No body cap**, as P2 Q2 decided for the confirm POST. | Spec § 4.3 (`:139`); commsgun 12.3 (`:675-681`); `main.yml:59-69`; P2 Q2 |
-| 11 | Add a `verify.yml` step for the newly public host? | **Yes**, one step run from outside: `/healthz` answers 200 with a publicly trusted certificate; 6× `POST /login`, sequentially, ends in `429`; `commsgun.private.<domain>` gives `000`. This is the internet-exposure proof on the real edge. P2 Q3 declined a step only for a path added to an existing host. | `verify.yml:106-130` (the P1 SSO step); spec § 4.9 P1 bullet |
+| 11 | Add a `verify.yml` step for the newly public host? | **Yes**. In the `external` job: `/healthz` answers 200 with a publicly trusted certificate; 6× `POST /login`, sequentially, ends in `429`; `commsgun.private.<domain>` pinned with `--resolve` to the reserved IP gives `000` (as the lldap check does, `verify.yml:118-120`; proves it is not public, not the 404). In the `tailnet` job: the 404 itself, over the deploy key's SSH to the edge (`tag:deploy` holds `tag:edge:22` only, `policy/policy.hujson:73`), with `curl --interface <edge tailnet IP> --resolve commsgun.private.<domain>:443:<edge tailnet IP>`, so Caddy sees a tailnet source and answers its catch-all `404`. This is the internet-exposure proof on the real edge. P2 Q3 declined a step only for a path added to an existing host. | `verify.yml:106-130` (the P1 SSO step); spec § 4.9 P1 bullet |
 | 12 | What are the `authelia` app's channels, limits and sender? | Email only, `per_minute: 5`, `per_day: 30`, `smtp_submission: true`, `send_window_seconds: 3600`, no `sms`, since an SMTP-only app never sends SMS. Sender `Authelia <auth@natanddavehouse.com>`, if `natanddavehouse.com` is the Resend-verified domain (the owner confirms; existing senders are in SOPS only). Every app's daily email limits then sum to 135 against the provider's 100; that excess is accepted residual 7 (commsgun § 13 `:952-953`). | Spec § 5 (`:252`), § 9 (`:305-306`); `commsgun.md:48-50` |
 | 13 | Where does Authelia's `sender` come from? | From SOPS, rendered as `sender: '{{ edge_secrets.commsgun_senders.authelia.default_sender }}'`, so it cannot drift from the address commsgun allows. commsgun refuses a `MAIL FROM` that is not an allowed sender, and a header `From` that differs, with `550` (12.8 `:828-829`). The value is not secret. `secret_keys.used_keys` sees `edge_secrets.commsgun_senders` (EDGE-08). | Spec § 9 (`:305`) |
 | 14 | The exact notifier address and TLS settings? | `address: 'submission://{{ commsgun_smtp_address }}:9203'` (explicit STARTTLS, required), `tls.server_name: '{{ commsgun_smtp_tls_server_name }}'`, `tls.minimum_version: TLS1.2`, `username: authelia`, password `{{ env "EDGE_SMTP_PASSWORD" }}` (the app key), `disable_startup_check: true` at `notifier`. The scheme is `TODO(verify)`: Task 6 proves it against the real listener in CI. | Spec § 9 (`:299-302`); commsgun 12.8 TLS and auth (`:817-823`) |
@@ -144,7 +148,7 @@ On commsgun `main` at `ba56f28`:
 | 16 | Retire `commsgun_admin_password` (`ADMIN_PASSWORD`) in P5? | **No; a follow-up PR after the P5 record.** It is ignored once users exist. Retiring it touches `init_secrets.py`, the asserts and the tests, so it waits for the import to be proven in Task 0. | Spec § 3 (`:93`: "a later edge change, once the import is proven"); commsgun 12.6 (`:762-763`) |
 | 17 | commsgun swallows openid-client errors (`oidc.ts:72,85`). Do we ask for a fix? | **Yes, as a commsgun issue, not blocking P5:** log the error's `code`/`name` (an enumerated value; no message text, URL or token) next to `reason`. P2's only clue was an exception type name. Meanwhile, Task 11 Step 4's in-container probe covers `unavailable`. | P2 lesson 2; commsgun `CLAUDE.md` Rule 4 |
 | 18 | Accept that commsgun's CI has no real-dependency coverage, covered on the edge instead? | **Yes.** Edge CI (Task 6) runs the pinned Authelia notifier against the pinned commsgun-api, starts commsgun-ui with the rendered env, checks network isolation and runs `commsgun-admin`. The full OIDC code flow (2FA, consent) runs once, against the deployed portal (Tasks 12–13). | Assumption 15; P2 lesson 1 |
-| 19 | `init-secrets` must run on the PR branch, but `production` is restricted to `main`. Which way? | Lift the restriction for the PR branch for that one run, read the branch's `init_secrets.py` and workflow diff first, then restore it. The alternative, landing Task 1 alone on `main` first, works too. | `commsgun.md:113-120`; `docs/runbooks/github-push-token.md` step 1 |
+| 19 | `init-secrets` must run on the PR branch, but `production` is restricted to `main`. Which way? | **Land Task 1 on `main` first**, as its own PR (it only adds generators; no role reads the keys yet, so CI is green and nothing deploys), then run **init-secrets** with `fill_missing` on `main`, as P6 does. Tasks 2–9 follow in the main PR. Alternative: lift the `production` restriction for the PR branch for that one run, after reading the branch's `init_secrets.py` and workflow diff, then restore it. | `commsgun.md:113-120`; `docs/runbooks/github-push-token.md` step 1 |
 | 20 | When is the planned outage, and who is told? | A stated 15-minute window, announced to whoever runs xstockstrat alert emails. Only commsgun-api and commsgun-ui restart (S26b), bounded by the 30 s `stop_grace_period`. Queued messages survive (`commsgun-data` is kept). A 1-minute probe needs 3 failures to alert (`gatus-config.yaml.j2:19-21`), so expect none. | Spec § 5 (`:252`); L7 |
 | 21 | Make `authelia-smtp` `internal: true`? | **No.** The spec does not ask for it, S26 measured a non-internal network, and a host-network probe's reach into an internal network is unverified. The listener binds and STARTTLS + app key are the control (commsgun § 13 `:930`). | Spec § 9 (`:302-304`) |
 | 22 | Rehearse `oidc` → `local` in P5? | **No separate rehearsal.** The three mode deploys exercise "switching without a login", and the rollback (a one-line PR + deploy to `both` or `local`) is documented in `commsgun.md`. | Spec § 10 P5 does not list it (`:317`) |
@@ -153,15 +157,16 @@ On commsgun `main` at `ba56f28`:
 ## Review Focus
 
 1. **The network recreation.** At deploy #1, the "Start the stack" output must show `edge_commsgun` recreated and `edge_authelia-smtp` created, with no prompt and no hang. Only `commsgun-api`, `commsgun-ui` and `authelia` are recreated. A hang or failure means `docs/runbooks/recovery.md` § "After a deploy that failed part-way" (`:108-122`).
-2. **Admin 9201 reachable from Authelia.** Authelia must reach `172.16.200.26:9203` and nothing else of commsgun-api. Expected (Task 6): from the `authelia` container, `…26:9200`/`…26:9201` are refused and `172.16.200.10` is unreachable.
-3. **A secret in a log or a world-readable file.**
+2. **The published port's network.** `127.0.0.1:9200` must reach the listener on `172.16.200.10`, not the `authelia-smtp` endpoint (Assumption 6). Pinned by Task 6 test 0; checked on the edge in Task 11 Step 2.
+3. **Admin 9201 reachable from Authelia.** Authelia must reach `172.16.200.26:9203` and nothing else of commsgun-api. Expected (Task 6): from the `authelia` container, `…26:9200`/`…26:9201` are refused and `172.16.200.10` is unreachable.
+4. **A secret in a log or a world-readable file.**
    - `commsgun_app_key_authelia` appears only in `api.env` (inside `COMMSGUN_CONFIG`) and `authelia.env`, both `0600`.
    - The TLS key is `0400` and owned by uid 10001.
    - Every task that reads a new key is in a `no_log: true` block.
    - The CI test's log assertions forbid the key, the reset token and the test address in any captured output.
-4. **The dead-man and the profiled service.** `edge-deadman` compares `config --services` with `ps --status running --services` (`roles/monitoring/tasks/main.yml:52-54`). If `config --services` lists `commsgun-admin`, the dead-man stops pinging. Task 6 asserts it is not listed.
-5. **Origin and XFF.** The new handle must not touch `X-Forwarded-*` (EDGE-02), and it must strip `authelia_session` (spec § 4.3 `:131`). The dashboard answers `400 Bad origin` when `X-Forwarded-Host` ≠ `ORIGIN` (`hooks.server.ts:24-26`). Pinned by Task 3's routing cases.
-6. **Locking the owner out in `oidc`.** Deploy #3 merges only after Task 12's link and SSO login pass. Break-glass is a PR + deploy to `both` (sso.md § 8).
+5. **The dead-man and the profiled service.** `edge-deadman` compares `config --services` with `ps --status running --services` (`roles/monitoring/tasks/main.yml:52-54`). If `config --services` lists `commsgun-admin`, the dead-man stops pinging. Task 6 asserts it is not listed.
+6. **Origin and XFF.** The new handle must not touch `X-Forwarded-*` (EDGE-02), and it must strip `authelia_session` (spec § 4.3 `:131`). The dashboard answers `400 Bad origin` when `X-Forwarded-Host` ≠ `ORIGIN` (`hooks.server.ts:24-26`). Pinned by Task 3's routing cases.
+7. **Locking the owner out in `oidc`.** Deploy #3 merges only after Task 12's link and SSO login pass. Break-glass is a PR + deploy to `both` (sso.md § 8).
 
 ## File Structure
 
@@ -174,7 +179,7 @@ On commsgun `main` at `ba56f28`:
 | homelab-edge | `roles/stack/templates/compose.yml.j2` | subnets, fixed addresses, `authelia-smtp`, `extra_hosts`, the TLS mount, `commsgun-admin` |
 | homelab-edge | `roles/stack/tasks/main.yml` | env lines, asserts, TLS files, two hash-compare restarts; the `_cert_check` SNI (`:612-614`) |
 | homelab-edge | `roles/stack/templates/authelia-config.yml.j2` | `notifier.smtp`, `certificates_directory` (`:59-61`) |
-| homelab-edge | `roles/stack/templates/gatus-config.yaml.j2` | `commsgun-ui-public`, `commsgun-smtp`; the expiry condition on `commsgun-api-private` |
+| homelab-edge | `roles/stack/templates/gatus-config.yaml.j2` | `commsgun-ui-public`, `commsgun-smtp`; `commsgun-ui-private` removed |
 | homelab-edge | `roles/tailscale/tasks/main.yml` | `_names` loses `commsgun_ui_private_hostname` (`:85`) |
 | homelab-edge | `playbooks/verify-tailnet.yml` | the extra-record probe name `:61,86,94` → `status_private_hostname` |
 | homelab-edge | `.github/workflows/verify.yml` | the commsgun public step (Q11) |
@@ -234,8 +239,8 @@ On commsgun `main` at `ba56f28`:
 - [ ] **Step 2: Run** `python3 scripts/init-secrets-test.py` (the `secrets` job, `ci.yml:95-103`). Expected: four FAIL. Push the test-only commit, wait for the run.
 - [ ] **Step 3: Implement**, reusing `issue()` (`:183-198`). Add `commsgun_smtp_tls_server_name: smtp.commsgun.invalid` to `main.yml` next to the commsgun block (Q3).
 - [ ] **Step 4: Run** again. Expected: PASS; the `lint` job is green (no role reads the keys yet).
-- [ ] **Step 5: Commit** `feat(sso): generate commsgun's authelia app key and the SMTP TLS set`.
-- [ ] **Step 6 (owner, Q19):** run **Actions → init-secrets** on this branch with `fill_missing`, after reading this commit's `init_secrets.py` diff. Pass: the bot commit's message lists exactly `commsgun_app_key_authelia` and the four `commsgun_smtp_tls_*` keys. Then add the sender (Q12) on the same branch:
+- [ ] **Step 5: Commit** `feat(sso): generate commsgun's authelia app key and the SMTP TLS set`. Open it as its own PR to `main` (Q19), CI green, merge.
+- [ ] **Step 6 (owner, Q19):** run **Actions → init-secrets** on `main` with `fill_missing`. Pass: the bot commit's message lists exactly `commsgun_app_key_authelia` and the four `commsgun_smtp_tls_*` keys. Then add the sender (Q12) on the main P5 branch, rebased on that commit:
 
   ```sh
   git pull
@@ -299,7 +304,7 @@ The block is shorthand: the real file uses one directive per line, as `public_ro
 
 - [ ] **Step 1: Failing tests** in `caddy-routing-test.sh`.
   - Add `cgpub_host={{ commsgun_ui_public_hostname }}` to the render list (`:28`) and `c="https://$cgpub_host"`.
-  - Check free loopback aliases first with `grep -n 'interface 127' scripts/caddy-routing-test.sh`, and use free ones (written `.A`, `.B` and `.C` below).
+  - Check free loopback aliases first with `grep -n 'interface 127' scripts/caddy-routing-test.sh`, and use free ones outside P6's `127.0.0.11`–`.16` (written `.A`, `.B` and `.C` below; see the P6 overlap note).
   - Move every `cgpriv` dashboard case (`:209-221`, the mixed-case and upstream-down canary cases near `:258-260`, `:331-337`) to `cgpub`, with public expectations.
 
   Add:
@@ -326,7 +331,7 @@ The block is shorthand: the real file uses one directive per line, as `public_ro
 
 **Interfaces — Produces:**
 - `commsgun-api`:
-  - `networks: {commsgun: {ipv4_address: "{{ commsgun_api_address }}"}, authelia-smtp: {ipv4_address: "{{ commsgun_smtp_address }}"}}`;
+  - `networks: {commsgun: {ipv4_address: "{{ commsgun_api_address }}", gw_priority: 1}, authelia-smtp: {ipv4_address: "{{ commsgun_smtp_address }}"}}` (`gw_priority` pins the published port and the default route to `commsgun`: Assumption 6; the comment above it states that constraint in ≤ 2 lines);
   - `volumes` gains `./commsgun/smtp-tls:/smtp-tls:ro`.
 - `commsgun-ui`: `extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]`.
 - `authelia`: `networks: [authelia, authelia-smtp]`.
@@ -412,10 +417,17 @@ notifier:
 - The app list, including `authelia` with `smtp_submission`, is the edge's own rendering, which also proves CG-08 (unknown fields are refused).
 
 - [ ] **Step 1: Failing tests**, each written to show the failing output in the CI log:
+  0. `test_the_enqueue_publish_and_the_admin_path_reach_the_commsgun_network_listeners` (Assumption 6). With the pair up on the rendered, pinned networks:
+     - `curl -fsS http://127.0.0.1:9200/healthz` from the runner host answers 200 (the publish lands on the `.10` listener);
+     - `curl -fsS http://172.16.200.10:9201/healthz` from the runner host answers 200 (the host-network path Gatus and Caddy use);
+     - `commsgun-ui` becomes healthy, which needs `API_BASE_URL` → admin 9201 (its start-up import, U1 amended);
+     - `docker inspect` shows the container's default gateway on `edge_commsgun` (`172.16.200.1`).
+
+     **RED first:** push this test against a Task 4 rendering **without** `gw_priority`, and wait for the run. If it fails, the ordering bites and `gw_priority` is the fix (GREEN with it). If it passes without it, record that in the PR and keep `gw_priority` anyway: the pass then depends on name ordering, which a future network rename would silently flip. If it fails **with** `gw_priority`, apply the Assumption 6 fallback in Task 4 and re-run.
   1. `test_authelia_reset_mail_is_accepted_by_commsguns_listener_over_starttls` (S16).
      - Create `p5-mail` in `sso_people` (`add_person`, `:256`).
      - `POST /api/reset-password/identity/start {"username":"p5-mail"}` with `Host: auth.public.<d>` and `X-Forwarded-Proto: https`.
-     - Within 30 s, commsgun-api logs `"msg":"smtp session"` with `"outcome":"authenticated"`, `"app":"authelia"`, `"queued":1`, `"refused":0`, `"defects":0`, `"last_reply":250`.
+     - Within 30 s, commsgun-api logs an `"msg":"smtp session"` line with `"outcome":"authenticated"`, `"app":"authelia"`, `"queued":1`, `"refused":0`, `"defects":0`, `"last_reply":250`. The test selects that line; the preceding `"outcome":"starttls"` line of the same connection (`server.go:195-196`) is expected and not a failure.
      - Authelia logs no notifier error.
      - Neither log holds the test address or the key.
 
@@ -427,7 +439,7 @@ notifier:
   6. `test_the_dead_man_does_not_expect_the_cli_service`: `docker compose config --services` does not list `commsgun-admin`, and after `up`, `ps --status running --services` equals it.
 - [ ] **Step 2: Run** (`sso` job). Expected, against the Task 4–5 code: if a test passes, record that it passes; any FAIL is the finding the test exists for. Push, wait. (These tests guard real-system behaviour more than new code, so "RED" here means "would fail on a wrong scheme, CA, name, sender or bind".) Then prove that each would fail: a scratch commit that sets `tls.server_name` to `wrong.invalid` must turn test 1 red with a notifier TLS error in Authelia's log. Revert it.
 - [ ] **Step 3: Fix** whatever the run exposes, in the task that owns the file (most likely the Q14 scheme).
-- [ ] **Step 4: Run.** Expected: six PASS.
+- [ ] **Step 4: Run.** Expected: seven PASS.
 - [ ] **Step 5: Commit** `test(sso): Authelia's notifier against the pinned commsgun listener (S16 in CI)`.
 
 ---
@@ -439,15 +451,14 @@ notifier:
 **Interfaces — Produces** (Q5, Q6, Q11):
 - `commsgun-ui-public`;
 - `commsgun-smtp`: `url: starttls://{{ commsgun_smtp_address }}:9203`, `client: {insecure: true, timeout: 10s}`, `[CONNECTED] == true`, `[CERTIFICATE_EXPIRATION] > 720h`, `alerts: [{type: ntfy}]`;
-- `commsgun-api-private` gains `[CERTIFICATE_EXPIRATION] > 336h`;
 - `commsgun-ui-private` is removed;
-- a `verify.yml` step, "commsgun dashboard - public, login limited; old private name absent".
+- a `verify.yml` `external` step, "commsgun dashboard - public, login limited; old private name not public", and a `tailnet`-job step, "Old commsgun private name answers 404 on the tailnet".
 
 - [ ] **Step 1: Failing tests:**
   - replace `test_the_private_dashboard_name_is_probed_over_the_tailnet` (`:129-133`) with `test_the_dashboard_is_probed_on_its_public_name_from_the_internet_resolver`;
   - add `test_the_smtp_listener_is_probed_on_its_fixed_address`;
-  - update `test_the_private_enqueue_name_is_probed_over_the_tailnet` (`:160-164`) to the new conditions;
-  - `test_each_wildcard_certificate_has_an_expiry_check` must still pass.
+  - `test_the_private_enqueue_name_is_probed_over_the_tailnet` (`:160-164`) stays unchanged;
+  - `test_each_wildcard_certificate_has_an_expiry_check` must still pass (through `lldap-private` for `*.private`).
 - [ ] **Step 2: Run** (`lint` job). Expected: FAIL. Push, wait.
 - [ ] **Step 3: Implement.** The verify step runs sequentially, from the runner:
 
@@ -456,10 +467,19 @@ notifier:
   curl -fsS "https://$h/healthz" | jq -e '.status == "ok"'
   codes=""; for _ in 1 2 3 4 5 6; do codes+="$(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$h/login") "; done
   echo "6x POST /login -> $codes"; [ "$(echo "$codes" | awk '{print $6}')" = 429 ]
-  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://commsgun.private.$d/healthz" || true); echo "old private name -> $c"; [ "$c" = 000 ]
+  p="commsgun.private.$d"
+  c="$(code --resolve "$p:443:${{ steps.t.outputs.ip }}" "https://$p/healthz")"; echo "old private name from outside -> $c"; [ "$c" = 000 ]
   ```
 
-  The first five are the app's own answer (SvelteKit refuses a form POST without `Origin`); the sixth is Caddy's `429`.
+  The first five are the app's own answer (SvelteKit refuses a form POST without `Origin`); the sixth is Caddy's `429`. Public DNS never had a record for the private name, so an unpinned `curl` proves nothing; the `--resolve` to the reserved IP reaches Caddy, whose `tailnet_only` aborts it (`000`). In the `tailnet` job, after `steps.ts` (`verify.yml:143-144`):
+
+  ```sh
+  e="${{ steps.ts.outputs.edge_ip }}"; p="commsgun.private.$(awk '/^domain:/{print $2}' inventories/prod/group_vars/all/main.yml)"
+  c="$(ssh -o BatchMode=yes "david_admin@$e" "curl -s -o /dev/null -w '%{http_code}' --max-time 10 --interface $e --resolve $p:443:$e https://$p/login")"
+  echo "old private name on the tailnet -> $c"; [ "$c" = 404 ]
+  ```
+
+  `TODO(verify)` the SSH user and host-key handling the `tailnet` job's other playbooks use (`playbooks/verify-tailnet.yml`, `backup-now.yml`), and copy them; if the job cannot SSH directly, run the same `curl` as an `ansible.builtin.command` in `verify-tailnet.yml`.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(sso): probe the public dashboard and the SMTP listener`.
 
@@ -531,10 +551,11 @@ notifier:
   - `edge_commsgun 172.16.200.0/28 172.16.200.0/29` and `edge_authelia-smtp 172.16.200.16/28 172.16.200.16/29`;
   - commsgun-api on `edge_commsgun=172.16.200.10` and `edge_authelia-smtp=172.16.200.26`;
   - authelia on `edge_authelia` and `edge_authelia-smtp`;
-  - three listening lines: enqueue `172.16.200.10:9200`, admin `172.16.200.10:9201`, smtp `172.16.200.26:9203`.
+  - three listening lines: enqueue `172.16.200.10:9200`, admin `172.16.200.10:9201`, smtp `172.16.200.26:9203`;
+  - `curl -fsS http://127.0.0.1:9200/healthz` and `curl -fsS http://172.16.200.10:9201/healthz` on the edge both answer 200 (the publish and the admin path, Review Focus 2).
 
   Record the outage: the commsgun-api stop and start times from `docker inspect .State` (≤ 30 s stop plus the start).
-- [ ] **Step 3: Gatus.** At `https://status.private.natanddavehouse.com`, all of these are green within 5 min: `commsgun-ui-public`, `commsgun-smtp`, `commsgun-api-private`, `commsgun-backlog`, and the three `authelia-*` probes. Record any alert the window raised.
+- [ ] **Step 3: Gatus.** At `https://status.private.natanddavehouse.com`, all of these are green within 5 min: `commsgun-ui-public`, `commsgun-smtp`, `commsgun-api-private`, `commsgun-backlog`, `lldap-private`, and the three `authelia-*` probes. Record any alert the window raised.
 - [ ] **Step 4: The back-channel after the pin (Assumption 5).** Run the Diagnostics in-container probe. Pass: `https://auth.public.natanddavehouse.com https://auth.public.natanddavehouse.com/jwks.json`.
 - [ ] **Step 5: S16 on the deployed listener.** On the edge, sequentially:
 
@@ -551,7 +572,7 @@ notifier:
   3. Run the Diagnostics app-side query.
 
   Pass:
-  - one `smtp session` line with `"outcome":"authenticated","app":"authelia","queued":1,"refused":0,"defects":0,"last_reply":250`;
+  - for the reset, a line with `"outcome":"authenticated","app":"authelia","queued":1,"refused":0,"defects":0,"last_reply":250`. Expect other `smtp session` lines around it, which are not failures: one STARTTLS connection logs **two** lines (go-smtp starts a new session after STARTTLS: first `"outcome":"starttls"` for the plaintext part, then `"outcome":"authenticated"`; `server.go:68,195-196`), and the Gatus `commsgun-smtp` probe adds one line a minute (`starttls` or `no_auth`). The pass is the `authenticated` line, timed with the reset;
   - no Authelia notifier error;
   - the dashboard (next step) shows the message as Sent under app `authelia`;
   - the email's `From` is the Q12 sender.
