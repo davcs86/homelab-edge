@@ -4,6 +4,9 @@ Status: **draft for the owner's approval, not built.** This design replaces the 
 survives only in `policy/policy.hujson` (`tag:llm`, `tag:agent`). Hermes Agent (Nous Research) takes OpenClaw's place, and its
 dashboard sits behind the Authelia SSO in `2026-11-23-authelia-sso-respec.md` (the "SSO spec"). Open items: § 11.
 
+Revised 2026-11-29 against the SSO as built: P1 is deployed, xstockstrat staging runs `oidc` (P2), prod is deferred (P3).
+Hermes therefore targets **staging only** and signs in through **Authelia only** (owner, 2026-11-29).
+
 ## 1. Intent
 
 The owner wants a personal agent that runs at home and works on xstockstrat for him:
@@ -31,6 +34,9 @@ A local model handles the scheduled jobs. A cloud model handles chat, where spee
 - xstockstrat calling Ollama. The existing `tag:xstockstrat → tag:llm:11434` grant stays unchanged, but xstockstrat has no LLM
   caller today (no `ollama`, `11434` or LLM base URL in its tree).
 - Granular xstockstrat scopes. Those are xstockstrat feature 363 (§ 10).
+- xstockstrat **prod**. Its VM is down and SSO P3 is deferred, so Hermes gets no prod client and no prod MCP entry (§ 7, H4).
+- xstockstrat's `local` and `both` modes (owner, 2026-11-29). Hermes signs in to the MCP through Authelia only. While
+  staging is in `local` or `both`, its MCP is out of Hermes's reach, and nothing is built for that window.
 
 **Anti-goals** (each of these is a failure, even if everything else works)
 - Any way into Hermes that skips both Authelia and the Discord allowlist. This includes the API server (`:8642`), Telegram and
@@ -49,11 +55,13 @@ A local model handles the scheduled jobs. A cloud model handles chat, where spee
 | H4 | The **API server stays disabled** (`API_SERVER_ENABLED` unset, its default). Telegram, Slack and WhatsApp variables are never set | anti-goal |
 | H5 | Topology **A**: LXC container `llm` (`tag:llm`) runs Ollama with the Radeon 780M shared through `/dev/dri`. VM `hermes` (`tag:agent`) runs Hermes in Docker | owner, 2026-11-25; § 4 |
 | H6 | Models: chat on **OpenRouter** (`OPENROUTER_API_KEY`). Scheduled jobs pinned to Ollama through Hermes's `cron.model` / `cron.model_provider` (`provider: custom`, `base_url: http://llm.ts.<domain>:11434/v1`) | owner, 2026-11-24/25 (B, "likely OpenRouter") |
-| H7 | Hermes's xstockstrat identity is **`david`** for now, in **both prod and staging** (separate URLs and groups), through its own OIDC client per environment: `xstockstrat-mcp-hermes` and `xstockstrat-staging-mcp-hermes` | owner, 2026-11-24 / 2026-11-25 |
+| H7 | Hermes's xstockstrat identity is **`david`** for now, on **staging only**, through its own Authelia client `xstockstrat-staging-mcp-hermes`. Prod follows when it runs (H4) | owner, 2026-11-24 / 2026-11-29 |
 | H8 | **Interim guard:** the xstockstrat MCP entry in Hermes allows only read tools (`tools.include`) until 363 ships | owner, 2026-11-25 |
 | H9 | The dashboard is an Authelia **public PKCE client** `hermes`, gated on a new lldap group **`hermes`** that holds only `david`. Hermes has no allowlist of its own: anyone the identity provider admits is owner-level | Hermes docs (dashboard OIDC: public clients only, no allowlist) |
 | H10 | Command sandbox: `terminal.backend: docker`, `docker_network: false`, approvals `manual`, `cron.allow_agent_scheduling: false` | anti-goals |
 | H11 | Memory: about 8 GiB for `llm`, 3 GiB for `hermes`, inside the 12 GiB the owner has free (18 GiB is already allocated) | owner, 2026-11-25 (12 GiB free) |
+| H12 | **OIDC only.** Hermes never registers with xstockstrat's built-in OAuth server, and no xstockstrat config changes for it | owner, 2026-11-29 |
+| H13 | Hermes's MCP tokens keep Authelia's defaults: access 1 h, refresh 30 days. Cutting Hermes off means removing its client and deploying; access ends within 1 h (§ 6.4) | owner, 2026-11-29 |
 
 ## 4. Approaches
 
@@ -88,8 +96,13 @@ A local model handles the scheduled jobs. A cloud model handles chat, where spee
     measurement (§ 11).
 - **Pins:** third-party pins must be at least two weeks old (`versions.yml` header). Hermes `v0.23.3` (released 2026-11-19)
   qualifies from 2026-12-03. Ollama follows the same rule.
-- **SSO:** the dashboard needs SSO phase P1. The MCP move to Authelia needs P2 for staging and P3 for prod. Hermes is SSO
-  phase **P7**.
+- **SSO:** Hermes is SSO phase **P7**. Both of its gates are met: P1 is deployed (2026-11-28) and staging has run `oidc`
+  since P2 (2026-11-29).
+- **Hermes is third-party software**, so the SSO spec's § 3 app contract does not bind it: the 3600 s signing-key rule and
+  the `auth_time` checks are not enforced. This is accepted (my call). The guards are the `hermes` group, `two_factor` at
+  Authelia and the tailnet-only name.
+- **Authelia's client template** (`authelia-config.yml.j2`) renders two shapes today: confidential web clients, and public
+  MCP clients with Claude's two callbacks hardcoded. Neither Hermes client fits (§ 6.3, § 6.4).
 
 ## 6. Design
 
@@ -133,8 +146,9 @@ A local model handles the scheduled jobs. A cloud model handles chat, where spee
 - **Off:** `API_SERVER_ENABLED` unset; no Telegram, Slack or WhatsApp variables.
 - **Sandbox:** H10. Hermes reaches the VM's Docker daemon to start sandbox containers (HS8). The **VM is the security boundary**:
   a compromised Hermes gets the VM and its secrets. Tailnet grants confine the VM (§ 6.5).
-- **MCP servers `xstockstrat` (prod) and `xstockstrat-staging`**, one entry per environment, identical apart from the URL:
-  - `url` = that environment's MCP endpoint (public name or tailnet; HS5);
+- **MCP server `xstockstrat-staging`**, the only entry:
+  - `url` = `https://xstockstrat-staging.public.<domain>/agent`. SSO P1 check S1 showed the token's audience is this public
+    URL, so the tailnet `:9000` address cannot stand in for it (HS5 confirms this from Hermes's side);
   - `auth: oauth`;
   - `tools.include` = the read tools only (H8): every `list_*`, `get_*` and `query_*` tool, plus `screen_symbols`. Write and
     trading tools are excluded, including `set_strategy_live`, `manage_*`, `ingest_signal`, `emit_alert`, `trigger_backfill`,
@@ -143,31 +157,42 @@ A local model handles the scheduled jobs. A cloud model handles chat, where spee
   - **Deferred to H2 (owner, 2026-11-25):** whether `run_backtest`, `run_fundamentals_scan`, `extract_email_content` and
     `extract_website_content` join the list. Until the owner decides, all four stay excluded. Changing it later is a one-line
     edit to the rendered `config.yaml` (§ 11).
-  - Tokens live in `hermes-data` (`mcp-tokens/`), one per server, each obtained once with `hermes mcp login <server>` (HS4).
+  - Its token lives in `hermes-data` (`mcp-tokens/`), obtained once with `hermes mcp login xstockstrat-staging` (HS4).
 
 ### 6.3 Dashboard login
 - **Authelia client** (SSO spec § 4.6, new row): `hermes`, public, PKCE S256, group `hermes`, scopes `openid profile email`,
-  redirect `https://hermes.private.<domain>/auth/callback`.
-- **lldap:** new group `hermes`, which the deploy ensures exists (decision 26). Its only member is `david`; the admin adds him in
-  the UI. SSO spec § 7 gains `hermes` in `david`'s row.
+  redirect `https://hermes.private.<domain>/auth/callback`, `consent_mode: explicit` like every other client.
+  - This is a third client shape, a public web client: the template gains it. Whether it needs the `web` claims policy
+    depends on which claims Hermes reads from the ID token (HS6).
+- **lldap:** `sso_groups` gains `hermes`. That one line renders the authorization policy and makes the deploy's `ensure`
+  step create the group (decision 26). Its only member is `david`; the admin adds him in the UI. SSO spec § 7 gains
+  `hermes` in `david`'s row.
+- **Back-channel:** the `hermes` VM reaches `auth.public.<domain>` over the home WAN, like the xstockstrat VMs (SSO spec
+  § 4.2). It needs no tailnet grant. The portal name has no split-horizon, so these requests arrive at Caddy from the home
+  WAN address and `deny_agent_vm` (§ 6.6) does not apply to them.
 - **Authorization rule:** only `hermes` group members get a token for client `hermes`, the same per-app group pattern as every
   other client.
 
 ### 6.4 Hermes as an xstockstrat MCP client
-Each environment moves on its own clock: staging at SSO P2, prod at P3.
-- **Before its SSO cutover** (that environment's `auth.mode=local`): Hermes registers dynamically with that environment's
-  built-in OAuth server and signs in as `david`. Each environment's `agent.oauth.allowed_redirect_uris` (today only the two
-  Claude.ai callbacks, `home-side.md`) gains Hermes's loopback callback. This is a config-value change on the xstockstrat side,
-  not a new key.
-- **After its cutover:**
-  - a new Authelia client per environment, `xstockstrat-mcp-hermes` (group `xstockstrat`) and `xstockstrat-staging-mcp-hermes`
-    (group `xstockstrat-staging`): public PKCE, scopes **`xstockstrat.read`** and `offline_access` (like the `-ro` clients),
-    loopback redirect (or device flow, HS4), audience that environment's `${APP_URL}/agent`;
-  - with that scope, 345 FR-7 narrows the token to READ on the server side, so after cutover `tools.include` is the second
-    guard, not the only one (my call, in line with the owner's "read access for MCP");
-  - separate clients from Claude's, so revoking Hermes never logs out Claude sessions;
-  - Hermes logs in again once per environment.
-- **Refresh tokens:** 30 days, rotated on use (SSO spec § 4.5). A dead refresh token parks the server silently, so § 6.7 alerts on it.
+Staging only, through Authelia only (H7, H12).
+- **Authelia client** `xstockstrat-staging-mcp-hermes` (SSO spec § 4.6, new row):
+  - public PKCE, group `xstockstrat-staging`;
+  - scopes **`xstockstrat.read`** and `offline_access`, like the `-ro` clients;
+  - audience `https://xstockstrat-staging.public.<domain>/agent`;
+  - redirect: Hermes's loopback callback, or the device flow (HS4). The template's MCP shape gains a per-client redirect
+    list, so the Claude clients keep their two callbacks and render unchanged.
+- **Two guards:** with that scope, 345 FR-7 narrows the token to READ on the server side. `tools.include` (H8) is the second
+  guard (my call, in line with the owner's "read access for MCP").
+- **Identity:** the token's `sub` is `david`'s, which staging already links to its admin row (P2). Nothing is linked again.
+- **xstockstrat side:** no change. Its `ui/oidc.mcp_client_id*` keys only fill the connector card, and Hermes is not listed
+  there. That staging accepts a token from a client it does not list is checked first in H2, against the deployed portal
+  (the spike's throwaway Authelia is not staging's issuer).
+- **Separate client from Claude's**, so removing Hermes's never touches Claude's sessions.
+- **Cutting Hermes off (H13):** remove the client from `authelia_oidc_clients` and deploy. Its refresh then fails, and the
+  last access token works for at most 1 h. Authelia 4.39.28 has no token revocation (SSO spec F11). The faster stop is to
+  disable `david` in staging, which also cuts off Claude.ai.
+- **Refresh tokens:** 30 days, rotated on use (SSO spec § 4.5). A dead refresh token parks the server silently, so § 6.7
+  alerts on it.
 - **Interim guard (H8):** stays until 363 ships. Then it is the owner's call to keep it or rely on 363's read-only default.
 
 ### 6.5 Tailnet policy (`policy/policy.hujson`, `scripts/policy-test.sh`)
@@ -176,18 +201,17 @@ Each environment moves on its own clock: staging at SSO P2, prod at P3.
   - `tag:edge → tag:agent tcp:9119`: Caddy proxies the dashboard;
   - `tag:agent → tag:edge tcp:443`: heartbeat push to Gatus via `status.private`. Grants are per port, so Caddy confines it
     (§ 6.6);
-  - `tag:ci → tag:agent, tag:llm tcp:22`: converge;
-  - `tag:agent → tag:xstockstrat-staging tcp:9000`: mirrors the prod grant below, under the same HS5 condition.
+  - `tag:ci → tag:agent, tag:llm tcp:22`: converge.
+- **Removed:** `tag:agent → tag:xstockstrat tcp:9000`. Hermes reaches the MCP by its public name (§ 6.2), and prod is out
+  of scope. If HS5 shows otherwise, the grant stays and this section is revisited.
 - **Kept:**
   - `tag:agent → tag:llm tcp:11434`;
-  - `tag:agent → tag:xstockstrat tcp:9000`, until HS5 shows whether the MCP is reached by tailnet or public name. If public,
-    both MCP grants (prod and staging) are removed;
   - `tag:xstockstrat → tag:llm tcp:11434`;
   - `tag:llm` initiates nothing.
 - **Tests** gain these accepts and denies:
-  - `tag:agent` accepted to `tag:xstockstrat-staging:9000` (while that grant exists);
-  - `tag:agent` denied `tag:db:*`, `tag:edge:22`, `tag:xstockstrat:22`, `tag:xstockstrat:3000`,
-    `tag:xstockstrat-staging:22` and `tag:xstockstrat-staging:3000`;
+  - `tag:agent` accepted to `tag:llm:11434` and `tag:edge:443`;
+  - `tag:agent` denied `tag:db:*`, `tag:edge:22`, and ports `22`, `3000` and `9000` on both `tag:xstockstrat` and
+    `tag:xstockstrat-staging`;
   - `tag:edge` accepted to `tag:agent:9119` and denied `tag:agent:22`;
   - `tag:ci` accepted to `tag:agent:22` and `tag:llm:22`.
 
@@ -208,9 +232,9 @@ Each environment moves on its own clock: staging at SSO P2, prod at P3.
   `success=true` only while all three hold:
   - the Hermes container is healthy;
   - `GET http://llm.ts.<domain>:11434/api/version` answers;
-  - the MCP check (HS10) confirms both xstockstrat tokens still work (prod and staging).
+  - the MCP check (HS10) confirms the staging token still works.
 
-  Otherwise it pushes `success=false&error=<hermes|ollama|mcp-auth-prod|mcp-auth-staging>`. Silence for 11 min alerts.
+  Otherwise it pushes `success=false&error=<hermes|ollama|mcp-auth>`. Silence for 11 min alerts.
 - `llm` itself pushes nothing: the agent checks it, which keeps `tag:llm` silent on the tailnet.
 
 ### 6.8 Secrets (`secrets/edge.sops.yaml`, `secrets/README.md`, `no_log`)
@@ -231,10 +255,9 @@ Each environment moves on its own clock: staging at SSO P2, prod at P3.
 |---|---|---|
 | H0 spike | — | Every HS item recorded here with its observed output. `llm` built by hand, throwaway, test secrets only |
 | H1 `llm` | H0; model signed off (§ 11) | `ci` green incl. `policy-test.sh`; `agent-host` run converges `llm`; `ollama ps` shows the model on the GPU with a 65536 context; `tag:agent` reaches 11434 and `tag:edge`, members and the LAN do not |
-| H2 `hermes` gateway | H1 | Discord: the owner's DM gets an answer; a second account's DM is refused; a sandboxed `curl` fails with no network; a risky command waits for the Approve button. A scheduled job pinned to Ollama runs a read-only report against each environment and posts to the home channel. A write tool is absent from both servers' tool lists. The owner settles the four deferred tools (§ 6.2). With Ollama stopped, the job fails and the heartbeat reports `ollama`. API port 8642 is closed (`ss -ltn`) |
-| H3 dashboard | H2; SSO P1 | `david` logs in through Authelia; a person outside `hermes` is refused by Authelia; no basic-auth form exists; `hermes-private` Gatus probe green; four-place wiring checked (`verify`) |
-| H4a MCP via Authelia, staging | SSO P2 | Hermes logs in again with `xstockstrat-staging-mcp-hermes`; a staging job still succeeds after more than 2 h idle (refresh rotates); a write tool called with that token (tools.include bypassed, test only) gets 403; revoking the client turns the heartbeat red with `mcp-auth-staging` while prod jobs keep working |
-| H4b MCP via Authelia, prod | SSO P3 | The same checks against prod with `xstockstrat-mcp-hermes` and `mcp-auth-prod` |
+| H2 `hermes` gateway | H1; the edge registers `xstockstrat-staging-mcp-hermes` (deployed) | Discord: the owner's DM gets an answer; a second account's DM is refused; a sandboxed `curl` fails with no network; a risky command waits for the Approve button. `hermes mcp login xstockstrat-staging` completes against the deployed portal as `david`. A scheduled job pinned to Ollama runs a read-only report against staging and posts to the home channel; it still succeeds after more than 2 h idle (refresh rotates). A write tool is absent from the server's tool list; called with that token (`tools.include` bypassed, test only) it gets 403. The owner settles the four deferred tools (§ 6.2). With Ollama stopped, the job fails and the heartbeat reports `ollama`. With the client removed and deployed, the heartbeat reports `mcp-auth` within 1 h while Claude.ai's connector keeps working; the client is then restored. API port 8642 is closed (`ss -ltn`) |
+| H3 dashboard | H2; the edge registers `hermes` and the group (deployed); `david` in `hermes` | `david` logs in through Authelia; a person outside `hermes` is refused by Authelia; no basic-auth form exists; `hermes-private` Gatus probe green; four-place wiring checked (`verify`) |
+| H4 prod | **Deferred** until prod runs `oidc` (SSO P3) | A prod client `xstockstrat-mcp-hermes`, a second MCP entry and H2's MCP checks against prod. Designed then, not now |
 
 ## 8. Spike items (H0)
 - **HS1** Ollama with Vulkan on the 780M in an LXC container with `/dev/dri`: the model sits on the GPU. Measure prompt-read and
@@ -242,19 +265,22 @@ Each environment moves on its own clock: staging at SSO P2, prod at P3.
 - **HS2** How the BIOS's dedicated GPU memory (UMA) and Linux's shared GPU memory (GTT) count against the container's memory
   limit; the right BIOS setting.
 - **HS3** A job pinned to the Ollama `custom` provider is accepted (64k floor?) and completes a read-only MCP job five times out of five.
-- **HS4** `hermes mcp login`:
-  - against xstockstrat's built-in OAuth: dynamic registration plus loopback paste-back;
-  - against Authelia: a pre-registered public client, paste-back or device flow (is the device grant supported?);
-  - in both: refresh works headless.
-- **HS5** The MCP URL: does the tailnet `:9000` URL pass Hermes's OAuth discovery checks (resource and audience must match), or
-  must it be the public name?
-- **HS6** Dashboard OIDC with Authelia: a public client, a `*.private` redirect, Caddy in front with `trusted_proxies`; what an
-  unauthenticated request returns (for the probe).
+- **HS4** `hermes mcp login` against Authelia with a pre-registered public client:
+  - the exact redirect URI Hermes sends (fixed loopback port or not), or the device flow if Hermes and 4.39.28 both support it;
+  - the `resource` parameter it sends and the audience it gets;
+  - refresh works headless.
+- **HS5** Hermes accepts the public MCP URL: its OAuth discovery follows the protected-resource metadata to the portal.
+- **HS6** Dashboard OIDC with Authelia: a public client, a `*.private` redirect, Caddy in front with `trusted_proxies`;
+  which ID-token claims Hermes reads; what an unauthenticated request returns (for the probe).
 - **HS7** Discord: approval buttons; a non-allowlisted DM is denied; the bot cannot be invited elsewhere.
 - **HS8** The Docker sandbox from a containerised Hermes (socket access, `docker_network: false`), the sandbox image's size and
   memory.
 - **HS9** Hermes's memory use with the sandbox under a 3 GiB VM.
-- **HS10** A command that exits non-zero when the xstockstrat MCP token is parked (e.g. `hermes mcp test xstockstrat`).
+- **HS10** A command that exits non-zero when the xstockstrat MCP token is parked (e.g. `hermes mcp test xstockstrat-staging`).
+
+**The spike's identity provider** (owner, 2026-11-29): a throwaway Authelia and lldap on the pinned digests, built from the
+SSO P0 spike kit, with test secrets, beside the throwaway Hermes. The production portal is not touched. HS4 and HS5 use a
+stub MCP resource server there; staging itself is first exercised in H2.
 
 ## 9. Left to the builder
 - Role internals, task names and variable names (follow EDGE-03/04/05 and the existing `tailnet_host`/`docker` role shapes).
@@ -270,12 +296,12 @@ Each environment moves on its own clock: staging at SSO P2, prod at P3.
 ## 10. Cross-repo handoff
 - **xstockstrat feature 363 `sso-granular-scopes`** (`draft`, branch `feature/sso-granular-scopes`): granular scope catalog,
   read-only default per MCP client, full web access, app-side Scope Picker. Next step there: `/sdd-review sso-granular-scopes product-spec`.
-- **xstockstrat config:** add Hermes's loopback callback to `agent.oauth.allowed_redirect_uris` per environment (H2).
 - **SSO spec:**
-  - § 4.6 gains the `hermes` and `xstockstrat[-staging]-mcp-hermes` rows;
+  - § 4.6 gains the `hermes` and `xstockstrat-staging-mcp-hermes` rows;
   - § 7 adds `hermes` to `david`'s groups;
-  - § 10 gains P7 (= H3/H4 here);
+  - § 10 gains P7 (= H2/H3 here);
   - § 4.10's ensured groups gain `hermes`.
+- **`docs/runbooks/sso.md`:** the client count in its status line.
 
 ## 11. Open (owner, `TODO(provide)`)
 1. The owner's Discord user ID and the home-channel ID.
