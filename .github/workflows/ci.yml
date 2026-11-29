@@ -52,6 +52,8 @@ jobs:
         env:
           HAPPYBABYTRACKER_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/happybabytracker-config-test.py
+      - name: Webhooks-mcp env file per AUTH_MODE, its assert, host-gateway and the metadata route
+        run: python3 scripts/webhooks-mcp-config-test.py
       - name: Authelia configuration renders to the SSO spec (portal, limits, LDAP, the nine OIDC clients)
         run: python3 scripts/authelia-config-test.py
       - name: SSO sync - lldap ensure and sub reconcile (fake lldap GraphQL, fake docker)
