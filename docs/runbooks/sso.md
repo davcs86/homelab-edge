@@ -1,7 +1,7 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 implemented (deploy pending the owner's go-ahead); no app wired.** Authelia, lldap, the nine OIDC clients,
-> their backups and probes are in the code; every app still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
+> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); P4–P6 pending.** Authelia, lldap, the nine OIDC clients,
+> their backups and probes are deployed; every app except xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
 > open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`. Edge commands and operations: § 9.
@@ -92,6 +92,8 @@ reconnect each one afterwards (§ 6).
 - **webhooks-mcp:** no accounts and nothing to link: group `webhooks-mcp` grants the scope it checks.
 
 ## 6. xstockstrat cutover (once per environment)
+
+Staging: done 2026-11-29 (SSO spec § 11, P2 record). Production: deferred until the prod app runs (P3).
 
 Gates before the first `both` (xstockstrat 345 design § 6); each is a hard stop:
 - the login zones cover `POST /accounts/api/sso/confirm` (SSO spec § 4.3): in `Caddyfile.j2` `public_routes` for both

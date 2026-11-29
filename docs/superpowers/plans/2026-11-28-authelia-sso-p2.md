@@ -114,7 +114,7 @@ Also `docs/runbooks/sso.md` § 6 (`:94-117`), and on xstockstrat `main-dev` at `
 ### Task 0: Gates (no repo change)
 
 - [x] **Step 1:** P1 is closed (#144, `cb213a1`), and the owner answered every question (above, 2026-11-28).
-- [ ] **Step 2:** In lldap's UI, `david` is in `sso_people` and `xstockstrat-staging`. Pass: the last deploy's "Sub reconcile summary" shows `mismatched: []` (`unchanged` is a count, spec P1 record "Notes").
+- [x] **Step 2:** In lldap's UI, `david` is in `sso_people` and `xstockstrat-staging`. Pass: the last deploy's "Sub reconcile summary" shows `mismatched: []` (`unchanged` is a count, spec P1 record "Notes").
 
 ---
 
@@ -126,15 +126,15 @@ Also `docs/runbooks/sso.md` § 6 (`:94-117`), and on xstockstrat `main-dev` at `
 
 **Interfaces — Produces:** both matchers read `path /api/auth/login /accounts/api/sso/confirm`. The zones, the method and the `@login_api` handle are unchanged, and the confirm route keeps reaching the UI through the `ui_public` catch-all (`Caddyfile.j2:270-281`).
 
-- [ ] **Step 1: Failing tests** in `caddy-routing-test.sh`. Each case uses a loopback alias no other case uses: the file uses `.3` as `req`'s default (`:90`), `.4`, `.5`, `.7` and `127.0.0.$n` from 21 up (`:177-182`). Before adding a case, check with `grep -n 'interface 127' scripts/caddy-routing-test.sh` that `.8`, `.9` and `.10` are free.
+- [x] **Step 1: Failing tests** in `caddy-routing-test.sh`. Each case uses a loopback alias no other case uses: the file uses `.3` as `req`'s default (`:90`), `.4`, `.5`, `.7` and `127.0.0.$n` from 21 up (`:177-182`). Before adding a case, check with `grep -n 'interface 127' scripts/caddy-routing-test.sh` that `.8`, `.9` and `.10` are free.
   - `expect "Link confirm shares the login zone (prod)" "200 200 200 200 200 429"` sends 3× `POST /api/auth/login` and then 3× `POST /accounts/api/sso/confirm` from `127.0.0.8`.
   - `expect "staging Link confirm limit (5/min) 429" "200 200 200 200 200 429"` sends 6× `POST /accounts/api/sso/confirm` from `127.0.0.9` with `sreq`.
   - `expect "staging confirm limit is independent of prod" "200 ui POST /accounts/api/sso/confirm"` sends one staging confirm from `127.0.0.8` after the prod case.
   - `expect "GET on the confirm path is outside the login zone" "200 ui GET /accounts/api/sso/confirm"` sends 6× GET from `127.0.0.10` and expects the last one to answer 200.
-- [ ] **Step 2: Run** `scripts/caddy-routing-test.sh edge-caddy:ci` locally if Docker and `sudo` are there. Otherwise push the test-only commit and read the `caddy` job. Expected: the three POST cases FAIL, with six `200`s and no `429`. The GET case PASSES.
-- [ ] **Step 3: Implement.** Add `/accounts/api/sso/confirm` to the `path` line of both `{args[1]}_login` and `{args[1]}_login_hourly`. Update the comment above them (`:151`) so it still states the constraint in ≤ 2 lines, for example: "Password POSTs (login, Link confirm) have no lockout or MFA upstream; these two zones are the only brute-force control."
-- [ ] **Step 4: Run** the routing test again, plus `yamllint -s .` and `ansible-lint`, the `lint` job's commands at `.github/workflows/ci.yml`. Expected: every case PASSES and the CI Gate is green on the PR head.
-- [ ] **Step 5: Commit** `feat(sso): rate-limit the xstockstrat Link confirmation with the login zones`.
+- [x] **Step 2: Run** `scripts/caddy-routing-test.sh edge-caddy:ci` locally if Docker and `sudo` are there. Otherwise push the test-only commit and read the `caddy` job. Expected: the three POST cases FAIL, with six `200`s and no `429`. The GET case PASSES.
+- [x] **Step 3: Implement.** Add `/accounts/api/sso/confirm` to the `path` line of both `{args[1]}_login` and `{args[1]}_login_hourly`. Update the comment above them (`:151`) so it still states the constraint in ≤ 2 lines, for example: "Password POSTs (login, Link confirm) have no lockout or MFA upstream; these two zones are the only brute-force control."
+- [x] **Step 4: Run** the routing test again, plus `yamllint -s .` and `ansible-lint`, the `lint` job's commands at `.github/workflows/ci.yml`. Expected: every case PASSES and the CI Gate is green on the PR head.
+- [x] **Step 5: Commit** `feat(sso): rate-limit the xstockstrat Link confirmation with the login zones`.
 
 ---
 
@@ -144,24 +144,24 @@ Also `docs/runbooks/sso.md` § 6 (`:94-117`), and on xstockstrat `main-dev` at `
 - Modify `docs/runbooks/sso.md` § 6: the gate 1 line (`:97`) says it is in place; gate 4 (`:100`) is met (2026-11-28, Q6); step 2 (`:104-105`) is fixed per Q16.
 - Modify `docs/decisions.md:14-15`: the login-hardening entry names both password POSTs.
 
-- [ ] **Step 1:** Make the edits. Do not restate xstockstrat's runbook; link it (`sso.md:107` already does).
-- [ ] **Step 2: Verify (Teardown).** Re-read every touched paragraph against `Caddyfile.j2`. Expected: `grep -n "sso/confirm" roles/stack/templates/Caddyfile.j2 docs/runbooks/sso.md docs/decisions.md` lists the matcher and both docs.
-- [ ] **Step 3: Commit** `docs(sso): the confirm zone and agent/oidc.issuer at the xstockstrat cutover`. Open one PR with Tasks 1–2 to `main`, ready for review.
+- [x] **Step 1:** Make the edits. Do not restate xstockstrat's runbook; link it (`sso.md:107` already does).
+- [x] **Step 2: Verify (Teardown).** Re-read every touched paragraph against `Caddyfile.j2`. Expected: `grep -n "sso/confirm" roles/stack/templates/Caddyfile.j2 docs/runbooks/sso.md docs/decisions.md` lists the matcher and both docs.
+- [x] **Step 3: Commit** `docs(sso): the confirm zone and agent/oidc.issuer at the xstockstrat cutover`. Open one PR with Tasks 1–2 to `main`, ready for review.
 
 ---
 
 ### Task 3 (owner): merge, deploy, prove the zone on the deployed edge
 
-- [ ] **Step 1:** CI Gate green on the PR head (`lint`, `secrets`, `caddy`, `sso`). Merge to `main`.
-- [ ] **Step 2:** With the owner's go-ahead, run **deploy** from `main` (`tailnet`, as in P1 Task 10 Step 4), then **verify** (`workflow_dispatch`). Pass: both green. The staging step still shows `7x POST /api/auth/login -> … 429` (`verify.yml:98-100`).
-- [ ] **Step 3:** From an off-tailnet client, in a minute in which you have not used staging's login. The loop is sequential, as the router finding requires:
+- [x] **Step 1:** CI Gate green on the PR head (`lint`, `secrets`, `caddy`, `sso`). Merge to `main`.
+- [x] **Step 2:** With the owner's go-ahead, run **deploy** from `main` (`tailnet`, as in P1 Task 10 Step 4), then **verify** (`workflow_dispatch`). Pass: both green. The staging step still shows `7x POST /api/auth/login -> … 429` (`verify.yml:98-100`).
+- [x] **Step 3:** From an off-tailnet client, in a minute in which you have not used staging's login. The loop is sequential, as the router finding requires:
 
   ```sh
   u=https://xstockstrat-staging.public.natanddavehouse.com
   for _ in 1 2 3 4 5 6; do curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'content-type: application/json' -d '{}' "$u/accounts/api/sso/confirm"; done; echo
   ```
 
-  Pass: the sixth code is `429`. The first five are the app's answer in `local`, a `404` outside `both` (345 product-spec `:272`). Paste the line into the PR. **Gate 1 is met.**
+  Pass: the sixth code is `429`. The first five are the app's answer in `local`: `307` from its auth middleware (observed 2026-11-29; the plan first expected the route's `404`, 345 product-spec `:272`). Run it from one stable IP: a cloud session's egress rotates per request. Paste the line into the PR. **Gate 1 is met.**
 
 ---
 
@@ -180,15 +180,15 @@ export DATABASE_URL="postgresql://xstockstrat_staging:$(sops decrypt --extract '
 
 `sslmode=require` encrypts without verifying the certificate's name, so `localhost` works. The password is `token_urlsafe` (`scripts/init_secrets.py:78`), which is URL-safe as it stands.
 
-- [ ] **Step 1: 345 is on homelab staging (Q4).**
+- [x] **Step 1: 345 is on homelab staging (Q4).**
 
   ```sh
   psql "$DATABASE_URL" -Atc "select environment, value_data from config.config_values where namespace='identity' and key='auth.mode' and user_id is null order by 1"
   ```
 
   Pass: exactly `production|local` and `staging|local`. Zero rows means migration 060 has not run: deploy `main-dev` to homelab staging first.
-- [ ] **Step 2: Admins (Q7).** `uv run scripts/manage-users.py list-users`. Record how many users hold `admin` and which will link. Record counts and the decision only, not emails.
-- [ ] **Step 3: Gate 3 on the deployed config.** On the edge:
+- [x] **Step 2: Admins (Q7).** `uv run scripts/manage-users.py list-users`. Record how many users hold `admin` and which will link. Record counts and the decision only, not emails.
+- [x] **Step 3: Gate 3 on the deployed config.** On the edge:
 
   ```sh
   sudo grep -n -A14 "client_id: 'xstockstrat-staging-web'" /opt/edge/authelia/config/configuration.yml | grep -v client_secret
@@ -196,7 +196,7 @@ export DATABASE_URL="postgresql://xstockstrat_staging:$(sops decrypt --extract '
   ```
 
   The config path is from `roles/stack/tasks/main.yml:368`; `client_secret` is filtered out even though it is a hash. Pass: `scopes: [openid, profile, email]`, `claims_policy: web`, `redirect_uris: ['https://xstockstrat-staging.public.natanddavehouse.com/api/auth/sso/callback']`, `web: id_token: [email, preferred_username]`.
-- [ ] **Step 4: Gate 4 (met 2026-11-28, Q6) and the TTL gate.**
+- [x] **Step 4: Gate 4 (met 2026-11-28, Q6) and the TTL gate.**
   - At `/auth/login`, sign in as `admin@localhost` with the password `admin`. Pass: refused. Then sign in with the owner's password. Pass: it lands in the app.
   - The TTL gate:
 
@@ -205,7 +205,7 @@ export DATABASE_URL="postgresql://xstockstrat_staging:$(sops decrypt --extract '
     ```
 
     Pass: the `staging` value is ≥ 660. No `staging` row means the code default of 900 applies, which also passes. A value below 660 is raised in config-ui (`/config-ui/identity`, environment `staging`) before `both`.
-- [ ] **Step 5: The VM reaches the issuer (cutover runbook § 3.4).** Run on the staging VM (`ssh david_admin@xstockstrat-staging.ts.natanddavehouse.com`), from inside the UI container so its DNS and egress are the ones that matter:
+- [x] **Step 5: The VM reaches the issuer (cutover runbook § 3.4).** Run on the staging VM (`ssh david_admin@xstockstrat-staging.ts.natanddavehouse.com`), from inside the UI container so its DNS and egress are the ones that matter:
 
   ```sh
   sudo docker exec "$(sudo docker ps -qf label=com.docker.compose.service=xstockstrat-ui)" node -e \
@@ -213,7 +213,7 @@ export DATABASE_URL="postgresql://xstockstrat_staging:$(sops decrypt --extract '
   ```
 
   Pass: `https://auth.public.natanddavehouse.com`, exactly.
-- [ ] **Step 6: Config rows.** Signed in as an admin at `https://xstockstrat-staging.public.natanddavehouse.com/config-ui/ui`, environment `staging`, set:
+- [x] **Step 6: Config rows.** Signed in as an admin at `https://xstockstrat-staging.public.natanddavehouse.com/config-ui/ui`, environment `staging`, set:
 
   | Namespace / key | Value |
   |---|---|
@@ -247,14 +247,14 @@ export DATABASE_URL="postgresql://xstockstrat_staging:$(sops decrypt --extract '
 
 Record any connection reset (curl `exit 7`, or a browser reset during the SSO redirects) together with the step it hit, as the router finding requires.
 
-- [ ] **Step 1:**
+- [x] **Step 1:**
 
   ```sh
   uv run scripts/manage-users.py set-auth-mode both --environment staging --reason "P2: SSO linking window"
   ```
 
   Pass: the "after" table shows `staging both` and `production local`.
-- [ ] **Step 2: SSO start works end to end.** This proves issuer, client ID, secret and the VM back-channel:
+- [x] **Step 2: SSO start works end to end.** This proves issuer, client ID, secret and the VM back-channel:
 
   ```sh
   curl -s -o /dev/null -D - -X POST -H 'Origin: https://xstockstrat-staging.public.natanddavehouse.com' \
@@ -262,15 +262,15 @@ Record any connection reset (curl `exit 7`, or a browser reset during the SSO re
   ```
 
   Pass: a `location` on `https://auth.public.natanddavehouse.com/api/oidc/authorization` with `client_id=xstockstrat-staging-web`. A `location` on `/auth/login?error=not_configured` means a Task 4 Step 6 row is wrong. Basis: `services/xstockstrat-ui/src/app/api/auth/sso/start/route.ts:22-31,52`.
-- [ ] **Step 3: Link.** In `david`'s browser profile:
+- [x] **Step 3: Link.** In `david`'s browser profile:
   1. sign in with `admin@localhost`'s password;
   2. open `/accounts/sso` and press **Link SSO**;
   3. at the portal, sign in as `david` again (password and second factor), then accept the consent page (`sso.md` § 9.7);
   4. confirm "You are linking …" with the xstockstrat password.
 
   Pass: `/accounts/sso` shows the link. This is also S17 on the deployed portal (Assumption 2). A `503` at link start with WARN `sso_link_refused` reason `access_ttl_too_short` means the Task 4 Step 4 TTL gate was missed. On any other refusal, read `sso_link_refused` and `identity.link.failures{reason}` (cutover runbook § 5 Verification).
-- [ ] **Step 4: SSO login.** Sign out, then press **Sign in with SSO**. Pass: you land signed in as the `admin@localhost` user. Any other admin in Q7 links now, in the same way.
-- [ ] **Step 5: Authelia stopped (Q11).** On the edge, `sudo docker compose -f /opt/edge/compose.yml stop authelia`. Reload `/auth/login`, then sign in with the password. Then `sudo docker compose -f /opt/edge/compose.yml start authelia`.
+- [x] **Step 4: SSO login.** Sign out, then press **Sign in with SSO**. Pass: you land signed in as the `admin@localhost` user. Any other admin in Q7 links now, in the same way.
+- [x] **Step 5: Authelia stopped (Q11).** On the edge, `sudo docker compose -f /opt/edge/compose.yml stop authelia`. Reload `/auth/login`, then sign in with the password. Then `sudo docker compose -f /opt/edge/compose.yml start authelia`.
 
   Pass:
   - the login page renders;
@@ -285,7 +285,7 @@ Record any connection reset (curl `exit 7`, or a browser reset during the SSO re
 
 As in Task 5, record any connection reset together with its step.
 
-- [ ] **Step 1:**
+- [x] **Step 1:**
 
   ```sh
   uv run scripts/manage-users.py set-auth-mode oidc --environment staging --reason "P2: SSO steady state"
@@ -296,13 +296,13 @@ As in Task 5, record any connection reset together with its step.
   - `curl -fsS https://xstockstrat-staging.public.natanddavehouse.com/.well-known/oauth-protected-resource/agent | jq -c '{resource, authorization_servers}'` prints `{"resource":"https://xstockstrat-staging.public.natanddavehouse.com/agent","authorization_servers":["https://auth.public.natanddavehouse.com"]}`;
   - `curl -s -o /dev/null -w '%{http_code}\n' https://xstockstrat-staging.public.natanddavehouse.com/agent/.well-known/oauth-authorization-server` prints `404` (xstockstrat `main.py:218-222`);
   - the password form is gone from `/auth/login`.
-- [ ] **Step 2: Connector (Q9, Q10).** In Claude.ai:
+- [x] **Step 2: Connector (Q9, Q10).** In Claude.ai:
   1. add a custom connector with URL `https://xstockstrat-staging.public.natanddavehouse.com/agent`;
   2. in its advanced settings, set OAuth Client ID `xstockstrat-staging-mcp-claude` with no secret (`mcp-tools.md:92-95`);
   3. connect, sign in as `david`, and accept the consent page.
 
   Pass: the tool list appears, and `list_strategies` returns. Note the time T0.
-- [ ] **Step 3: Unlinked refusal (Q8).**
+- [x] **Step 3: Unlinked refusal (Q8).**
   1. In lldap's UI, add `david_admin` to `xstockstrat-staging`.
   2. **Web:** in `david_admin`'s browser profile, press **Sign in with SSO**. Pass: refused with `not linked`.
   3. **MCP:** run the P1 Q12 flow as `david_admin`.
@@ -313,11 +313,11 @@ As in Task 5, record any connection reset together with its step.
 
      Pass: `not linked 403` (`mcp-tools.md:121-122`).
   4. Remove `david_admin` from `xstockstrat-staging` in lldap. Pass: lldap shows only `david` in the group.
-- [ ] **Step 4: Idle (Q12).** At T0 + 2 h 05 min, with no use in between, call `list_strategies` through the connector. Pass: it returns with no sign-in prompt.
-- [ ] **Step 5: Rehearse `local` (Q13).**
+- [x] **Step 4: Idle (Q12).** At T0 + 2 h 05 min, with no use in between, call `list_strategies` through the connector. Pass: it returns with no sign-in prompt.
+- [x] **Step 5: Rehearse `local` (Q13).**
   1. `uv run scripts/manage-users.py set-auth-mode local --environment staging --reason "P2: rollback rehearsal"`. No app login is needed. Pass: the "after" table shows `staging local`, `/auth/login` shows the password form, the password login works, and `/agent/.well-known/oauth-authorization-server` answers 200.
   2. `uv run scripts/manage-users.py set-auth-mode oidc --environment staging --reason "P2: back to steady state"`. Pass: Step 1's checks again, and `list_strategies` works through the connector (reconnect if Claude.ai asks).
-- [ ] **Step 6:** End state `staging oidc`. Remove the old DCR connector (Q10).
+- [x] **Step 6:** End state `staging oidc`. Remove the old DCR connector (Q10).
 
 ---
 
@@ -325,8 +325,8 @@ As in Task 5, record any connection reset together with its step.
 
 Record outcomes only, never a `sub`, email, IP, token, code or secret.
 
-- [ ] **Step 1 (homelab-edge, follow-up docs PR to `main`).** In the spec, mark the § 10 P2 row "Done <date>" and add a **P2 record** table under § 11, in the P1 record's shape: one row per check from Tasks 3–6, with the observed output and the consequence, and whether the router reset hit any step. In `docs/runbooks/sso.md`, update the status line and § 6 to show staging done. Verify (Teardown): re-read both against the code and the outputs. Open the PR, ready for review.
-- [ ] **Step 2 (xstockstrat, docs-only PR to `main-dev`).** Follow xstockstrat's docs-only rules: no SDD pipeline; squash to `main-dev`.
+- [x] **Step 1 (homelab-edge, follow-up docs PR to `main`).** In the spec, mark the § 10 P2 row "Done <date>" and add a **P2 record** table under § 11, in the P1 record's shape: one row per check from Tasks 3–6, with the observed output and the consequence, and whether the router reset hit any step. In `docs/runbooks/sso.md`, update the status line and § 6 to show staging done. Verify (Teardown): re-read both against the code and the outputs. Open the PR, ready for review.
+- [x] **Step 2 (xstockstrat, docs-only PR to `main-dev`).** Follow xstockstrat's docs-only rules: no SDD pipeline; squash to `main-dev`.
   - In `docs/roadmap/features/345-authelia-sso/context.md`, record the staging cutover: each mode transition with its date (`local` → `both` → `oidc`, the `local` rehearsal and the return), the checks passed, and gates 1–4 plus the 660 s TTL gate. No status change: 345 stays `code-completed` (`status.md`) until promotion.
   - Correct `docs/runbooks/authelia-sso-cutover.md` with what P2 learned. At least: the operator DB path (§ 5 says "from a host that reaches the deployment's database"; on the homelab that host is the Mac, through a tunnel via the app VM, as the workload role, Q5). Add any other step that proved wrong in Tasks 4–6.
   - Verify: re-read both files against `scripts/manage-users.py` and the Task 4–6 outputs, then open the PR, ready for review.
