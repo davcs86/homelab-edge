@@ -60,7 +60,7 @@ On happybabytracker `main` at `ce4edff`:
 | § 13: `happybabytracker.md` changed before that bump merged | **Met.** #135 (`5460723`, 2026-11-27 14:14 PST) merged before #143 (`28eaf83`, 2026-11-28 08:22 PST). It covers the admin import, `reset-password` and the `INTERNAL_API_TOKEN` rotation that no longer ends admin sessions | `docs/runbooks/happybabytracker.md:139-169` |
 | Threat-model pass | **Met.** hbt spec § 18 was accepted by the owner on 2026-11-27 (happybabytracker `1e3661b`) | hbt spec `:1008-1036` |
 | § 4.3 login zones deployed | **Not met.** PR B adds them, and they deploy in the same run that makes the name public (Q3) | `Caddyfile.j2:152-171` covers xstockstrat only |
-| `natalia` created in lldap | **Not met.** Task 0 Step 3, before her invite | spec § 12 (`:404-405`) |
+| `natalia` created in lldap | **Deferred (owner, 2026-11-29):** she is created after the cutover; § Deferred | spec § 12 (`:404-405`) |
 
 ## Global Constraints
 
@@ -135,6 +135,17 @@ On happybabytracker `main` at `ce4edff`:
 10. **Gatus probes on `/healthz` and `/healthz/api` do not touch the issuer.** The relying party never contacts it at start (hbt spec 13.2 `:835`). Stopping Authelia therefore turns only the three `authelia-*` probes red (`gatus-config.yaml.j2:78-105`).
 11. **The JWKS `TODO(verify)` in `sso.md:260` is resolved for this app by its own spec.** oauth4webapi's cache refetches once it is 300 s old and fails closed (hbt spec `:304-310`). So a rotated key is picked up within 300 s, and no token signed by an unknown `kid` is accepted on a key set older than that. Task 4 records it at `sso.md:260` for happybabytracker only.
 
+## Owner answers (2026-11-29)
+
+| # | Answer |
+|---|---|
+| 3, 18 | **Yes:** `both` is a transition. Password login is public, behind the zones, only for the `both` window; the end state is `oidc` |
+| 12, 13 | **Deferred:** `natalia` exists nowhere yet. The owner creates her in lldap after the cutover. Her lldap entry, parent row, invite-by-SSO redemption and the unlinked-outsider check move to § Deferred, and P6 closes without them |
+| 15 | **Yes:** the admin's local password is still the SOPS value |
+| 17 | **One** existing parent re-enables push on the new origin |
+
+Every other decision below stays as adopted.
+
 ## Owner questions and working decisions
 
 | # | Question | Decision (recommended, adopted 2026-11-29; owner may still overturn) | Basis |
@@ -195,7 +206,7 @@ On happybabytracker `main` at `ce4edff`:
 
 ### Task 0 (owner): gates and pre-checks (no repo change)
 
-- [ ] **Step 1:** Review the Q1–Q21 decisions (adopted 2026-11-29) and overturn any before Task 1 starts. Supply what only the owner knows, kept out of the repo: `natalia`'s app username, display name and kids (Q12), her email (Q13), and the count of existing parents (Q17).
+- [ ] **Step 1:** Review the Q1–Q21 decisions (adopted 2026-11-29) and overturn any before Task 1 starts. The owner's answers are recorded above (one existing parent, Q17; `natalia` deferred, Q12/Q13).
 - [ ] **Step 2: The shipped image and the import.** On the edge (`ssh david_admin@edge`):
 
   ```sh
@@ -211,15 +222,7 @@ On happybabytracker `main` at `ce4edff`:
   - `AUTH_MODE` count `0` (so `local`).
 
   Then Q15: sign in at `https://happybaby.private.<domain>/login` as the admin. Pass: it lands on the Parents page.
-- [ ] **Step 3: Create `natalia` in lldap (Q13).** In lldap's UI (`sso.md` § 3 steps 1–2), create the user with the Q13 values and no password. With the admin present:
-  1. she presses **Forgot password**;
-  2. the link arrives one of two ways, depending on whether P5 is deployed by then:
-     - **file notifier (P5 not deployed):** the admin reads it with `sudo cat /var/lib/docker/volumes/edge_authelia-data/_data/notification.txt` (`sso.md` § 9.2) and relays only the link over a trusted channel;
-     - **SMTP listener (P5 deployed):** it arrives by email at her lldap address. `sudo grep -n -A2 '^notifier:' /opt/edge/authelia/config/configuration.yml` shows which one is live;
-  3. she sets a password and enrols a second factor, with the code arriving the same way.
-
-  Pass: she reaches the portal's signed-in page in her own browser profile. Record "created, enrolled, admin present", nothing else.
-- [ ] **Step 4:** In lldap's UI, `david` and `david_admin` are in `happybabytracker` and `sso_people`, and `david_claude` is not in `happybabytracker` (spec § 7). Pass: the last deploy's "Sub reconcile summary" shows `mismatched: []`.
+- [ ] **Step 3:** In lldap's UI, `david` and `david_admin` are in `happybabytracker` and `sso_people`, and `david_claude` is not in `happybabytracker` (spec § 7). Pass: the last deploy's "Sub reconcile summary" shows `mismatched: []`.
 
 ---
 
@@ -481,24 +484,15 @@ sudo jq -c 'select(.request.host=="happybaby.public.natanddavehouse.com" and .st
 
 ---
 
-### Task 7 (owner): `oidc`, `natalia`'s invite by SSO, the outsiders
+### Task 7 (owner): `oidc` and the outsider outside the group
 
 - [ ] **Step 1: Switch to `oidc` (Q2, Q18).** PR: `happybabytracker_auth_mode: oidc`. CI green, merge, **deploy**. Pass:
   - `sudo grep -c "^AUTH_MODE='oidc'$" /opt/edge/happybabytracker/api.env` prints `1`;
   - `/login` offers only **Sign in with SSO**;
   - a `POST /login` from the browser form is refused. The form is gone, so check with `curl` as Task 5 Step 4, one request: not a session.
 - [ ] **Step 2: Outsider (a), Q14.** In `david_claude`'s profile, press **Sign in with SSO** and sign in at the portal. Pass, either outcome (Q14): Authelia refuses at the portal and does not redirect back, so there is no app session; **or** it redirects with `error`, the app shows "Single sign-on did not complete", and the UI logs `"code":"idp_error"`. Record which one happened. Fail: any app session for `david_claude`.
-- [ ] **Step 3: The admin creates `natalia`'s parent (Q12).** In `david_admin`'s profile, open Parents → Add parent with the Q12 username and display name. Copy the invite link **once**, never into a record. Then, in `david`'s profile, grant her the Q12 role on each Q12 kid by her exact username. Pass: the grant is accepted (Assumption 8).
-- [ ] **Step 4: Outsider (b), unlinked, Q14.** In `natalia`'s profile, open `/login` and press **Sign in with SSO**. Pass: refused as not linked, with UI code `not_linked`.
-- [ ] **Step 5: `natalia` redeems the invite by SSO.**
-  1. In her profile, open the invite link. Pass: in `oidc` it offers only **Continue with single sign-on** (hbt spec `:293-295`).
-  2. Continue, sign in at the portal (forced re-authentication), and accept consent.
-  3. On "You are linking `natalia` to <her username>", press **Confirm**.
-
-  Pass: she lands on her kids, and they are the Q12 kids. Opening the same invite link again gives "This link is no longer valid". Record "redeemed; kids shown; link used".
-- [ ] **Step 6: `natalia` signs in again.** Sign out, then **Sign in with SSO**. Pass: she lands on her kids with no app password ever set.
-- [ ] **Step 7: The new `sub`s reach lldap.** Run **deploy** once more. Pass: "Sub reconcile summary" shows `copied_to_lldap` naming `natalia` (and `david_admin` if his first OIDC authorization was in Step 4), and `mismatched: []` (`sso.md` § 9.4 step 5).
-- [ ] **Step 8:** End state `oidc` (Q18). Every connection reset or `exit 7` met in Tasks 5–7 is recorded with its step.
+- [ ] **Step 3: Sub reconcile.** Run **deploy** once more. Pass: "Sub reconcile summary" shows `mismatched: []`, with `copied_to_lldap` naming `david_admin` if his first OIDC authorization happened in Task 6 (`sso.md` § 9.4 step 5).
+- [ ] **Step 4:** End state `oidc` (Q18). Every connection reset or `exit 7` met in Tasks 5–7 is recorded with its step.
 
 ---
 
@@ -507,7 +501,7 @@ sudo jq -c 'select(.request.host=="happybaby.public.natanddavehouse.com" and .st
 Record outcomes only: never a `sub`, email, IP, token, invite link, code or secret.
 
 - [ ] **Step 1 (homelab-edge, follow-up docs PR to `main`):**
-  - in the spec, mark the § 10 P6 row "Done <date>", and remove the `natalia` line from § 12;
+  - in the spec, mark the § 10 P6 row "Done <date>, except `natalia`'s invite by SSO (deferred to her onboarding)", and keep the `natalia` line in § 12, saying she is created after the cutover;
   - add a **P6 record** table under § 11 in the P1 record's shape: one row per check in Tasks 0 and 5–7, with the observed output, the consequence, and whether the router reset hit any step;
   - in `sso.md`, update the status line.
 
@@ -517,16 +511,40 @@ Record outcomes only: never a `sub`, email, IP, token, invite link, code or secr
 
 The § 10 P6 pass condition (`:318`) holds, each part with its output in PR B (Task 5) or the Task 8 PR:
 - the P6 Gatus probes are green (Task 5 Step 6);
-- `natalia` redeems an invite by SSO and lands on her kids (Task 7 Step 5);
 - `david` links his parent row (Task 6 Step 2);
 - `david_admin` reaches the admin area by SSO (Task 6 Step 4);
 - in `both`, with Authelia stopped, the local admin login works (Task 6 Step 5);
-- an outsider is refused, both outside the group and in it but unlinked (Task 7 Steps 2 and 4).
+- an outsider outside the group is refused (Task 7 Step 2).
+
+Deferred with `natalia` (§ Deferred), and recorded as pending in the P6 record: her invite redeemed by SSO, and the in-group-but-unlinked refusal.
 
 Also:
 - the login zones are proven on the deployed edge (Task 5 Step 4);
 - token paths are redacted there (Task 5 Step 5);
-- the end state is `oidc` (Task 7 Step 8).
+- the end state is `oidc` (Task 7 Step 4).
+
+## Deferred: `natalia`'s onboarding (owner, after the cutover; Q12, Q13)
+
+Run when the owner is ready to add her. The app is in `oidc` by then, which is where her invite is meant to be redeemed. The owner supplies her app username, display name, kids and email at D1 and keeps them out of the repo. Her steps' outputs go into a short follow-up to the P6 record, which closes the § 10 P6 pass items left pending.
+
+- [ ] **D1: Create `natalia` in lldap (Q13).** In lldap's UI (`sso.md` § 3 steps 1–2), create the user with the Q13 values and no password. With the admin present:
+  1. she presses **Forgot password**;
+  2. the link arrives one of two ways, depending on whether P5 is deployed by then:
+     - **file notifier (P5 not deployed):** the admin reads it with `sudo cat /var/lib/docker/volumes/edge_authelia-data/_data/notification.txt` (`sso.md` § 9.2) and relays only the link over a trusted channel;
+     - **SMTP listener (P5 deployed):** it arrives by email at her lldap address. `sudo grep -n -A2 '^notifier:' /opt/edge/authelia/config/configuration.yml` shows which one is live;
+  3. she sets a password and enrols a second factor, with the code arriving the same way.
+
+  Pass: she reaches the portal's signed-in page in her own browser profile. Record "created, enrolled, admin present", nothing else.
+- [ ] **D2: The admin creates `natalia`'s parent (Q12).** In `david_admin`'s profile, open Parents → Add parent with the Q12 username and display name. Copy the invite link **once**, never into a record. Then, in `david`'s profile, grant her the Q12 role on each Q12 kid by her exact username. Pass: the grant is accepted (Assumption 8).
+- [ ] **D3: Outsider (b), unlinked, Q14.** In `natalia`'s profile, open `/login` and press **Sign in with SSO**. Pass: refused as not linked, with UI code `not_linked`.
+- [ ] **D4: `natalia` redeems the invite by SSO.**
+  1. In her profile, open the invite link. Pass: in `oidc` it offers only **Continue with single sign-on** (hbt spec `:293-295`).
+  2. Continue, sign in at the portal (forced re-authentication), and accept consent.
+  3. On "You are linking `natalia` to <her username>", press **Confirm**.
+
+  Pass: she lands on her kids, and they are the Q12 kids. Opening the same invite link again gives "This link is no longer valid". Record "redeemed; kids shown; link used".
+- [ ] **D5: `natalia` signs in again.** Sign out, then **Sign in with SSO**. Pass: she lands on her kids with no app password ever set.
+- [ ] **D6: The new `sub`s reach lldap.** Run **deploy** once more. Pass: "Sub reconcile summary" shows `copied_to_lldap` naming `natalia`, and `mismatched: []` (`sso.md` § 9.4 step 5).
 
 ## Not in this plan
 
