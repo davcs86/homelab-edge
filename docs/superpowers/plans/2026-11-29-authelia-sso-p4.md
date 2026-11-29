@@ -89,7 +89,20 @@ Also `docs/runbooks/sso.md` § 6b (`:121-131`) and § 8 (`:142-153`); `docs/deci
 9. **The PRM fits in the existing per-IP zone.** `webhooks_mcp` allows 120 events/min (`main.yml:65`). A connect costs a handful of discovery requests from Anthropic's egress.
 10. **The connector's refresh token stops after the `sso_people` removal.** S24 showed the refresh answering 500 (`The error is unrecognizable`), not `invalid_grant` (spec `:365`). The connector will therefore see a server error, not a clean sign-out.
 
-## Owner questions (each with a recommendation and its basis; tasks wait on the answers)
+## Owner answers (2026-11-29)
+
+The owner adopted every recommendation below ("write the plans with their recommendations") and answered these directly:
+
+| # | Answer |
+|---|---|
+| 6 | **Option B: run Task 1 Step 2 on the owner's Mac**, without `--network`/`--add-host`, so nothing runs on the production host. Fallback A, the throwaway container on the droplet (the P1 S18 shape), applies only if the Mac cannot pull the pinned image. The `host-gateway` path was already proven by S18 |
+| 8 | **The Claude.ai connector is the only `MCP_AUTH_KEY` consumer.** Task 0 Step 3 still confirms it from the logs before PR B |
+| 10 | **A separate `david_claude` browser profile**, with Claude.ai signed in there, for the connector's OAuth |
+| 12 | **The ≤ 6 min bound is acceptable**; the P4 record amends the spec's "within 5 min" wording |
+| 15 | **Accepted:** `david_claude` is removed from `sso_people` for Task 6 and added back, keeping `sso-sub` |
+| 16, 17 | **Yes:** retire `MCP_AUTH_KEY` in PR C after the P4 record plus 24 h, and drop the mode variable and the static branches with it. Rollback after PR C needs a new key |
+
+## Owner questions (each with a recommendation and its basis; recommendations adopted 2026-11-29 unless the Owner answers say otherwise)
 
 | # | Question | Recommendation | Basis |
 |---|---|---|---|
@@ -168,7 +181,7 @@ Also `docs/runbooks/sso.md` § 6b (`:121-131`) and § 8 (`:142-153`); `docs/deci
 
 ### Task 1 (owner, before any edge change): a real token through the pinned verifier (Q6)
 
-This proves the app's token check against the deployed Authelia before the Claude.ai connector or the production container is involved (P2 lesson 1). The token lives 5 min: have the edge shell open first.
+This proves the app's token check against the deployed Authelia before the Claude.ai connector or the production container is involved (P2 lesson 1). The token lives 5 min: have the Mac shell open first (Q6).
 
 - [ ] **Step 1: Token (Mac, the P1 Q12 flow).** In `david_claude`'s browser profile, with DevTools open and "Preserve log" on:
 
@@ -198,10 +211,12 @@ This proves the app's token check against the deployed Authelia before the Claud
   - `has_refresh: true`.
 
   `ttl: 300` proves the 5 min lifespan on the deployed client.
-- [ ] **Step 2: The pinned verifier, outside production (edge).** Paste the token with `read -rs AT`. The probe reads the token from the first line of stdin and runs the image's own `JwksTokenVerifier`:
+- [ ] **Step 2: The pinned verifier, outside production (owner's Mac, Q6; the droplet only as fallback).** Paste the token with `read -rs AT`. The probe reads the token from the first line of stdin and runs the image's own `JwksTokenVerifier`:
 
   ```sh
-  img=$(sudo grep -o 'ghcr.io/davcs86/webhooks-mcp@sha256:[0-9a-f]*' /opt/edge/compose.yml)
+  # in a homelab-edge checkout on main; the pinned digest is the one Task 0 Step 1 saw running
+  img=$(grep -o 'ghcr.io/davcs86/webhooks-mcp@sha256:[0-9a-f]*' inventories/prod/group_vars/all/versions.yml)
+  docker pull "$img"   # if this is refused, use the fallback below
   { printf '%s\n' "$AT"; cat <<'PY'
   import asyncio, traceback, httpx2
   from webhooks_mcp.jwks import JwksCache
@@ -219,15 +234,20 @@ This proves the app's token check against the deployed Authelia before the Claud
   asyncio.run(check("https://webhooks-mcp.public.natanddavehouse.com/mcp"))
   asyncio.run(check("https://webhooks-mcp.public.natanddavehouse.com/wrong"))
   PY
-  } | sudo docker run --rm -i --network edge_default --add-host auth.public.natanddavehouse.com:host-gateway \
+  } | docker run --rm -i \
       --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --memory 192m \
       --entrypoint python "$img" -c 'import sys; t = sys.stdin.readline().strip(); exec(sys.stdin.read())'
   unset AT R code v c st
   ```
 
+  Fallback A (only if the Mac cannot pull the image): run the same block on the edge, with
+  `img=$(sudo grep -o 'ghcr.io/davcs86/webhooks-mcp@sha256:[0-9a-f]*' /opt/edge/compose.yml)` and
+  `sudo docker run --rm -i --network edge_default --add-host auth.public.natanddavehouse.com:host-gateway` in place of
+  `docker run --rm -i`; the other flags are unchanged. Record which option ran.
+
   Pass: `mcp verified True scope_ok True`, then `wrong verified False scope_ok False`.
   - A traceback is an app bug, found before production. Stop and open the fix in webhooks-mcp (File Structure, conditional row). Check that the traceback holds no token before pasting it anywhere.
-  - `IssuerUnavailable` means the `host-gateway` back-channel is failing. Read the Caddy log (§ Diagnostics) for `/.well-known/openid-configuration` and `/jwks.json` from a private-range source.
+  - `IssuerUnavailable` means the verifier could not reach the issuer: from the Mac, check `curl -fsS https://auth.public.natanddavehouse.com/jwks.json`; in fallback A, the `host-gateway` back-channel is failing, so read the Caddy log (§ Diagnostics) for `/.well-known/openid-configuration` and `/jwks.json` from a private-range source.
 
   Paste the two output lines and Step 1's three JSON lines into the PR A description.
 
