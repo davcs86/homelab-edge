@@ -40,7 +40,7 @@ On commsgun `main` at `ba56f28`:
 ## Global Constraints
 
 - `CLAUDE.md` binds every task: list your assumptions; make the minimum change; touch only what the task needs; comments state constraints only, in ≤ 2 lines.
-  - **Rule 1:** no value the owner has not stated. Every value below that the spec does not state is an **owner question** (Q1–Q23). The tasks follow each recommendation, and the task named in a question changes if the answer differs. Nothing merges before the owner has answered.
+  - **Rule 1:** no value the owner has not stated. Every value below that the spec does not state is a numbered **decision** (Q1–Q23): the recommendation, adopted as the working decision on 2026-11-29 (relayed owner instruction). The owner may still overturn any of them, and the task its row names then changes. Facts only the owner can establish (the Resend domain, the window, the running image) are owner steps, never decided facts.
   - **Rule 2:** the public surface stays 80/tcp, 443/tcp, 3478/udp. The dashboard becomes internet-facing through Caddy on 443 only. SMTP 9203 and admin 9201 are never published (K7; commsgun `CLAUDE.md` Rule 3).
   - **Rule 3:** no secret in the repo, a log, a PR or a commit message. New secrets enter only through `init_secrets.py` `fill_missing` (EDGE-08 shapes) and are read in `no_log: true` blocks. Never record a `sub`, email, IP, token, code, reset link or secret: record "equal", "250", "refused".
   - **Rule 4:** no pin changes. The commsgun pair stays at `ba56f28` (`versions.yml:19-20`, `docs/versions.md:18-19`).
@@ -114,7 +114,7 @@ On commsgun `main` at `ba56f28`:
    - The deploy uses `community.docker.docker_compose_v2` (`roles/stack/tasks/main.yml:524-531`) with `assume_yes` at its default `false`. The module documents prompts only for non-matching volumes (`docker_compose_v2.py`, `assume_yes`, version_added 4.5.0). So the network is recreated as in S26b.
    - Review Focus 1 and Task 11 Step 2 check the deploy log for this.
    - **Not covered by S26: which network carries the publish.** commsgun-api joins two networks, and `edge_authelia-smtp` sorts before `edge_commsgun`. If the engine picks the endpoint that serves the published port and the default route by priority and then by name, the `127.0.0.1:9200` publish could land on `172.16.200.26`, where nothing listens on 9200. That breaks enqueue (xstockstrat alert mail) and both commsgun probes at the first deploy. S26 used `net_a`/`net_b`, which sorts the other way, so it does not rule this out.
-   - **The design therefore sets it explicitly:** commsgun-api's `commsgun` attachment carries `gw_priority: 1`, the `authelia-smtp` attachment keeps the default `0`. Compose supports `gw_priority` from 2.33.1 and Engine from API 1.48 (Docker 28); the edge runs Compose 5.5.1 and Engine 29.8.2 (`versions.yml:29,33`). `TODO(verify)` that the pinned pair honours it for the published port: Task 6 test 0 proves it RED-then-GREEN in CI.
+   - **Decided (2026-11-29): the design sets it explicitly:** commsgun-api's `commsgun` attachment carries `gw_priority: 1`, the `authelia-smtp` attachment keeps the default `0`. Compose supports `gw_priority` from 2.33.1 and Engine from API 1.48 (Docker 28); the edge runs Compose 5.5.1 and Engine 29.8.2 (`versions.yml:29,33`). `TODO(verify)` that the pinned pair honours it for the published port: Task 6 test 0 proves it RED-then-GREEN in CI.
    - **Fallback, if neither the ordering nor `gw_priority` holds the publish on `commsgun`** (spec S26, `:340-341`): drop the `127.0.0.1:{{ commsgun_enqueue_port }}:9200` publish and point Caddy's `@commsgun_enqueue` `reverse_proxy` and both commsgun-api Gatus probes' Caddy upstream at `{{ commsgun_api_address }}:9200`. Caddy and Gatus run on the host network and reach that address (S26). This fallback is a Task 4 change, decided by the Task 6 test 0 result, and is recorded in the PR.
 7. **"Redaction moves" needs no new filter.** The `public_zone` logger already drops the query, `Referer` and `Location` for the whole zone (`Caddyfile.j2:326-338`). commsgun has no token in a path: its public paths are `/login`, `/logout`, `/healthz`, `/login/sso` and `/auth/callback` (`ui/src/hooks.server.ts:8`), and `code`/`state` travel only in the query (commsgun spec § 13 `:925`). Task 3 moves the private-log canary case to the public name.
 8. **`deny_staging_vm` stays on the dashboard.** The staging VM is denied on every non-ingest `*.private` name today (`decisions.md:153-154`), and every app handle imports it (`Caddyfile.j2:267`). Only `@authelia` omits it, because the VM is an OIDC client (`:340`).
@@ -126,9 +126,9 @@ On commsgun `main` at `ba56f28`:
 14. **The client's redirect URI uses the new variable.** `https://{{ commsgun_ui_public_hostname }}/auth/callback` renders the same value as today, and it ties `ORIGIN` and the redirect together (EDGE-11).
 15. **commsgun's CI does not exercise real dependencies** (Q18). Smoke runs no SMTP or OIDC (`scripts/smoke.sh`). SMTP is covered by Go tests with a test TLS client (`api/internal/submission/*_test.go`). OIDC is covered by e2e against a stub issuer (commsgun spec § 12.10 `:915-917`).
 
-## Owner questions (each with a recommendation; the tasks follow the recommendation until answered)
+## Decisions (recommended, adopted 2026-11-29; the owner may still overturn any)
 
-| # | Question | Recommendation | Basis |
+| # | Question | Decision (recommended, adopted 2026-11-29; owner may still overturn) | Basis |
 |---|---|---|---|
 | 1 | Is the SSO-capable pair already running on the edge, with the env admin imported as `admin`? | **Yes, confirm in Task 0 Step 2.** Check that the running digests match `versions.yml:19-20` and that `commsgun-ui` logs `ADMIN_PASSWORD is ignored: users exist`. If not, run deploy #0 (no code change) first and check the same. | Assumption 1; `ui/src/hooks.server.ts:15`; `commsgun.md:165-170` |
 | 2 | Where do the fixed addresses live? | Two inventory vars in `main.yml`, `commsgun_api_address: 172.16.200.10` and `commsgun_smtp_address: 172.16.200.26`. Each has four consumers (compose, `api.env`, the Authelia notifier, the Gatus probe; the API one also feeds the CI test). The subnets and `ip_range`s stay literal in `compose.yml.j2`, their only consumer. Tests pin all six values to the spec. | Spec § 5 row (`:252`); How to Act 2 (no drift between four copies) |
@@ -215,7 +215,7 @@ On commsgun `main` at `ba56f28`:
   ```
 
   Pass: nothing in `172.16.200.0/27`, and `edge_commsgun` shows today's unpinned subnet (record it).
-- [ ] **Step 5:** every owner question above is answered. A changed answer changes the task its row names before work starts.
+- [ ] **Step 5 (owner):** confirm the facts the decisions rest on, before Task 1: `natanddavehouse.com` is the Resend-verified sender domain (Q12); the outage window and who is told (Q20). Review the decisions the plan marks as worth a look (Q3, Q5, Q12, Q14, Q15, Q19, Q20). An overturned decision changes the task its row names before work starts.
 
 ---
 
