@@ -93,6 +93,7 @@ On happybabytracker `main` at `ce4edff`:
 - **CI is the only Docker runner in a cloud session.** TDD RED/GREEN runs through the PR's CI. Push the test-only commit and **wait for its `ci` run to finish** before pushing the fix: `ci.yml` cancels in-progress runs on the same ref.
 - **Browser profiles (decision 24, `sso.md` § 2.6):** one per account: `david`, `david_admin`, `natalia`, and `david_claude` for the outsider check (Q14). The portal cookie covers `public.<domain>`, so one profile would land you in the app as the wrong account.
 - Commits end with the session's attribution trailers.
+- **Overlap with P5 (commsgun).** P5 and P6 edit the same three places: the `_names` line (`roles/tailscale/tasks/main.yml:84-86`), the `*.public` handle region after `@authelia` (`Caddyfile.j2:340-378`), and the routing test's loopback aliases (this plan claims `127.0.0.11`–`.16`). Whichever PR lands second rebases onto the first and re-checks all three: `_names` keeps the other app's change, the two handles both precede the `edge_sites` loop, and `grep -n 'interface 127' scripts/caddy-routing-test.sh` shows no alias used by both.
 
 ## Assumptions (each with its basis; the owner may overturn any)
 
@@ -148,8 +149,8 @@ On happybabytracker `main` at `ce4edff`:
 | 10 | Gatus probe names and shape? | **`happybabytracker-ui-public`** (`/healthz`, keeping the certificate condition) and **`happybabytracker-api-public`** (`/healthz/api`), both group `public` with `<<: *public` as `authelia-public`. Both `-private` probes are removed (EDGE-07). EDGE-10 does not apply: these are not `external-endpoints` | Spec § 4.9 `:209`; `gatus-config.yaml.j2:23,78-85,155-172` |
 | 11 | A `verify.yml` case? | **Yes, a minimal one:** a target `happybaby=happybaby.public.$d`; `/healthz` and `/healthz/api` answer 200 from the runner; `/login` answers 200 | Spec § 4.9 (P1 added verify cases for its new hosts, `:207`); `verify.yml:25-37` |
 | 12 | `natalia`'s **app** account: username, display name, kids and role? | **Owner states each.** Recommended role **`guardian`** on each shared kid, granted by `david` (a guardian) after the admin creates her and **before** she redeems, so she lands on her kids. Nothing about her goes into the repo | Spec § 7 `:271`; hbt spec § 5.2 `:181-195`; `access.go:50` |
-| 13 | `natalia`'s **lldap** entry and her first credentials? | **Username `natalia`**, her own unique email, groups `sso_people` and `happybabytracker`. The admin is **present** while she presses "Forgot password" and enrols TOTP or a passkey. The admin relays the link and the code from the file notifier over a trusted channel, which closes the "emailed codes alone" residual | Spec § 7 `:271,273`, § 4.10 `:227-228`; `sso.md` § 3, § 9.2 |
-| 14 | Which "outsider" checks? | **Two, with no group change:** (a) **`david_claude`** (holds only `webhooks-mcp`): Authelia refuses at the portal, and the app shows "Single sign-on did not complete" (UI code `idp_error`); (b) **`natalia` before her redemption** (in the group, not linked): **Sign in with SSO** gives `not_linked` | Spec § 7 `:269`, § 4.11 `:233-234`; `callback/+page.server.ts:97-101`; `relying-party.ts:131` |
+| 13 | `natalia`'s **lldap** entry and her first credentials? | **Username `natalia`**, her own unique email, groups `sso_people` and `happybabytracker`. The admin is **present** while she presses "Forgot password" and enrols TOTP or a passkey. The link and code come from the file notifier (relayed by the admin over a trusted channel) or, if P5 is deployed first, by email. Either way, the admin being present closes the "emailed codes alone" residual | Spec § 7 `:271,273`, § 4.10 `:227-228`; `sso.md` § 3, § 9.2 |
+| 14 | Which "outsider" checks? | **Two, with no group change:** (a) **`david_claude`** (holds only `webhooks-mcp`): refused. Either outcome passes: Authelia refuses at the portal without redirecting back (no app session, no UI log line), or it redirects with `error` and the app shows "Single sign-on did not complete" (UI code `idp_error`); (b) **`natalia` before her redemption** (in the group, not linked): **Sign in with SSO** gives `not_linked` | Spec § 7 `:269`, § 4.11 `:233-234`; `callback/+page.server.ts:97-101`; `relying-party.ts:131` |
 | 15 | Is the admin's local password still the SOPS value (no `reset-password` since the import)? | **Owner confirms.** It is needed for the Link SSO re-auth and for the Authelia-stopped login. If it is unknown, run `admin reset-password` first (`happybabytracker.md` § 4 `:146-159`) | hbt spec 5.5 `:255-261`; `cmd/happybabytracker-api/admin.go:25` |
 | 16 | Real-dependency coverage. Today the UI e2e runs against a **stub API** and a **stub issuer** (`ui/e2e/stub-api.ts`, `ui/e2e/stub-issuer.ts`), and the app's `CLAUDE.md` says the UI tests "stay green on a broken contract" (`:22-23`). `scripts/smoke.sh` runs the real images without OIDC. Does its CI cover OIDC against a real issuer? | **It does not.** (a) **Mandatory:** the owner checks in Tasks 5–7 run the real callback, the invite by SSO and the admin link against the deployed portal. (b) **Edge CI (recommended, PR B):** the env test starts the pinned UI and API images with the rendered `ui.env`/`api.env` (fake secrets, `AUTH_MODE` each of the three) and expects `/healthz` 200, which catches every start-up refusal of 13.2 before a deploy. (c) **Optional, in the app repo:** extend `smoke.sh` to run the real API + UI against the stub issuer for SSO login, invite by SSO and link. That is the class of bug P2 found only on real systems | P2 lessons (`IndeterminateDatatype`, the `Role -1` decode); hbt `CLAUDE.md` How to Act 4 |
 | 17 | The origin move: which parents exist today, and who does the push cleanup? | **Owner lists them (count only).** Each existing parent (at least `david`) opens Account → Notifications on the new origin, enables push, deletes the old device's row, and removes the old installed app. Until then each device gets every reminder twice, or none once the old PWA is gone | hbt spec § 15 `:969-972`; `happybabytracker.md:199-204` |
@@ -210,8 +211,10 @@ On happybabytracker `main` at `ce4edff`:
   Then Q15: sign in at `https://happybaby.private.<domain>/login` as the admin. Pass: it lands on the Parents page.
 - [ ] **Step 3: Create `natalia` in lldap (Q13).** In lldap's UI (`sso.md` § 3 steps 1–2), create the user with the Q13 values and no password. With the admin present:
   1. she presses **Forgot password**;
-  2. the admin reads the link with `sudo cat /var/lib/docker/volumes/edge_authelia-data/_data/notification.txt` (`sso.md` § 9.2) and relays only the link;
-  3. she sets a password and enrols a second factor, with the code relayed the same way.
+  2. the link arrives one of two ways, depending on whether P5 is deployed by then:
+     - **file notifier (P5 not deployed):** the admin reads it with `sudo cat /var/lib/docker/volumes/edge_authelia-data/_data/notification.txt` (`sso.md` § 9.2) and relays only the link over a trusted channel;
+     - **SMTP listener (P5 deployed):** it arrives by email at her lldap address. `sudo grep -n -A2 '^notifier:' /opt/edge/authelia/config/configuration.yml` shows which one is live;
+  3. she sets a password and enrols a second factor, with the code arriving the same way.
 
   Pass: she reaches the portal's signed-in page in her own browser profile. Record "created, enrolled, admin present", nothing else.
 - [ ] **Step 4:** In lldap's UI, `david` and `david_admin` are in `happybabytracker` and `sso_people`, and `david_claude` is not in `happybabytracker` (spec § 7). Pass: the last deploy's "Sub reconcile summary" shows `mismatched: []`.
@@ -223,7 +226,7 @@ On happybabytracker `main` at `ce4edff`:
 **Files:** Modify `scripts/init_secrets.py` (`:80-83`), `scripts/init-secrets-test.py` (`:39`, `:240-252`) and `secrets/README.md` (`:20`).
 
 - [ ] **Step 1: Failing test.** Add `happybabytracker_session_seal_key` to `HBT_GENERATED` (`init-secrets-test.py:39`). The existing "filled when missing and kept when present" test (`:240`) and the no-quote test (`:271`) then cover it. Expected: FAIL, because the key is not generated.
-- [ ] **Step 2: Run.** Push the test-only commit. Wait for the `ci` run to **finish** (it cancels in-progress runs), then read the `tools` job. Expected: the new assertion fails, and nothing else fails.
+- [ ] **Step 2: Run.** Push the test-only commit. Wait for the `ci` run to **finish** (it cancels in-progress runs), then read the `secrets` job (`init-secrets-test.py` runs there, `ci.yml:95-103`). Expected: the new assertion fails, and nothing else fails.
 - [ ] **Step 3: Implement.** Add `"happybabytracker_session_seal_key"` to the `token_urlsafe(36)` tuple (`init_secrets.py:80-83`). In `secrets/README.md:20`, say what it is and that rotating it fails only SSO attempts in flight.
 - [ ] **Step 4: Run.** Push. Expected: the CI Gate is green on the PR head.
 - [ ] **Step 5: Commit** `feat(sso): generate happybabytracker's session seal key`. Open PR A to `main`, ready for review.
@@ -336,7 +339,7 @@ The block above is shorthand: Caddyfile needs one directive per line, as in `:11
   - `authelia-config-test.py:159`: unchanged values, now rendered from the variable.
 
   Expected: FAIL on each.
-- [ ] **Step 2: Run.** Push the test-only commit, **wait for `ci` to finish**, read `tools` and `sso`. Expected: the new assertions fail, and the pre-existing ones pass.
+- [ ] **Step 2: Run.** Push the test-only commit, **wait for `ci` to finish**, and read `lint`: `happybabytracker-config-test.py`, `gatus-config-test.py`, `portal-zones-test.py` and `authelia-config-test.py` all run there (`ci.yml:44-56`). Expected: the new assertions fail, and the pre-existing ones pass.
 - [ ] **Step 3: Implement** the Produces. Remove the private variable and its `_names` entry. Add the `happybaby` target to `verify.yml` and one step (sequential): `for p in healthz healthz/api login; do curl -fsS -o /dev/null -w "$p %{http_code}\n" "https://$happybaby/$p"; done`.
 - [ ] **Step 4: Run.** Push. Expected: CI Gate green.
   - `grep -rn happybabytracker_ui_private_hostname roles inventories scripts .github` prints nothing.
@@ -411,12 +414,13 @@ The block above is shorthand: Caddyfile needs one directive per line, as in `:11
   for p in /login /invite/x /reset/x /account /account/link-sso /admin/account/link-sso; do
     curl -s -o /dev/null -w '%{http_code} ' -X POST -H "Origin: $h" -d 'x=1' "$h$p" || echo "exit $?"
   done; echo
-  curl -s -o /dev/null -w '%{http_code}\n' https://happybaby.private.natanddavehouse.com/healthz   # from a tailnet device
+  # from a tailnet device: with the split-horizon record gone the name has no DNS (plain curl: 000, exit 6), so pin it to the edge
+  curl -s -o /dev/null -w '%{http_code}\n' --resolve "happybaby.private.natanddavehouse.com:443:$(tailscale ip -4 edge)" https://happybaby.private.natanddavehouse.com/healthz
   ```
 
   Pass:
   - the sixth code is `429`. The first five are the app's own answers: 400/403/303/200 depending on the route (Assumption 6); record them as they came;
-  - the private name prints `404` from a tailnet device.
+  - the private name prints `404` from a tailnet device (Caddy's unknown-host rule, `Caddyfile.j2:452-454`). Without `--resolve` it prints `000` (exit 6): no DNS, not a pass.
 
   Paste both lines into PR B. Record any `exit 7`.
 - [ ] **Step 5: Redaction on the deployed edge.**
@@ -424,10 +428,16 @@ The block above is shorthand: Caddyfile needs one directive per line, as in `:11
   ```sh
   curl -s -o /dev/null "$h/invite/canaryP6deployed"; sleep 2
   sudo jq -c 'select(.request.host=="happybaby.public.natanddavehouse.com") | {uri:.request.uri, status, ua:.request.headers["User-Agent"][0]}' /var/log/caddy/public.access.log | tail -n 3
-  sudo grep -c canaryP6deployed /var/log/caddy/public.access.log; sudo docker logs caddy 2>&1 | grep -c canaryP6deployed
+  sudo grep -c canaryP6deployed /var/log/caddy/public.access.log
+  # Compose names the container edge-caddy-1 (`name: edge`, no container_name): go through compose, and fail loudly if it errors
+  L=$(mktemp)
+  if sudo docker compose -f /opt/edge/compose.yml logs --since 10m caddy >"$L" 2>&1 && [ -s "$L" ]; then
+    grep -c canaryP6deployed "$L"
+  else echo "FAIL: cannot read Caddy's log"; fi
+  rm -f "$L"
   ```
 
-  Pass: the line shows `"uri":"/invite/"`, and both counts are `0`. This canary is a non-token; real tokens never go in a command.
+  Pass: the jq line shows `"uri":"/invite/"`; both canary counts are `0`; the compose log was read (non-empty, no `FAIL`). A `0` from a failed read is not a pass. This canary is a non-token; real tokens never go in a command.
 - [ ] **Step 6: Gatus.** `happybabytracker-ui-public` and `happybabytracker-api-public` are green, and the two `-private` probes are gone (`https://status.private.<domain>`).
 
 ---
@@ -475,7 +485,7 @@ sudo jq -c 'select(.request.host=="happybaby.public.natanddavehouse.com" and .st
   - `sudo grep -c "^AUTH_MODE='oidc'$" /opt/edge/happybabytracker/api.env` prints `1`;
   - `/login` offers only **Sign in with SSO**;
   - a `POST /login` from the browser form is refused. The form is gone, so check with `curl` as Task 5 Step 4, one request: not a session.
-- [ ] **Step 2: Outsider (a), Q14.** In `david_claude`'s profile, press **Sign in with SSO** and sign in at the portal. Pass: Authelia refuses (`happybabytracker` is not his group), and the app shows "Single sign-on did not complete". The UI logs `"code":"idp_error"`.
+- [ ] **Step 2: Outsider (a), Q14.** In `david_claude`'s profile, press **Sign in with SSO** and sign in at the portal. Pass, either outcome (Q14): Authelia refuses at the portal and does not redirect back, so there is no app session; **or** it redirects with `error`, the app shows "Single sign-on did not complete", and the UI logs `"code":"idp_error"`. Record which one happened. Fail: any app session for `david_claude`.
 - [ ] **Step 3: The admin creates `natalia`'s parent (Q12).** In `david_admin`'s profile, open Parents → Add parent with the Q12 username and display name. Copy the invite link **once**, never into a record. Then, in `david`'s profile, grant her the Q12 role on each Q12 kid by her exact username. Pass: the grant is accepted (Assumption 8).
 - [ ] **Step 4: Outsider (b), unlinked, Q14.** In `natalia`'s profile, open `/login` and press **Sign in with SSO**. Pass: refused as not linked, with UI code `not_linked`.
 - [ ] **Step 5: `natalia` redeems the invite by SSO.**
