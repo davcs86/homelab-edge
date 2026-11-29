@@ -126,6 +126,20 @@ On commsgun `main` at `ba56f28`:
 14. **The client's redirect URI uses the new variable.** `https://{{ commsgun_ui_public_hostname }}/auth/callback` renders the same value as today, and it ties `ORIGIN` and the redirect together (EDGE-11).
 15. **commsgun's CI does not exercise real dependencies** (Q18). Smoke runs no SMTP or OIDC (`scripts/smoke.sh`). SMTP is covered by Go tests with a test TLS client (`api/internal/submission/*_test.go`). OIDC is covered by e2e against a stub issuer (commsgun spec § 12.10 `:915-917`).
 
+## Owner answers (2026-11-29)
+
+The owner reviewed the decisions marked as worth a look and kept every one:
+
+| # | Answer |
+|---|---|
+| 3 | **Agreed; document it.** Task 9 writes down the CA key's custody (SOPS only, kept so the leaf can be renewed), the leaf's expiry date and the CA's, and the renewal steps (see the `secrets/README.md` and `commsgun.md` § 10 rows) |
+| 5 | **Agreed:** the STARTTLS probe; spec § 4.9 is amended |
+| 12 | **Confirmed:** `natanddavehouse.com` is the Resend-verified sender domain, and the `authelia` limits (5/min, 30/day) stand, with the 135-vs-100 daily excess accepted |
+| 14 | **No owner input:** the address is decision Q2's fixed `commsgun_smtp_address`. Only the `submission://` scheme is unverified, and Task 6 proves it in CI |
+| 15 | **Agreed:** the check disables `admin`, then re-enables it |
+| 19 | **Agreed:** Task 1 lands on `main` first, then init-secrets runs there |
+| 20 | **Agreed:** a 15-minute window, with the people who rely on xstockstrat's alert mail told first. The owner sets the time when P5 runs |
+
 ## Decisions (recommended, adopted 2026-11-29; the owner may still overturn any)
 
 | # | Question | Decision (recommended, adopted 2026-11-29; owner may still overturn) | Basis |
@@ -215,7 +229,7 @@ On commsgun `main` at `ba56f28`:
   ```
 
   Pass: nothing in `172.16.200.0/27`, and `edge_commsgun` shows today's unpinned subnet (record it).
-- [ ] **Step 5 (owner):** confirm the facts the decisions rest on, before Task 1: `natanddavehouse.com` is the Resend-verified sender domain (Q12); the outage window and who is told (Q20). Review the decisions the plan marks as worth a look (Q3, Q5, Q12, Q14, Q15, Q19, Q20). An overturned decision changes the task its row names before work starts.
+- [ ] **Step 5 (owner):** the sender domain is confirmed (Q12, Owner answers). Before Task 1, set the outage time and tell whoever relies on xstockstrat's alert mail (Q20). Review the decisions the plan marks as worth a look (Q3, Q5, Q12, Q14, Q15, Q19, Q20). An overturned decision changes the task its row names before work starts.
 
 ---
 
@@ -509,7 +523,7 @@ notifier:
   - §§ 1–3: the login and check URLs move to the public name.
   - § 3: the CLI becomes `printf '%s\n' "$PW" | ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml run --rm -T commsgun-admin admin reset-password admin'`, and the "P5 replaces it" sentence (`:186-187`) goes.
   - § 9: the dashboard logs to `public.access.log`.
-  - A new § 10 "SSO and the Authelia mail path": the modes and how to switch them (Q7), linking, offboarding with `admin disable`, the `authelia` app, and the TLS set's renewal.
+  - A new § 10 "SSO and the Authelia mail path": the modes and how to switch them (Q7), linking, offboarding with `admin disable`, the `authelia` app, and the TLS set's renewal: the CA key is held only in SOPS, the leaf and CA expiry dates (3 and 10 years from issue), the renewal steps, and the `commsgun-smtp` probe's > 720h expiry alert as the reminder (Q3).
 - `docs/runbooks/sso.md`:
   - status line;
   - § 3 step 3: emails arrive by mail;
@@ -517,7 +531,7 @@ notifier:
   - § 9.2 is kept as that fallback, retitled;
   - § 9.9 step 3: commsgun gets the secret from `ui.env` at deploy.
 - `docs/decisions.md`: the commsgun entry (`:132-158`) says the dashboard is public (SSO, zones), the admin listener is address-bound, `authelia-smtp` exists, the addresses are fixed, and why the CLI has `network_mode: none`. A new Known trap only if Tasks 6/11 hit one.
-- `secrets/README.md`: the five new keys and the senders entry.
+- `secrets/README.md`: the five new keys and the senders entry. For the SMTP set, say that the CA key is kept on purpose (to renew the leaf), that `fill_missing` creates the set whole, and where the renewal steps are (Q3).
 - `docs/runbooks/alerts.md` (`:8`): the probe names.
 - `docs/context-constitution.md`: EDGE-07's evidence list (`commsgun.private` gone), and EDGE-11's commsgun clause (`commsgun_ui_public_hostname`, the fixed addresses and `commsgun-admin` are cross-repo wiring).
 - The spec: § 4.9 P5 bullet, if Q5 is STARTTLS.
