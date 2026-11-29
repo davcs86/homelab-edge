@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Renders the webhooks-mcp env file in each AUTH_MODE, its pre-write assert and its compose service from the prod
 group_vars plus fake secrets (webhooks-mcp contract C4)."""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -30,6 +31,7 @@ def load_vars():
 
 V = load_vars()
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, loader=jinja2.FileSystemLoader(ROOT / "roles/stack/templates"))
+ENV.filters["to_json"] = json.dumps  # Ansible's filter
 TASKS = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
 ISSUER = f"https://{V['authelia_public_hostname']}"
 RESOURCE = f"https://{V['webhooks_mcp_public_hostname']}/mcp"
