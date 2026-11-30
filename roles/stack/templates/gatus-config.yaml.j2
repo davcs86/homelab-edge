@@ -132,14 +132,27 @@ endpoints:
       - "[STATUS] == 200"
     alerts: [{type: ntfy}]
 
-  - name: commsgun-ui-private
-    group: edge
-    url: https://{{ commsgun_ui_private_hostname }}/healthz
+  - name: commsgun-ui-public
+    group: public
+    url: https://{{ commsgun_ui_public_hostname }}/healthz
     interval: 1m
-    <<: *tailnet
+    <<: *public
     conditions:
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 336h"
+    alerts: [{type: ntfy}]
+
+  # Authelia's notifier skips its startup check, so only this sees the listener down or its private-CA leaf expiring.
+  - name: commsgun-smtp
+    group: edge
+    url: starttls://{{ commsgun_smtp_address }}:9203
+    interval: 1m
+    client:
+      insecure: true
+      timeout: 10s
+    conditions:
+      - "[CONNECTED] == true"
+      - "[CERTIFICATE_EXPIRATION] > 720h"
     alerts: [{type: ntfy}]
 
   - name: lldap-private
