@@ -127,7 +127,8 @@ COMPOSE = yaml.safe_load(ENV.get_template("compose.yml.j2").render(**V, ansible_
 class Inventory(unittest.TestCase):
     def test_names_ports_and_body_cap(self):
         d = V["private_zone"]
-        self.assertEqual((V["commsgun_enqueue_private_hostname"], V["commsgun_ui_private_hostname"]), (f"comms.{d}", f"commsgun.{d}"))
+        self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.{d}")
+        self.assertNotIn("commsgun_ui_private_hostname", V)
         self.assertEqual((V["commsgun_enqueue_port"], V["commsgun_ui_port"]), (9200, 9202))
         self.assertEqual(V["body_limits"]["commsgun_enqueue"], 262144)
         self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.{V['public_zone']}")
@@ -150,10 +151,10 @@ class Inventory(unittest.TestCase):
             new = bump_image_pin.replace_docs_row(docs, var, image, "sha256:" + "0" * 64, "1" * 40, "2026-01-01")
             self.assertNotEqual(new, docs, var)
 
-    def test_both_names_get_split_horizon_records(self):
+    def test_only_the_enqueue_name_gets_a_split_horizon_record(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
         self.assertIn("commsgun_enqueue_private_hostname", names)
-        self.assertIn("commsgun_ui_private_hostname", names)
+        self.assertNotIn("commsgun_ui", names)  # the dashboard is a *.public name: no split-horizon record (Rule 8)
 
 
 class Config(unittest.TestCase):

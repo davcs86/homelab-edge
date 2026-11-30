@@ -41,7 +41,7 @@ class PortalZones(unittest.TestCase):
     def test_zone_and_tenant_names(self):
         d = V["domain"]
         self.assertEqual((V["public_zone"], V["private_zone"]), (f"public.{d}", f"private.{d}"))
-        self.assertEqual(V["commsgun_ui_private_hostname"], f"commsgun.private.{d}")
+        self.assertNotIn("commsgun_ui_private_hostname", V)  # SSO P5: the dashboard left *.private (EDGE-07 undone)
         self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.public.{d}")
         self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.private.{d}")
         self.assertEqual(V["happybabytracker_ui_private_hostname"], f"happybaby.private.{d}")
@@ -136,7 +136,7 @@ class PortalZones(unittest.TestCase):
 
     def test_private_name_gets_a_record_and_a_certificate_probe(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
-        self.assertIn("commsgun_ui_private_hostname", names)
+        self.assertNotIn("commsgun_ui", names)
         self.assertIn("commsgun_enqueue_private_hostname", names)
         self.assertIn("happybabytracker_ui_private_hostname", names)
         self.assertIn("lldap_ui_private_hostname", names)
@@ -144,7 +144,14 @@ class PortalZones(unittest.TestCase):
         self.assertIn("ntfy_private_hostname", names)
         self.assertIn("webhooks_ingest_private_hostname", names)
         check = re.search(r"_cert_check: >-\n(.*?)\n  block:", (ROOT / "roles/stack/tasks/main.yml").read_text(), re.S).group(1)
-        self.assertIn("commsgun_ui_private_hostname", check)
+        self.assertIn("status_private_hostname", check)  # one SNI under the *.private wildcard
+        self.assertNotIn("commsgun_ui", check)
+
+    def test_no_role_or_playbook_names_the_old_dashboard_variable(self):
+        for d in ("roles", "playbooks", "inventories", ".github"):
+            for f in (ROOT / d).rglob("*"):
+                if f.is_file() and f.suffix in (".yml", ".yaml", ".j2", ".sh", ".py"):
+                    self.assertNotIn("commsgun_ui_private_hostname", f.read_text(errors="ignore"), f)
 
 
 # Service names under the machine zone. Empty since the *.ts services were retired; it must stay empty.
