@@ -23,7 +23,9 @@ import secret_keys  # noqa: E402
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
 ENV_NAMES = ["EDGE_SESSION_SECRET", "EDGE_STORAGE_ENCRYPTION_KEY", "EDGE_RESET_PASSWORD_JWT_SECRET", "EDGE_OIDC_HMAC_SECRET",
-             "EDGE_LDAP_BIND_PASSWORD"]
+             "EDGE_LDAP_BIND_PASSWORD", "EDGE_SMTP_PASSWORD"]
+SENDER = "Authelia <auth@example.com>"
+SMTP_FAKE = {"commsgun_senders": {"authelia": {"senders": [SENDER], "default_sender": SENDER}}}
 JWKS_TEMPLATE = '{{ env "EDGE_OIDC_JWKS_KEY_B64" | b64dec | mindent 10 "|" | msquote }}'
 CLAUDE_CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
 
@@ -73,7 +75,8 @@ def fake_secrets():
 
 
 def render(s=None):
-    return ENV.from_string(TEMPLATE.read_text()).render(**V, ansible_managed="test", edge_secrets=fake_secrets() if s is None else s)
+    secrets_ = {**SMTP_FAKE, **(fake_secrets() if s is None else s)}
+    return ENV.from_string(TEMPLATE.read_text()).render(**V, ansible_managed="test", edge_secrets=secrets_)
 
 
 def parse(text):
@@ -202,7 +205,8 @@ class Clients(unittest.TestCase):
             self.assertEqual(TEXT.count(value), 1, value)
         source = TEMPLATE.read_text()
         self.assertIn("{% for client in authelia_oidc_clients %}", source)
-        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source), ["edge_secrets[client.key]"])  # EDGE-08
+        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source),
+                         ["edge_secrets.commsgun_senders.authelia.default_sender", "edge_secrets[client.key]"])  # EDGE-08
         self.assertTrue(set(CLIENT_KEYS) <= secret_keys.used_keys())
 
 
@@ -221,9 +225,27 @@ class Secrets(unittest.TestCase):
         self.assertEqual(C["storage"]["encryption_key"], "ENV:EDGE_STORAGE_ENCRYPTION_KEY")
         self.assertEqual(OIDC["jwks"], [{"algorithm": "RS256", "key": "ENV:EDGE_OIDC_JWKS_KEY_B64"}])
 
-    def test_the_notifier_is_the_file_notifier_until_p5(self):
-        self.assertEqual(C["notifier"], {"filesystem": {"filename": "/data/notification.txt"}})
-        self.assertNotIn("smtp", TEXT)
+    def test_the_notifier_submits_to_commsgun_over_starttls(self):
+        self.assertEqual(C["notifier"], {"disable_startup_check": True, "smtp": {
+            "address": f"submission://{V['commsgun_smtp_address']}:9203", "username": "authelia",
+            "password": "ENV:EDGE_SMTP_PASSWORD", "sender": SENDER,
+            "tls": {"server_name": V["commsgun_smtp_tls_server_name"], "minimum_version": "TLS1.2"}}})
+        self.assertNotIn("filesystem", C["notifier"])
+
+    def test_the_sender_is_commsguns_default_sender_for_authelia(self):
+        other = "Auth <other@example.com>"
+        text = render({**fake_secrets(), "commsgun_senders": {"authelia": {"senders": [other], "default_sender": other}}})
+        self.assertEqual(parse(text)["notifier"]["smtp"]["sender"], other)
+
+    def test_the_ca_is_trusted_from_the_config_mount(self):
+        self.assertEqual(C["certificates_directory"], "/config/certs")
+        task = find_task(TASKS, "Commsgun SMTP CA for Authelia")
+        self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
+                         {"dest": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
+                          "content": "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}", "mode": "0644"})
+        self.assertIn(task, BLOCK["block"])
+        self.assertNotIn("notify", task)
+        self.assertIn({"path": "{{ edge_root }}/authelia/config/certs", "mode": "0755"}, find_task(TASKS, "Stack directories")["loop"])
         self.assertEqual(C["storage"]["local"], {"path": "/data/db.sqlite3"})
         self.assertEqual(set(C["storage"]), {"encryption_key", "local"})
 
@@ -239,8 +261,13 @@ PINS = {"authelia_image": "authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1
         "lldap_image": "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"}
 
 
+SMTP_KEYS = ["commsgun_app_key_authelia", "commsgun_smtp_tls_ca_crt", "commsgun_senders"]
+
+
 def stack_secrets(**over):
     s = fake_secrets() | {k: f"fake-{k}-".ljust(64, "x") for k in PLAIN_KEYS} | {"authelia_oidc_jwks_key": FAKE_PEM}
+    s |= SMTP_FAKE | {"commsgun_app_key_authelia": "fake-commsgun_app_key_authelia-".ljust(48, "x"),
+                      "commsgun_smtp_tls_ca_crt": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}
     s |= over
     return {k: v for k, v in s.items() if v is not None}
 
@@ -339,7 +366,7 @@ class Stack(unittest.TestCase):
 
     def test_compose_holds_no_secret(self):
         for k, value in stack_secrets().items():
-            self.assertNotIn(value, json.dumps(COMPOSE), k)
+            self.assertNotIn(value if isinstance(value, str) else json.dumps(value), json.dumps(COMPOSE), k)
         self.assertNotIn("edge_secrets", COMPOSE_TEXT)
 
     def test_pins_keep_the_quoted_digest_shape_and_have_a_versions_row(self):
@@ -381,6 +408,15 @@ class StackAssertions(unittest.TestCase):
                 if isinstance(bad, str) and bad:
                     self.assertNotIn(bad.strip(), msg)
 
+    def test_the_smtp_ca_must_be_a_pem_and_the_sender_fit_its_line(self):
+        for bad in (None, 7, "", "not a pem"):
+            self.assertIsNotNone(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)), repr(bad))
+        for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>"):
+            msg = first_failure(stack_secrets(commsgun_senders={"authelia": {"senders": [bad], "default_sender": bad}}))
+            self.assertIsNotNone(msg, repr(bad))
+            self.assertNotIn("example.com", msg)
+        self.assertIsNotNone(first_failure(stack_secrets(commsgun_senders={})))
+
     def test_the_jwks_key_must_be_a_pkcs8_pem(self):
         key = "authelia_oidc_jwks_key"
         for bad in (None, 7, "", "fake-key", "-----BEGIN RSA PRIVATE KEY-----\nZmFrZQ==\n-----END RSA PRIVATE KEY-----\n"):
@@ -396,7 +432,7 @@ class StackAssertions(unittest.TestCase):
                 self.assertEqual(ref.strip(), "item.key", msg)
         text = yaml.safe_dump(BLOCK)
         for ref in re.findall(r"edge_secrets(\.[a-z_0-9]+|\[[^\]]*\])", text):  # EDGE-08: literal reads or `key:` loops
-            self.assertTrue(ref[1:] in PLAIN_KEYS + ["authelia_oidc_jwks_key"] or ref == "[item.key]", ref)
+            self.assertTrue(ref[1:] in PLAIN_KEYS + ["authelia_oidc_jwks_key"] + SMTP_KEYS or ref == "[item.key]", ref)
         loop_keys = {i["key"] for t in BLOCK["block"] if isinstance(t.get("loop"), list) for i in t["loop"]}
         self.assertEqual(loop_keys, set(PLAIN_KEYS))
         self.assertTrue(set(PLAIN_KEYS) | {"authelia_oidc_jwks_key"} <= secret_keys.used_keys())
@@ -415,6 +451,7 @@ class StackEnvFiles(unittest.TestCase):
             "EDGE_RESET_PASSWORD_JWT_SECRET": s["authelia_reset_password_jwt_secret"],
             "EDGE_OIDC_HMAC_SECRET": s["authelia_oidc_hmac_secret"],
             "EDGE_LDAP_BIND_PASSWORD": s["authelia_ldap_bind_password"],
+            "EDGE_SMTP_PASSWORD": s["commsgun_app_key_authelia"],
             "EDGE_OIDC_JWKS_KEY_B64": base64.b64encode(FAKE_PEM.encode()).decode()})
         self.assertEqual(set(parse_env(authelia_env)) - {"X_AUTHELIA_CONFIG_FILTERS"}, set(ENV_NAMES + ["EDGE_OIDC_JWKS_KEY_B64"]))
         self.assertEqual(parse_env(render_env(LLDAP_ENV_TASK, s)), {
@@ -610,7 +647,9 @@ class DeployOrder(unittest.TestCase):
         self.assertTrue(before(START, FLUSH) and before(FLUSH, HASH_TASK))
         h = find_task(TASKS, HASH_TASK)
         self.assertNotIn("when", h)
-        self.assertIn("sha256sum {{ edge_root }}/authelia/config/configuration.yml", h["ansible.builtin.shell"])
+        # the CA joins the hash: Authelia reads both only at start
+        self.assertIn("cat {{ edge_root }}/authelia/config/configuration.yml {{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
+                      " | sha256sum", h["ansible.builtin.shell"])
         self.assertIn("{{ edge_root }}/authelia/config.applied.sha256", h["ansible.builtin.shell"])
         block = find_task(TASKS, RESTART_BLOCK)
         self.assertTrue(before(HASH_TASK, RESTART_BLOCK))
