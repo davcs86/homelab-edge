@@ -25,14 +25,14 @@ trap cleanup EXIT
   -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" >/dev/null)
 
 printf '%s
-' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host={{ commsgun_ui_private_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host={{ happybabytracker_ui_private_hostname }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' >"$work/hosts.j2"
+' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host={{ commsgun_ui_private_hostname }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host={{ happybabytracker_ui_private_hostname }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' >"$work/hosts.j2"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template -a "src=$work/hosts.j2 dest=$work/hosts.env" >/dev/null)
-app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" llpriv_host="" auth_host=""
+app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" llpriv_host="" auth_host=""
 # shellcheck disable=SC1091
 . "$work/hosts.env"
 
 # Mock upstreams echo "<name> <method> <path>" so routing and prefix stripping are observable;
-# Test hooks: /echo-headers (or an X-Echo-Headers request header), /reset; commsgun-ui and authelia also send Location.
+# Test hooks: /echo-headers (or an X-Echo-Headers request header), /reset; commsgun-ui, authelia and lldap also send Location.
 cat >"$work/mock.py" <<'EOF'
 import http.server, socket, struct, sys
 name, port = sys.argv[1], int(sys.argv[2])
@@ -52,7 +52,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 body += f" cookie=[{'; '.join(self.headers.get_all('Cookie') or [])}]"
             body = body.encode()
             self.send_response(200); self.send_header("Content-Length", str(len(body)))
-            if name in ("commsgun-ui", "authelia"): self.send_header("Location", self.path)
+            if name in ("commsgun-ui", "authelia", "lldap"): self.send_header("Location", self.path)
             self.end_headers(); self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -64,6 +64,7 @@ for spec in ui:3000 agent:9000 headscale:8080 wmcp:9100 ingest:9101 commsgun-api
   python3 "$work/mock.py" "${spec%%:*}" "${spec##*:}" & pids+=($!)
   if [[ "$spec" == commsgun-ui:* ]]; then cgui_pid=$!; fi
   if [[ "$spec" == authelia:* ]]; then auth_pid=$!; fi
+  if [[ "$spec" == lldap:* ]]; then ll_pid=$!; fi
 done
 
 sudo ip addr replace "$tailnet_ip/32" dev lo
@@ -195,7 +196,8 @@ for path in /api/firstfactor/reauthenticate /api/secondfactor/totp /api/reset-pa
 done
 
 # authelia_session is scoped to the whole public zone: no app upstream may receive it, wherever it sits in the header.
-for target in "ui|$app_host|$u/echo-headers|GET" "agent|$app_host|$u/agent|POST" "wmcp|$wmcp_host|$w/mcp|POST"; do
+for target in "ui|$app_host|$u/echo-headers|GET" "agent|$app_host|$u/agent|POST" "wmcp|$wmcp_host|$w/mcp|POST" \
+  "commsgun-ui|$cgpub_host|https://$cgpub_host/echo-headers|GET"; do
   IFS='|' read -r up host url method <<<"$target"
   for c in "authelia_session=SECRET|" "authelia_session=SECRET; a=1; b=2|a=1; b=2" "a=1; authelia_session=SECRET; b=2|a=1; b=2" \
     "a=1; b=2; authelia_session=SECRET|a=1; b=2" "authelia_session=DECOY; authelia_session=SECRET; a=1|a=1" \
@@ -211,18 +213,34 @@ for target in "ui|$app_host|$u/echo-headers|GET" "agent|$app_host|$u/agent|POST"
     "$(ck "$host" --http2 -X "$method" -H 'X-Echo-Headers: 1' -H 'Cookie: authelia_session=DECOY' -H 'Cookie: authelia_session=SECRET; b=2' "$url")"
 done
 
-# commsgun: the dashboard and the enqueue API are tailnet-only *.private names; each reaches only its own upstream.
+# commsgun: the dashboard is a *.public name behind its own login zones (SSO P5); the enqueue API stays *.private.
+# Loopback sources 127.0.0.17-.19 are this section's (P6 holds .11-.16).
+c="https://$cgpub_host"
+expect "public dashboard"                      "200 commsgun-ui GET /login"       "$(req "$cgpub_host" "$c/login")"
+expect "public dashboard from the tailnet"     "200 commsgun-ui GET /login"       "$(req "$cgpub_host" --interface "$tailnet_ip" "$c/login")"
+expect "staging VM denied on the public dashboard" "000"                          "$(req "$cgpub_host" --interface "$staging_vm_ip" "$c/login")"
+expect "public dashboard gets Caddy's X-Forwarded-*, not the client's" \
+  "200 commsgun-ui GET /echo-headers xfp=[https] xfh=[$cgpub_host] xff=[127.0.0.1]" \
+  "$(req "$cgpub_host" -H 'X-Forwarded-For: 1.2.3.4' -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: http' "$c/echo-headers")"
+expect "public dashboard upstream keeps the query" "200 commsgun-ui GET /messages?recipient=canary@example.test" \
+  "$(req "$cgpub_host" -H 'Referer: https://x/?recipient=canary@example.test' "$c/messages?recipient=canary@example.test")"
+codes=""
+for _ in 1 2 3 4 5 6; do codes+="$(req "$cgpub_host" --interface 127.0.0.17 -X POST -d 'password=x' "$c/login" | cut -c1-3) "; done
+expect "dashboard login limit (5/min) 429"     "200 200 200 200 200 429"          "$codes"
+codes=""
+for _ in 1 2 3; do codes+="$(req "$cgpub_host" --interface 127.0.0.18 -X POST -d 'password=x' "$c/login" | cut -c1-3) "; done
+for _ in 1 2 3; do codes+="$(req "$cgpub_host" --interface 127.0.0.18 -X POST -d 'password=x' "$c/account" | cut -c1-3) "; done
+expect "/account shares the dashboard login zone" "200 200 200 200 200 429"       "$codes"
+for _ in 1 2 3 4 5; do req "$cgpub_host" --interface 127.0.0.19 "$c/account" >/dev/null; done
+expect "GET /account is outside the login zone" "200 commsgun-ui GET /account"   "$(req "$cgpub_host" --interface 127.0.0.19 "$c/account")"
+for _ in 1 2 3 4 5; do req "$cgpub_host" --interface 127.0.0.19 -X POST -d 'decision=confirm' "$c/auth/link" >/dev/null; done
+expect "POST /auth/link is outside the login zone" "200 commsgun-ui POST /auth/link" \
+  "$(req "$cgpub_host" --interface 127.0.0.19 -X POST -d 'decision=confirm' "$c/auth/link")"
 v="https://$cgpriv_host"
-expect "private dashboard aborts publicly"     "000"                              "$(req "$cgpriv_host" "$v/login")"
-expect "private dashboard from the tailnet"    "200 commsgun-ui GET /login"       "$(req "$cgpriv_host" --interface "$tailnet_ip" "$v/login")"
-expect "staging VM denied on the private dashboard" "000"                         "$(req "$cgpriv_host" --interface "$staging_vm_ip" "$v/login")"
-expect "unknown private-zone host is 404 on the tailnet" "404"                    "$(req "nope.${cgpriv_host#*.}" --interface "$tailnet_ip" "https://nope.${cgpriv_host#*.}/")"
-expect "unknown private-zone host aborts publicly" "000"                          "$(req "nope.${cgpriv_host#*.}" "https://nope.${cgpriv_host#*.}/")"
-expect "private dashboard gets Caddy's X-Forwarded-*, not the client's" \
-  "200 commsgun-ui GET /echo-headers xfp=[https] xfh=[$cgpriv_host] xff=[$tailnet_ip]" \
-  "$(req "$cgpriv_host" --interface "$tailnet_ip" -H 'X-Forwarded-For: 1.2.3.4' -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: http' "$v/echo-headers")"
-expect "private dashboard upstream keeps the query" "200 commsgun-ui GET /messages?recipient=canary@example.test" \
-  "$(req "$cgpriv_host" --interface "$tailnet_ip" -H 'Referer: https://x/?recipient=canary@example.test' "$v/messages?recipient=canary@example.test")"
+expect "old private dashboard name is 404 on the tailnet" "404"                   "$(req "$cgpriv_host" --interface "$tailnet_ip" "$v/login")"
+expect "old private dashboard name aborts publicly" "000"                         "$(req "$cgpriv_host" "$v/login")"
+expect "unknown private-zone host is 404 on the tailnet" "404"                    "$(req "nope.${cmpriv_host#*.}" --interface "$tailnet_ip" "https://nope.${cmpriv_host#*.}/")"
+expect "unknown private-zone host aborts publicly" "000"                          "$(req "nope.${cmpriv_host#*.}" "https://nope.${cmpriv_host#*.}/")"
 # happybabytracker: a tailnet-only *.private name with one upstream (the UI; the API is never published); no body cap.
 hb="https://$hbpriv_host"
 expect "happybaby aborts publicly"             "000"                              "$(req "$hbpriv_host" "$hb/healthz")"
@@ -238,6 +256,9 @@ ll="https://$llpriv_host"
 expect "lldap UI aborts publicly"              "000"                              "$(req "$llpriv_host" "$ll/health")"
 expect "lldap UI from the tailnet"             "200 lldap GET /health"            "$(req "$llpriv_host" --interface "$tailnet_ip" "$ll/health")"
 expect "staging VM denied on the lldap UI"     "000"                              "$(req "$llpriv_host" --interface "$staging_vm_ip" "$ll/health")"
+# The *.private redaction cases (formerly on the commsgun dashboard) use the lldap UI, which stays private.
+expect "private zone upstream keeps the query" "200 lldap GET /messages?recipient=canary@example.test" \
+  "$(req "$llpriv_host" --interface "$tailnet_ip" -H 'Referer: https://x/?recipient=canary@example.test' "$ll/messages?recipient=canary@example.test")"
 # The enqueue API: its own body cap, the same isolation, its own upstream.
 e="https://$cmpriv_host"
 expect "private enqueue aborts publicly"       "000"                              "$(req "$cmpriv_host" -X POST -d '{}' "$e/v1/messages")"
@@ -246,7 +267,7 @@ expect "private enqueue body at exactly 262144 bytes" "200 commsgun-api POST /v1
 expect "private enqueue body over 262144 bytes" "413"                             "$(req "$cmpriv_host" --interface "$tailnet_ip" -X POST --data-binary "@$work/big_ingest" "$e/v1/messages")"
 expect "staging VM denied on the private enqueue" "000"                           "$(req "$cmpriv_host" --interface "$staging_vm_ip" -X POST -d '{}' "$e/v1/messages")"
 expect "private enqueue name reaches only the API" "200 commsgun-api GET /login"  "$(req "$cmpriv_host" --interface "$tailnet_ip" "$e/login")"
-expect "private dashboard name reaches only the UI" "200 commsgun-ui POST /v1/messages" "$(req "$cgpriv_host" --interface "$tailnet_ip" -X POST -d '{}' "$v/v1/messages")"
+expect "public dashboard name reaches only the UI" "200 commsgun-ui POST /v1/messages" "$(req "$cgpub_host" -X POST -d '{}' "$c/v1/messages")"
 # The status page under *.private.
 t="https://$stpriv_host"
 expect "private status page aborts publicly"   "000"                              "$(req "$stpriv_host" "$t/")"
@@ -260,9 +281,12 @@ expect "private ntfy from the tailnet"         "200 ntfy GET /v1/health"        
 expect "private ntfy keeps the query upstream" "200 ntfy GET /homelab-alerts/json?poll=1&auth=canarycredential" "$(req "$ntpriv_host" --interface "$tailnet_ip" "$n/homelab-alerts/json?poll=1&auth=canarycredential")"
 expect "staging VM denied on the private ntfy" "000"                              "$(req "$ntpriv_host" --interface "$staging_vm_ip" "$n/v1/health")"
 # Caddy matches hosts case-insensitively but picks a per-host logger by exact name: the whole zone must redact.
-mixed="C${cgpriv_host#c}"
-expect "private dashboard, mixed-case host"   "200 commsgun-ui GET /messages?recipient=canary@example.test" \
+mixed="L${llpriv_host#l}"
+expect "private zone, mixed-case host"        "200 lldap GET /messages?recipient=canary@example.test" \
   "$(req "$mixed" --interface "$tailnet_ip" -H 'Referer: https://x/?recipient=canary@example.test' "https://$mixed/messages?recipient=canary@example.test")"
+mixed_cg="C${cgpub_host#c}"
+expect "public dashboard, mixed-case host"    "200 commsgun-ui GET /messages?recipient=canary@example.test" \
+  "$(req "$mixed_cg" -H 'Referer: https://x/?recipient=canary@example.test' "https://$mixed_cg/messages?recipient=canary@example.test")"
 
 # Staging app: under the *.public wildcard, one view for every client. Mock upstreams are shared, so only routing and limits are asserted.
 sreq() { req "$staging_host" "$@"; } # <curl args...>
@@ -335,11 +359,15 @@ if read_log '*.access.log'; then
   fi
 fi
 canary_hdr='Referer: https://x/?recipient=canary@example.test'
-req "$cgpriv_host" --interface "$tailnet_ip" -H "$canary_hdr" "$v/reset?recipient=canary@example.test" >/dev/null
+req "$llpriv_host" --interface "$tailnet_ip" -H "$canary_hdr" "$ll/reset?recipient=canary@example.test" >/dev/null
+kill "$ll_pid"; wait "$ll_pid" 2>/dev/null || true
+expect "private upstream down"                 "502" "$(req "$llpriv_host" --interface "$tailnet_ip" -H "$canary_hdr" "$ll/upstream-down?recipient=canary@example.test")"
+wait_for_line "\"host\":\"$llpriv_host\",\"uri\":\"/upstream-down\"" access_logs || true
+expect "private upstream down, mixed-case host" "502" "$(req "$mixed" --interface "$tailnet_ip" -H "$canary_hdr" "https://$mixed/upstream-down?recipient=canary@example.test")"
 kill "$cgui_pid"; wait "$cgui_pid" 2>/dev/null || true
-expect "dashboard upstream down"               "502" "$(req "$cgpriv_host" --interface "$tailnet_ip" -H "$canary_hdr" "$v/upstream-down?recipient=canary@example.test")"
-wait_for_line "\"host\":\"$cgpriv_host\",\"uri\":\"/upstream-down\"" access_logs || true
-expect "dashboard upstream down, mixed-case host" "502" "$(req "$mixed" --interface "$tailnet_ip" -H "$canary_hdr" "https://$mixed/upstream-down?recipient=canary@example.test")"
+expect "dashboard upstream down"               "502" "$(req "$cgpub_host" -H "$canary_hdr" "$c/upstream-down?recipient=canary@example.test")"
+expect "dashboard upstream down, mixed-case host" "502" "$(req "$mixed_cg" -H "$canary_hdr" "https://$mixed_cg/upstream-down?recipient=canary@example.test")"
+wait_for_line "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line "\"host\":\"$mixed\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line 'http.log.error.private_zone.*"uri":"/upstream-down"' docker logs caddy-routing-test || true
 # The portal's reset links carry a token in the query; the *.public logger drops it, Referer and Location for every host.
@@ -356,12 +384,12 @@ wait_for_line 'http.log.error.public_zone.*"uri":"/upstream-down"' docker logs c
 if ! docker logs caddy-routing-test >"$work/caddy.stderr" 2>&1 || [[ ! -s "$work/caddy.stderr" ]]; then
   echo "FAIL  cannot read Caddy's stderr"; fail=1; : >"$work/caddy.stderr"
 fi
-# The dashboard keeps recipient filters in its query; its log lines keep method, host, path and status only.
+# Queries carry recipient filters and tokens; log lines keep method, host, path and status only.
 if read_log '*.access.log'; then
-  if ! grep -q "\"host\":\"$cgpriv_host\",\"uri\":\"/upstream-down\"" "$work/log"; then
-    echo "FAIL  the dashboard's 502 request was not logged at all"; fail=1
-  elif ! grep -q "\"host\":\"$mixed\",\"uri\":\"/messages" "$work/log" || ! grep -q "\"host\":\"$cgpriv_host\",\"uri\":\"/messages" "$work/log"; then
-    echo "FAIL  the dashboard's requests were not logged"; fail=1
+  if ! grep -q "\"host\":\"$llpriv_host\",\"uri\":\"/upstream-down\"" "$work/log"; then
+    echo "FAIL  the private 502 request was not logged at all"; fail=1
+  elif ! grep -q "\"host\":\"$mixed\",\"uri\":\"/messages" "$work/log" || ! grep -q "\"host\":\"$llpriv_host\",\"uri\":\"/messages" "$work/log"; then
+    echo "FAIL  the private requests were not logged"; fail=1
   elif grep -q canary "$work/log"; then
     echo "FAIL  access log leaks a query, Referer or Location: $(grep -o '"[^"]*canary[^"]*"' "$work/log" | sort -u | tr '\n' ' ')"; fail=1
   else
@@ -371,11 +399,13 @@ fi
 if read_log 'public.access.log'; then
   missing=""
   for want in "\"host\":\"$auth_host\",\"uri\":\"/reset-password/step2\"" "\"host\":\"$mixed_auth\",\"uri\":\"/reset-password/step2\"" \
-    "\"host\":\"$auth_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_auth\",\"uri\":\"/upstream-down\""; do
+    "\"host\":\"$auth_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_auth\",\"uri\":\"/upstream-down\"" \
+    "\"host\":\"$cgpub_host\",\"uri\":\"/messages\"" "\"host\":\"$mixed_cg\",\"uri\":\"/messages\"" \
+    "\"host\":\"$cgpub_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down\""; do
     grep -qF "$want" "$work/log" || missing+=" $want"
   done
   if [[ -n "$missing" ]]; then
-    echo "FAIL  the portal's requests were not logged:$missing"; fail=1
+    echo "FAIL  the portal's or the dashboard's requests were not logged:$missing"; fail=1
   elif grep -q canary "$work/log"; then
     echo "FAIL  public access log leaks a query, Referer or Location: $(grep -o '"[^"]*canary[^"]*"' "$work/log" | sort -u | tr '\n' ' ')"; fail=1
   else
@@ -387,7 +417,7 @@ if grep -q canary "$work/caddy.stderr"; then
 else
   echo "PASS  Caddy's stderr carries no query or Referer from *.private or *.public"
 fi
-for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.error.public_zone.*"uri":"/upstream-down"' "http.handlers.reverse_proxy.*\"host\":\"$cgpriv_host\",\"uri\":\"/reset\""; do
+for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.error.public_zone.*"uri":"/upstream-down"' "http.handlers.reverse_proxy.*\"host\":\"$llpriv_host\",\"uri\":\"/reset\""; do
   if grep -qE "$want" "$work/caddy.stderr"; then echo "PASS  stderr has a query-less line: $want"; else echo "FAIL  stderr lacks: $want"; fail=1; fi
 done
 # Zone names are global in caddy-ratelimit: a second site with the same `limits` must still get its own counters.
