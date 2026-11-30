@@ -324,6 +324,22 @@ EDGE-11 change; a new seam for the manifest boundary), the commsgun and happybab
 compose commands or paths, `secrets/README.md`, `CLAUDE.md` context guide, and one `docs/decisions.md` entry for the
 per-tenant project decision.
 
+## 8a. Tenant repositories
+
+Stage 1 changes no tenant repository. Manifests are written in this repo, images and container ports stay as they are,
+and every value a tenant reads still arrives through its env file.
+
+Two things to check there, neither a code change by default:
+
+- commsgun must itself refuse a config whose `default_sender` is not among `senders`, or whose senders name an
+  unregistered app, since the platform stops asserting both (section 10). This is unverified; if it does not, that is
+  a change in the commsgun repo and it lands before commsgun's migration.
+- Tenant docs that quote edge wiring (webhooks-mcp `docs/contracts.md`, the commsgun spec) may name compose services
+  or paths that change, such as `commsgun-api` becoming service `api` of project `commsgun`. Those are doc updates.
+
+Tenant repos change in later stages: stage 4 moves each manifest into its tenant's repo with a contract test, and
+stage 5 makes the template produce that layout.
+
 ## 9. Left to the builder
 
 - Exact JSON Schema layout and field spellings beyond the sketch.
