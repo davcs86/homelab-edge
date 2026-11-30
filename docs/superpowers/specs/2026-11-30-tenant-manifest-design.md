@@ -198,6 +198,15 @@ An env value may also be `{json: <structure>}`: references inside are resolved, 
 the same `tojson` escaping `commsgun-config.json.j2` relies on today. An unknown reference, or a reference to another
 tenant, fails validation.
 
+Three rules settle how commsgun's configuration fits without a loop (author's calls):
+
+- An owner secret may be `type: object` with a JSON Schema (commsgun's sender map). A reference may carry a path,
+  `${secret.senders.xstockstrat.senders}`, and inside `{json: ...}` a value that is exactly one reference keeps its
+  type (a list stays a list).
+- Registry setting values may contain references; they are resolved recursively with the same rules.
+- There is no iteration. The instance writes commsgun's `apps` list explicitly in the registry, one entry per app,
+  each naming its key and senders by reference. Key order is preserved, so today's JSON is reproduced exactly.
+
 Env files keep today's single-quoted form, so the existing rule stands: a secret used in an env value may not contain
 `'`, `\`, CR or LF, and the role asserts it.
 
@@ -284,16 +293,24 @@ subnet, which needs the old network gone first; its plan must order this explici
   collisions, using fixture manifests on `example.com` values.
 - Kept as they are: `caddy-routing-test.sh`, `gatus-config-test.py`, `portal-zones-test.py`, `edge-backup-test.py`,
   `authelia-config-test.py`, `secrets-keys-test.py`, `sso-stack-test.py`.
+- "Kept" means their assertions survive, not that the files are untouched: these tests render templates with plain
+  Jinja or ad-hoc `ansible -m template` from raw group_vars, so each gains a shared helper that computes the tenant
+  model first. Harness edits ride in the migration PRs. (Author's call.)
 - The per-tenant `*-config-test.py` scripts are retired only when the generic test covers the same assertion; each
   retirement is listed in that tenant's PR.
+- App-specific cross-field checks that a schema cannot express (commsgun: `default_sender` is one of `senders`, senders
+  only for registered email apps) are **open, owner to decide**: see section 10.
 
 ## 7. Pass conditions
 
 For each tenant migration, shown with output from that session:
 
 1. Before the change, the rendered env files, the tenant's Caddy handles and its Gatus endpoints are captured. After it,
-   env files are identical except for the documented service-name substitutions, and the handles and endpoint names
-   are identical.
+   env files are identical except for the documented service-name substitutions. Caddy is compared on behaviour (the
+   adapted JSON: same hosts, paths, limits, upstreams, handle order); matcher and rate-limit zone names may change and
+   each PR lists its renames. Gatus endpoints keep their names where the `<tenant>-<probe name>` rule yields them; the
+   one known exception is `webhooks-ingest-private`, which becomes `webhooks-mcp-ingest-private` and starts a new
+   history. No `external-endpoints` key changes (EDGE-10). (Author's call.)
 2. `ci` is green on the PR.
 3. `deploy` (tailnet) succeeds; `verify` is green.
 4. The tenant's Gatus endpoints are healthy, and the next scheduled backup and restore drill pass.
@@ -314,3 +331,12 @@ per-tenant project decision.
   and OIDC pairs).
 - The filter plugin's internals and the shape of the per-tenant compose template.
 - Whether the tenant loop is `include_tasks` per tenant or a block with `rescue`.
+
+## 10. Open, owner to decide
+
+1. **Order against SSO P6.** happybabytracker is mid-cutover: P6 PR A is merged, PR B (the move to `happybaby.public`,
+   login zones, OIDC env) is not, and today's inventory already holds a public redirect for a private route, which the
+   manifest cannot express. Either P6 PR B lands first and the manifest captures the final public shape, or the tenant
+   migration lands first and P6 PR B is rewritten as a manifest change.
+2. **App-specific deploy-time checks.** Whether the cross-field commsgun asserts are dropped from the platform (the app
+   refuses at start, isolated to its own project) or kept somewhere tenant-owned.
