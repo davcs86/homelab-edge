@@ -188,8 +188,8 @@ class HardenedStart(unittest.TestCase):
         """The deploy's env files and TLS files; the only test change is the fake provider, so nothing leaves the runner."""
         (cls.dir / "commsgun").mkdir(mode=0o750)
         api = cg.render_env("Commsgun API environment", c)
-        assert api.count('"name":"resend"') == 1
-        api = api.replace('"name":"resend"', '"name":"fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
+        assert api.count('"name": "resend"') == 1
+        api = api.replace('"name": "resend"', '"name": "fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
         for name, text in (("api.env", api), ("ui.env", cg.render_env("Commsgun dashboard environment", c))):
             (cls.dir / "commsgun" / name).write_text(text)
             (cls.dir / "commsgun" / name).chmod(0o600)
