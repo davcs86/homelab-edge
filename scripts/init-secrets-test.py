@@ -34,7 +34,9 @@ OLD = {**OLD, "db_role_admin_password": "adm-OLD", "db_role_superadmin_password"
        "db_role_xstockstrat_staging_password": "stg-OLD", **{k: PEM for k in init_secrets.DB_TLS_KEYS + init_secrets.PGBACKREST_DB_KEYS}}
 
 COMMSGUN_GENERATED = ["commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
-                      "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops"]
+                      "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
+SMTP_TLS = [f"commsgun_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
+SMTP_SERVER_NAME = "smtp.commsgun.invalid"
 OWNER_KEYS = ["resend_api_key", "commsgun_senders"]
 HBT_GENERATED = ["happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_vapid_private_key"]
 HBT_OWNER_KEYS = ["happybabytracker_admin_username"]
@@ -83,7 +85,7 @@ class FillMissing(unittest.TestCase):
         got = self.read()
         self.assertEqual({k: v for k, v in got.items() if k in OLD}, OLD)
         self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", *COMMSGUN_GENERATED, *HBT_GENERATED,
-                                               *SSO_GENERATED, *OIDC_PAIR_KEYS})
+                                               *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS})
         self.assertRegex(got["gatus_heartbeat_db_token"], r"^[A-Za-z0-9_-]{43}$")
         self.assertNotIn("webhooks_mcp_auth_key", got)
         for k in COMMSGUN_GENERATED:
@@ -163,7 +165,7 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
                          {"gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
-                          *COMMSGUN_GENERATED, *HBT_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
+                          *COMMSGUN_GENERATED, *HBT_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
         host = init_secrets.db_host()
         self.assertEqual(host, "db.ts.natanddavehouse.com")
         # the database TLS CA is its own: it signs the server cert and is not the pgBackRest CA
@@ -238,7 +240,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(HBT_GENERATED) - set(init_secrets.GENERATED), set())
 
     def test_happybabytracker_generated_keys_are_filled_when_missing_and_kept_when_present(self):
-        held = {**OLD, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS] if k not in HBT_GENERATED}}
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS] if k not in HBT_GENERATED}}
         for present in ({}, {"happybabytracker_vapid_private_key": "vapid-OLD"}):
             written = {}
             with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump({**held, **present}).encode()), \
@@ -280,7 +282,8 @@ class Registry(unittest.TestCase):
 
     def test_every_secret_the_roles_use_is_generated_or_known(self):
         known = (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS) | set(init_secrets.PKI_KEYS)
-                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS))
+                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS)
+                 | set(SMTP_TLS))
         used = secret_keys.used_keys()
         self.assertTrue(used)
         self.assertEqual(used - known, set())
@@ -304,7 +307,7 @@ def adapted_b64decode(s):
 
 class Sso(unittest.TestCase):
     def test_sso_generated_keys_are_filled_when_missing_and_kept_when_present(self):
-        held = {**OLD, **{k: "fake" for k in init_secrets.GENERATED if k not in SSO_GENERATED}}
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in init_secrets.GENERATED if k not in SSO_GENERATED}}
         written = fill_in_memory(held)
         self.assertEqual({k: written[k] for k in held}, held)
         self.assertEqual(set(written) - set(held), {*SSO_GENERATED, *OIDC_PAIR_KEYS})
@@ -342,7 +345,7 @@ class Sso(unittest.TestCase):
             self.assertEqual(hashlib.pbkdf2_hmac("sha512", pairs[k].encode(), adapted_b64decode(m[1]), 310000, dklen=64), adapted_b64decode(m[2]), k)
 
     def test_a_client_pair_is_created_whole_and_a_half_pair_is_refused(self):
-        held = {**OLD, **{k: "fake" for k in init_secrets.GENERATED}}
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in init_secrets.GENERATED}}
         written = fill_in_memory(held)
         self.assertEqual(set(written) - set(held), set(OIDC_PAIR_KEYS))
         key = init_secrets.OIDC_CLIENT_KEYS[0]
@@ -360,6 +363,66 @@ class Sso(unittest.TestCase):
             values = {k: init_secrets.GENERATED[k]() for k in SSO_TOKENS} | init_secrets.oidc_client_pairs()
             for k, v in values.items():
                 self.assertIsNone(re.search(r"[\"'\\\r\n]", v), k)
+
+
+class SmtpTls(unittest.TestCase):
+    """SSO P5: commsgun's app key for Authelia's notifier and the STARTTLS set of its SMTP listener (plan Task 1, Q3)."""
+
+    def openssl(self, *args, stdin=None, check=True):
+        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=check)
+
+    def held(self):
+        return {**OLD, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
+
+    def test_the_authelia_app_key_is_generated_like_the_other_app_keys(self):
+        self.assertIn("commsgun_app_key_authelia", init_secrets.GENERATED)
+        for _ in range(20):
+            self.assertRegex(init_secrets.GENERATED["commsgun_app_key_authelia"](), r"^[A-Za-z0-9_-]{48}$")
+
+    def test_the_server_name_is_the_inventory_value(self):
+        self.assertEqual(init_secrets.SMTP_TLS_KEYS, SMTP_TLS)
+        self.assertEqual(init_secrets.inventory_var("commsgun_smtp_tls_server_name"), SMTP_SERVER_NAME)
+
+    def test_fill_missing_creates_the_smtp_tls_set_whole(self):
+        held = self.held()
+        written = fill_in_memory(held)
+        self.assertEqual({k: written[k] for k in held}, held)  # nothing existing changed
+        self.assertEqual(set(written) - set(held), set(SMTP_TLS))
+        self.assertEqual(fill_in_memory({**held, **{k: written[k] for k in SMTP_TLS}}), {})  # a second run adds nothing
+
+    def test_fill_missing_refuses_part_of_the_smtp_tls_set(self):
+        for k in SMTP_TLS:
+            part = {**self.held(), **{o: PEM for o in SMTP_TLS if o != k}}
+            with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(part).encode()), \
+                    mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
+                init_secrets.fill_missing("unused.sops.yaml")
+            enc.assert_not_called()
+            self.assertIn("only part of the set", str(e.exception.code))
+            self.assertNotIn("BEGIN", str(e.exception.code))
+
+    def test_the_smtp_server_cert_chains_to_its_ca_and_names_the_notifier_server_name(self):
+        s = init_secrets.smtp_tls_pki()
+        self.assertEqual(set(s), set(SMTP_TLS))
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "ca.crt").write_text(s["commsgun_smtp_tls_ca_crt"])
+        (d / "server.crt").write_text(s["commsgun_smtp_tls_server_crt"])
+        v = self.openssl("verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", SMTP_SERVER_NAME, "-purpose", "sslserver",
+                         str(d / "server.crt"), check=False)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        self.assertNotEqual(self.openssl("verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "other.invalid",
+                                         str(d / "server.crt"), check=False).returncode, 0)
+        san = self.openssl("x509", "-noout", "-ext", "subjectAltName", stdin=s["commsgun_smtp_tls_server_crt"]).stdout
+        self.assertEqual(re.findall(r"(?:DNS|IP Address|email|URI):[^,\s]+", san), [f"DNS:{SMTP_SERVER_NAME}"])
+        text = self.openssl("pkey", "-noout", "-text", stdin=s["commsgun_smtp_tls_server_key"]).stdout
+        self.assertIn("prime256v1", text)
+        pub = lambda pem, *a: self.openssl(*a, stdin=pem).stdout  # noqa: E731
+        self.assertEqual(pub(s["commsgun_smtp_tls_server_key"], "pkey", "-pubout"),
+                         pub(s["commsgun_smtp_tls_server_crt"], "x509", "-noout", "-pubkey"))
+        self.assertNotEqual(s["commsgun_smtp_tls_ca_crt"], s["commsgun_smtp_tls_server_crt"])
+
+    def test_the_full_generator_writes_the_smtp_tls_set(self):
+        self.assertIn("**smtp_tls_pki()", SCRIPT.read_text())
 
 
 if __name__ == "__main__":
