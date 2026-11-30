@@ -64,7 +64,7 @@ class PinnedImage(unittest.TestCase):
         cls.dir.chmod(0o755)
         (cls.dir / "config").mkdir(mode=0o755)
         (cls.dir / "config/certs").mkdir(mode=0o755)  # certificates_directory must exist
-        (cls.dir / "config/certs/commsgun-smtp-ca.crt").write_text(init_secrets.smtp_tls_pki()["commsgun_smtp_tls_ca_crt"])
+        (cls.dir / "config/certs/commsgun-smtp-ca.crt").write_text(smtp_ca_pem())
         (cls.dir / "config/certs/commsgun-smtp-ca.crt").chmod(0o644)
         pairs = init_secrets.oidc_client_pairs()
         conf = cls.dir / "config/configuration.yml"
@@ -115,8 +115,13 @@ def stack_test_secrets():
     for k in ("lldap_admin_password", "authelia_ldap_bind_password"):  # S6: the --opt=value form is what makes these work
         s[k] = "-" + s[k][1:]
     s["authelia_oidc_jwks_key"] = init_secrets.rsa_private_key_pem()
-    s |= cfg.SMTP_FAKE | {"commsgun_app_key_authelia": secrets.token_urlsafe(36)} | init_secrets.smtp_tls_pki()
+    s["commsgun_app_key_authelia"] = secrets.token_urlsafe(36)
     return s | init_secrets.oidc_client_pairs()
+
+
+def smtp_ca_pem():
+    """The public CA certificate only: Authelia's certificates_directory needs it, nothing else of the set."""
+    return init_secrets.smtp_tls_pki()["commsgun_smtp_tls_ca_crt"]
 
 
 @unittest.skipUnless(REQUIRE or docker_ready(), "docker is required")
@@ -131,7 +136,7 @@ class HardenedStart(unittest.TestCase):
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)
         (cls.dir / "authelia/config/certs").mkdir(mode=0o755)
-        (cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt").write_text(s["commsgun_smtp_tls_ca_crt"])
+        (cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt").write_text(smtp_ca_pem())
         (cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt").chmod(0o644)
         (cls.dir / "lldap").mkdir(mode=0o750)
         conf = cls.dir / "authelia/config/configuration.yml"
