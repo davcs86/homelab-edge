@@ -205,7 +205,8 @@ scope (`xstockstrat.*`, `webhooks-mcp`), so CI passes on exit 0 and does not fai
 ### 4.9 Monitoring
 - **P1:** `authelia-public` (`/api/health`) and `authelia-discovery` (exact `issuer`, non-empty JWKS) through 1.1.1.1;
   `lldap-private` (its UI's health through the private name); `verify.yml` cases for the new hosts.
-- **P5:** a TCP probe on the SMTP listener's fixed `authelia-smtp` address (§ 9); the commsgun probes move to the public name.
+- **P5:** a STARTTLS probe on the SMTP listener's fixed `authelia-smtp` address (§ 9; Gatus `commsgun-smtp`: connected, certificate
+  more than 30 days from expiry; amended from a TCP probe, owner Q5 2026-11-29); the commsgun probes move to the public name.
 - **P6:** the happybabytracker probes move to the public name.
 
 ### 4.10 lldap (user store)

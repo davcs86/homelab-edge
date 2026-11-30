@@ -13,9 +13,11 @@
     - {path: "{{ edge_root }}/gatus", mode: "0750"}
     - {path: "{{ edge_root }}/webhooks-mcp", mode: "0750"}
     - {path: "{{ edge_root }}/commsgun", mode: "0750"}
+    - {path: "{{ edge_root }}/commsgun/smtp-tls", mode: "0555"}
     - {path: "{{ edge_root }}/happybabytracker", mode: "0750"}
     - {path: "{{ edge_root }}/authelia", mode: "0750"}
     - {path: "{{ edge_root }}/authelia/config", mode: "0755"}
+    - {path: "{{ edge_root }}/authelia/config/certs", mode: "0755"}
     - {path: "{{ edge_root }}/lldap", mode: "0750"}
     - {path: /var/log/caddy, mode: "0750"}
   loop_control:
@@ -135,8 +137,24 @@
         fail_msg: "secrets/edge.sops.yaml: {{ item }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop: >-
-        {{ ['resend_api_key', 'commsgun_admin_password', 'commsgun_session_secret', 'commsgun_admin_api_token']
-           + commsgun_apps | map(attribute='key') | list }}
+        {{ ['resend_api_key', 'commsgun_admin_password', 'commsgun_session_secret', 'commsgun_admin_api_token',
+            'authelia_client_secret_commsgun'] + commsgun_apps | map(attribute='key') | list }}
+
+    - name: Commsgun SMTP TLS files are PEM
+      ansible.builtin.assert:
+        that:
+          - edge_secrets[item] is defined
+          - edge_secrets[item] is string
+          - edge_secrets[item] is match('-----BEGIN ')
+        fail_msg: "secrets/edge.sops.yaml: {{ item }} is missing or not a PEM"
+        quiet: true
+      loop: "{{ ['commsgun_smtp_tls_server_crt', 'commsgun_smtp_tls_server_key'] }}"
+
+    - name: Commsgun auth mode is one the hub accepts
+      ansible.builtin.assert:
+        that: commsgun_auth_mode in ['local', 'oidc', 'both']
+        fail_msg: "commsgun_auth_mode must be local, oidc or both"
+        quiet: true
 
     # Minimums are the service's own start-up limits (api MinSecretLen, ui MIN_ADMIN_PASSWORD).
     - name: Commsgun secrets are as long as the service requires
@@ -199,6 +217,12 @@
           COMMSGUN_CONFIG='{{ lookup('ansible.builtin.template', 'commsgun-config.json.j2') | trim }}'
           RESEND_API_KEY='{{ edge_secrets.resend_api_key }}'
           ADMIN_API_TOKEN='{{ edge_secrets.commsgun_admin_api_token }}'
+          AUTH_MODE='{{ commsgun_auth_mode }}'
+          ENQUEUE_ADDR='{{ commsgun_api_address }}:9200'
+          ADMIN_ADDR='{{ commsgun_api_address }}:9201'
+          SMTP_ADDR='{{ commsgun_smtp_address }}:9203'
+          SMTP_TLS_CERT_FILE='/smtp-tls/server.crt'
+          SMTP_TLS_KEY_FILE='/smtp-tls/server.key'
         mode: "0600"
 
     - name: Commsgun dashboard environment
@@ -209,8 +233,28 @@
           SESSION_SECRET='{{ edge_secrets.commsgun_session_secret }}'
           ADMIN_API_TOKEN='{{ edge_secrets.commsgun_admin_api_token }}'
           API_BASE_URL='http://commsgun-api:9201'
-          ORIGIN='https://{{ commsgun_ui_private_hostname }}'
+          ORIGIN='https://{{ commsgun_ui_public_hostname }}'
+          OIDC_ISSUER='https://{{ authelia_public_hostname }}'
+          OIDC_CLIENT_ID='commsgun'
+          OIDC_CLIENT_SECRET='{{ edge_secrets.authelia_client_secret_commsgun }}'
         mode: "0600"
+
+    # Read once at start (commsgun spec 12.8): the hash-compare restart below applies a change, never a handler.
+    - name: Commsgun SMTP TLS certificate
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/commsgun/smtp-tls/server.crt"
+        content: "{{ edge_secrets.commsgun_smtp_tls_server_crt }}"
+        owner: "10001"
+        group: "10001"
+        mode: "0444"
+
+    - name: Commsgun SMTP TLS key
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/commsgun/smtp-tls/server.key"
+        content: "{{ edge_secrets.commsgun_smtp_tls_server_key }}"
+        owner: "10001"
+        group: "10001"
+        mode: "0400"
 
 # ---------- happybabytracker ----------
 # fail_msg may name a key, never a value.
@@ -339,6 +383,29 @@
         fail_msg: "secrets/edge.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
         quiet: true
 
+    - name: The SMTP CA is a PEM certificate
+      ansible.builtin.assert:
+        that:
+          - edge_secrets.commsgun_smtp_tls_ca_crt is defined
+          - edge_secrets.commsgun_smtp_tls_ca_crt is string
+          - edge_secrets.commsgun_smtp_tls_ca_crt is match('-----BEGIN CERTIFICATE-----')
+        fail_msg: "secrets/edge.sops.yaml: commsgun_smtp_tls_ca_crt is missing or not a PEM certificate"
+        quiet: true
+
+    # The sender sits inside a single-quoted YAML scalar of configuration.yml.
+    - name: Authelia's sender fits a single-quoted line
+      ansible.builtin.assert:
+        that:
+          - edge_secrets.commsgun_senders.authelia is defined
+          - edge_secrets.commsgun_senders.authelia.default_sender is defined
+          - edge_secrets.commsgun_senders.authelia.default_sender is string
+          - "\"'\" not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\\\' not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\r' not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\n' not in edge_secrets.commsgun_senders.authelia.default_sender"
+        fail_msg: "secrets/edge.sops.yaml: commsgun_senders.authelia.default_sender is missing or holds a quote, backslash or line break"
+        quiet: true
+
     # 4.39.28 reads only the X_AUTHELIA_CONFIG_FILTERS name; with any other every env template stays literal.
     - name: Authelia environment
       ansible.builtin.copy:
@@ -351,6 +418,7 @@
           EDGE_OIDC_HMAC_SECRET='{{ edge_secrets.authelia_oidc_hmac_secret }}'
           EDGE_LDAP_BIND_PASSWORD='{{ edge_secrets.authelia_ldap_bind_password }}'
           EDGE_OIDC_JWKS_KEY_B64='{{ edge_secrets.authelia_oidc_jwks_key | b64encode }}'
+          EDGE_SMTP_PASSWORD='{{ edge_secrets.commsgun_app_key_authelia }}'
         mode: "0600"
 
     # The backup reads the database at this path.
@@ -364,6 +432,12 @@
           LLDAP_LDAP_BASE_DN='{{ lldap_base_dn }}'
           LLDAP_DATABASE_URL='sqlite:///data/users.db?mode=rwc'
         mode: "0600"
+
+    - name: Commsgun SMTP CA for Authelia
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
+        content: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
+        mode: "0644"
 
     - name: Authelia configuration
       ansible.builtin.template:
@@ -536,11 +610,43 @@
 - name: Flush handlers so config changes apply before verification
   ansible.builtin.meta: flush_handlers
 
+# commsgun-api reads its bind-mounted TLS files only at start; a failed play must not strand a change.
+- name: Commsgun SMTP TLS files, on disk and as applied
+  ansible.builtin.shell: |
+    set -o pipefail
+    cat {{ edge_root }}/commsgun/smtp-tls/server.crt {{ edge_root }}/commsgun/smtp-tls/server.key | sha256sum | cut -d' ' -f1
+    cat {{ edge_root }}/commsgun/smtp-tls.applied.sha256 2>/dev/null || echo none
+  args:
+    executable: /bin/bash
+  register: _commsgun_tls_hash
+  changed_when: false
+
+- name: Restart commsgun-api on a TLS file change
+  when: _commsgun_tls_hash.stdout_lines[0] != _commsgun_tls_hash.stdout_lines[1]
+  block:
+    - name: Restart commsgun-api
+      ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart commsgun-api
+      changed_when: true
+
+    - name: Commsgun-api answers after the restart  # noqa: command-instead-of-module
+      ansible.builtin.command: curl -fsS --max-time 5 http://127.0.0.1:{{ commsgun_enqueue_port }}/healthz
+      register: _commsgun_health
+      until: _commsgun_health.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    - name: Record the applied commsgun TLS files
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/commsgun/smtp-tls.applied.sha256"
+        content: "{{ _commsgun_tls_hash.stdout_lines[0] }}\n"
+        mode: "0644"
+
 # Authelia reads a bind-mounted file, which compose does not track; a failed play must not strand the change.
 - name: Authelia configuration, on disk and as applied
   ansible.builtin.shell: |
     set -o pipefail
-    sha256sum {{ edge_root }}/authelia/config/configuration.yml | cut -d' ' -f1
+    cat {{ edge_root }}/authelia/config/configuration.yml {{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt | sha256sum | cut -d' ' -f1
     cat {{ edge_root }}/authelia/config.applied.sha256 2>/dev/null || echo none
   args:
     executable: /bin/bash
@@ -614,7 +720,7 @@
     # One SNI per certificate Caddy manages; the wildcards (*.{{ public_zone }}, *.{{ private_zone }}) through one name each.
     _cert_check: >-
       {{ playbook_dir }}/../scripts/tls-check.py {{ headscale_hostname }} {{ edge_sites | map(attribute='hostname') | join(' ') }}
-      {{ commsgun_ui_private_hostname }}
+      {{ status_private_hostname }}
   block:
     - name: Probe the certificates
       ansible.builtin.script:

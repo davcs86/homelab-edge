@@ -126,11 +126,19 @@ class Gatus(unittest.TestCase):
         for old in ("commsgun-api", "commsgun-ui", "webhooks-mcp-requires-auth"):
             self.assertFalse(old in ENDPOINTS, old)
 
-    def test_the_private_dashboard_name_is_probed_over_the_tailnet(self):
-        e = ENDPOINTS["commsgun-ui-private"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://{V['commsgun_ui_private_hostname']}/healthz", "1m"))
+    def test_the_dashboard_is_probed_on_its_public_name_from_the_internet_resolver(self):
+        self.assertNotIn("commsgun-ui-private", ENDPOINTS)
+        e = ENDPOINTS["commsgun-ui-public"]
+        self.assertEqual((e["group"], e["url"], e["interval"]), ("public", f"https://{V['commsgun_ui_public_hostname']}/healthz", "1m"))
         self.assertEqual(e["conditions"], ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"])
-        self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
+        self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53")
+
+    def test_the_smtp_listener_is_probed_on_its_fixed_address(self):
+        e = ENDPOINTS["commsgun-smtp"]
+        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"starttls://{V['commsgun_smtp_address']}:9203", "1m"))
+        # private CA: Gatus skips verification but still reads the expiry, which a silent notifier would otherwise hide
+        self.assertEqual(e["client"], {"insecure": True, "timeout": "10s"})
+        self.assertEqual(e["conditions"], ["[CONNECTED] == true", "[CERTIFICATE_EXPIRATION] > 720h"])
 
     def test_the_happybabytracker_name_is_probed_over_the_tailnet(self):
         host = V["happybabytracker_ui_private_hostname"]

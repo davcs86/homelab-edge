@@ -1,7 +1,8 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); P5–P6 pending.** Authelia, lldap, the nine OIDC clients,
-> their backups and probes are deployed; every app except xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
+> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); P5 (commsgun SSO-capable, Authelia mails through commsgun) in code, its
+> rollout pending; P6 pending.** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; every app except
+> xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
 > open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`. Edge commands and operations: § 9.
@@ -55,8 +56,8 @@ device login never uses SSO.
 2. In lldap's UI (`https://lldap.private.<domain>`, signed in as lldap's `admin`: § 9.3), create the user with that username,
    display name and email, no password, and add them to `sso_people` and their app groups.
 3. At `https://auth.public.<domain>` they press **Forgot password**, set a password from the emailed link (valid 1 h), log
-   in, and enrol a passkey or TOTP app with an emailed code. Until commsgun's SMTP listener ships, the file notifier holds
-   the link and the code; an admin reads them on the edge (§ 9.2) and passes them on. For a new
+   in, and enrol a passkey or TOTP app with an emailed code. Both emails go through commsgun (app `authelia`,
+   `docs/runbooks/commsgun.md` § 10); if it is down, § 9.2 is the fallback. For a new
    account this first enrolment rests on the mailbox alone; enrol with the person to close that.
 4. In each app, link (§ 5).
 5. Deploy: it copies their new `sub` into lldap (until then it exists only in Authelia and its backup).
@@ -153,7 +154,7 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 | Authelia SQLite lost | second factors and refresh tokens gone; `sub`s re-applied from lldap before it serves | Restore from the edge backup (`docs/runbooks/recovery.md`) **before anyone logs in**. Without one: redeploy and re-enrol everyone with an admin present; app links survive. |
 | lldap down | no logins and no resets | Gatus alerts; fix and restart. Break-glass as for Authelia down. |
 | lldap SQLite lost | people and passwords gone | Restore from the edge backup. Without one: recreate each person by hand with the same username; the next deploy copies each `sub` back from Authelia; everyone resets their password. Both databases lost without backups: people relink in every app (§ 7). |
-| commsgun down | no reset or enrolment emails; logins unaffected | fix commsgun; meanwhile switch Authelia to the file notifier and relay by hand |
+| commsgun down | no reset or enrolment emails (Gatus `commsgun-smtp`); logins unaffected | fix commsgun; if it stays down, switch Authelia to the file notifier by PR and deploy, and relay by hand (§ 9.2) |
 
 headscale, SSH and the tailnet do not depend on Authelia; the break-glass path in `docs/runbooks/recovery.md` is unchanged.
 
@@ -179,9 +180,11 @@ instead. With Authelia stopped, use `run --rm --no-deps -T authelia` in place of
 `identifiers add` by hand: the deploy's reconcile is its only writer (§ 9.4). 4.39.28 has no identifier delete, and `add`
 refuses a username that already has a row.
 
-### 9.2 The file notifier (until P5)
+### 9.2 The file notifier (fallback)
 
-Authelia writes reset links and one-time codes to `/data/notification.txt` in its volume. After the person presses the
+Since P5 Authelia mails through commsgun. The file notifier is the fallback while commsgun stays down: a PR replaces
+the `notifier.smtp` block in `roles/stack/templates/authelia-config.yml.j2` with `filesystem: {filename: /data/notification.txt}`,
+then deploy; revert the PR once commsgun is back. With it, Authelia writes reset links and one-time codes to `/data/notification.txt` in its volume. After the person presses the
 button, read it and pass on only the link or the code, over a channel you trust:
 
 ```sh
@@ -275,4 +278,5 @@ logins fail. In P1 no app holds a secret yet.
    (`docs/runbooks/commsgun.md` § 2, step 3): it creates the pair whole. Merge.
 2. Deploy: Authelia restarts with the new hash.
 3. Give the app the plain value: xstockstrat copies it into its config service (`ui/oidc.client_secret`, § 6 step 2);
-   commsgun and happybabytracker get it when they are wired (P5, P6).
+   commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its UI env, restarted on
+   change by the same deploy); happybabytracker gets it when it is wired (P6).

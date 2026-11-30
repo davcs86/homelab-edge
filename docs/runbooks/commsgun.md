@@ -2,17 +2,22 @@
 
 Tailnet services POST a message to `commsgun`; it queues it durably, sends email through Resend within the app and
 provider limits, tracks bounces and shows the outcome on a dashboard. SMS is accepted and held: no provider exists yet.
-Two containers on the edge, behind Caddy on tailnet-only names (no ACME work needed):
+Two containers on the edge behind Caddy. The enqueue API is tailnet-only; since SSO P5 the dashboard is an internet name,
+signed in with SSO (§ 10):
 
 | Name | Container | Host port | Use |
 |---|---|---|---|
 | `comms.private.<domain>` (`commsgun_enqueue_private_hostname`) | `commsgun-api` | `127.0.0.1:9200` | apps POST `/v1/messages`; Gatus probes `/healthz`, `/healthz/backlog` |
-| `commsgun.private.<domain>` (`commsgun_ui_private_hostname`) | `commsgun-ui` | `127.0.0.1:9202` | read-only dashboard (its `ORIGIN`); `/healthz` for Gatus |
+| `commsgun.public.<domain>` (`commsgun_ui_public_hostname`) | `commsgun-ui` | `127.0.0.1:9202` | read-only dashboard (its `ORIGIN`), behind Caddy's `commsgun_general` and its two login zones (`POST /login`, `POST /account`: 5 a minute, 30 an hour per address); `/healthz` for Gatus |
 
 The dashboard answers `400 Bad origin` on every path except `/healthz` when the request's host is not its `ORIGIN`, so it is
 usable on one name at a time. `ORIGIN` is set in `roles/stack/tasks/main.yml` ("Commsgun dashboard environment").
+`commsgun.private.<domain>` is retired: it no longer resolves on the tailnet, and the `*.private` site answers it `404`.
 
-The admin port 9201 is never published. The service's own docs: `README.md` and `docs/superpowers/specs/` in
+`commsgun-api` has a fixed address on each of its two networks and binds each listener to one of them: enqueue (9200) and
+admin (9201) on `commsgun` (`commsgun_api_address`, 172.16.200.10), SMTP submission (9203) on `authelia-smtp`
+(`commsgun_smtp_address`, 172.16.200.26), the network it shares only with Authelia (§ 10). The admin port 9201 and SMTP
+9203 are never published. The service's own docs: `README.md` and `docs/superpowers/specs/` in
 `davcs86/commsgun`. Traps: `docs/decisions.md` § Known traps. Secret shapes: `secrets/README.md`.
 
 Commands below run from the repository root; `sops` needs `SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin` (as in
@@ -54,8 +59,9 @@ Then in this repository:
    have already written files (the Gatus config among them) whose restarts the failure dropped.
 
    On the first deploy Gatus may alert once for the commsgun probes and then resolve: they start before the deploy
-   writes the split-horizon records for the two names. Nothing in the deploy itself proves the new routes work; the proof
-   is the three Gatus probes (`commsgun-api-private`, `commsgun-backlog`, `commsgun-ui-private`) green and the checks below.
+   writes the split-horizon record for the enqueue name. Nothing in the deploy itself proves the routes work; the proof
+   is the four Gatus probes (`commsgun-api-private`, `commsgun-backlog`, `commsgun-ui-public`, `commsgun-smtp`) green and
+   the checks below.
 
 Verify from a tailnet device that may reach the edge on 443 (your own devices, or `tag:xstockstrat`). Replace
 `<domain>` and `<your address>`; the `ops` app key is read from SOPS. The `send` function takes two arguments: a suffix
@@ -79,7 +85,7 @@ key and body again (`"duplicate":true`), 401 unknown app or wrong key, 403 chann
 different body, 413 over 256 KiB, 422 invalid body or sender, 429 over the app's limit (`Retry-After`), 503 busy
 (retry with the same key).
 
-Log in to the dashboard at `https://commsgun.private.<domain>/login`: user `admin`, password from
+Log in to the dashboard at `https://commsgun.public.<domain>/login` (in `local` or `both`; in `oidc`, **Sign in with SSO**): user `admin`, password from
 `sops decrypt --extract '["commsgun_admin_password"]' secrets/edge.sops.yaml` (from the SSO-capable image on, only until
 the first `admin reset-password`: § 3). Then check each of these:
 
@@ -94,10 +100,10 @@ the first `admin reset-password`: § 3). Then check each of these:
   `send 7` returns `429` with a `Retry-After` header and `{"error":"rate_limited","window":"day"}`. A `"window":"minute"`
   answer means wait a minute; it does not prove the day limit.
 - **Unreachable from outside.** From a device off the tailnet (phone on mobile data, tailscale off):
-  `curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://comms.private.<domain>/healthz` and the same for
-  `https://commsgun.private.<domain>/healthz` print `000` or fail to resolve; neither may
-  return an HTTP status.
-- **Gatus.** `https://status.private.<domain>`, group `edge`: `commsgun-api-private`, `commsgun-backlog` and `commsgun-ui-private` are green.
+  `curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://comms.private.<domain>/healthz` prints `000` or fails
+  to resolve; it may not return an HTTP status. (The dashboard is public on purpose; **verify** checks its login limit.)
+- **Gatus.** `https://status.private.<domain>`: `commsgun-api-private`, `commsgun-backlog`, `commsgun-smtp` (group `edge`)
+  and `commsgun-ui-public` (group `public`) are green.
 - **Unauthenticated.** `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://comms.private.<domain>/v1/messages -d '{}'`
   (from the tailnet) prints `401`.
 
@@ -172,7 +178,7 @@ keys and `commsgun_admin_api_token` rotate as above. For the dashboard:
   `read -rs PW`, type or paste the new password (16 or more characters) and press Enter, then:
 
   ```sh
-  printf '%s\n' "$PW" | ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml run --rm -T --no-deps commsgun-api admin reset-password admin'
+  printf '%s\n' "$PW" | ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml run --rm -T commsgun-admin admin reset-password admin'
   unset PW
   ```
 
@@ -180,11 +186,9 @@ keys and `commsgun_admin_api_token` rotate as above. For the dashboard:
   `password reset; sessions ended` and exits 0; exit 1 is a refusal (`no such user`, `invalid password`, or
   `database busy; try again`: run it again), exit 2 a usage error. It ends that user's dashboard sessions. SOPS still
   holds the old value, not the working one: keep the new password yourself.
-  Run it only on that image: an older one ignores `admin` and starts a second hub, worker included, on the same data.
-  The command is for today's `compose.yml`, where `commsgun-api` has no fixed addresses: the one-off container
-  publishes no port, does not restart, and does not answer to the name `commsgun-api`, so the dashboard keeps reaching
-  the running hub. Once the edge pins the hub's addresses (SSO spec § 5, phase P5) it would fail; P5 replaces it with
-  `docker compose run --rm -T commsgun-admin admin reset-password admin` (`network_mode: none`).
+  `commsgun-admin` is the hub's image with the same data volume, no network (`network_mode: none`) and no restart
+  policy, under a compose profile so the stack never starts it. Never `compose run commsgun-api` instead: that one-off
+  container would ask for the service's fixed addresses and fail while the hub runs.
 - **Session secret.** Changing `commsgun_session_secret` no longer signs anyone out (sessions are opaque and held by the
   hub); it voids only SSO logins in flight, and in `local` there are none.
 
@@ -257,5 +261,38 @@ The containers log message ids only (no addresses, subjects or bodies):
 ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml logs --since 1h commsgun-api commsgun-ui'
 ```
 
-Both names log to the `*.private` site's Caddy access log, `/var/log/caddy/private.access.log` on the edge, with query strings,
-`Referer` and redirect `Location` removed (the dashboard's filters carry recipient addresses).
+The enqueue name logs to the `*.private` site's Caddy access log, `/var/log/caddy/private.access.log`, and the dashboard
+to the `*.public` one, `/var/log/caddy/public.access.log`, both with query strings, `Referer` and redirect `Location` removed
+(the dashboard's filters carry recipient addresses; the SSO callback's query carries `code` and `state`). The dashboard
+logs SSO refusals by reason only (`sso callback refused`, `reason`: `state`, `unavailable`, `token`, `not_linked`, `mode`),
+and the hub one `smtp session` line per SMTP connection (outcome, app, counts, last reply code; one STARTTLS connection
+logs two lines, `starttls` then `authenticated`).
+
+## 10. SSO and the Authelia mail path
+
+**Modes.** `commsgun_auth_mode` in `inventories/prod/group_vars/all/main.yml` (`local`, `both`, `oidc`; the deploy refuses
+anything else) becomes the hub's `AUTH_MODE`. Switching is a one-line PR and **Actions → deploy**. `local` is password only,
+`both` adds SSO and linking, `oidc` is SSO only; what each mode does in the app is commsgun's spec. Break-glass: switch to
+`both` and sign in with the password. The relying party is Authelia's `commsgun` client (`https://auth.public.<domain>`);
+the dashboard reaches the portal through Caddy on the host (`extra_hosts`), and its secret is
+`authelia_client_secret_commsgun` (`docs/runbooks/sso.md` § 9.9).
+
+**Linking and offboarding.** Linking is explicit, in `both`, from `/account` (**Link SSO**; `docs/runbooks/sso.md` § 5).
+Unlink and offboarding are CLI-only, in the § 3 shape on `commsgun-admin`: `admin unlink <user>`, `admin disable <user>`
+(its sessions end; `enable` reverses it).
+
+**The mail path.** Authelia sends reset links and enrolment codes to the hub's SMTP listener (`commsgun_smtp_address`,
+port 9203) as app `authelia`: STARTTLS with the edge-local CA, then `AUTH PLAIN` with `commsgun_app_key_authelia`, which
+works on SMTP only. The app may send 5 emails a minute and 30 a day, each expiring after an hour like the reset link,
+from `commsgun_senders.authelia` (Authelia's sender is rendered from that entry). Gatus `commsgun-smtp` opens a
+STARTTLS connection every minute and alerts when the listener is down or its certificate has under 30 days left.
+
+**The SMTP TLS set.** `commsgun_smtp_tls_{ca,server}_{crt,key}` in SOPS, created whole by **init-secrets** `fill_missing`
+(owner decision Q3, 2026-11-29): an ECDSA P-256 CA valid 10 years, and a server certificate valid 3 years for
+`smtp.commsgun.invalid` (`commsgun_smtp_tls_server_name`, Authelia's `tls.server_name`). The CA key is kept, in SOPS only,
+on purpose: it lets the server certificate be reissued alone. Read the expiry dates with
+`sops decrypt --extract '["commsgun_smtp_tls_server_crt"]' secrets/edge.sops.yaml | openssl x509 -noout -enddate` (and
+`…_ca_crt`). To renew before the `commsgun-smtp` alert fires: on a branch, `sops unset` the four keys, run
+**init-secrets** `fill_missing` on it (it creates a new set whole, CA included: only Authelia trusts the CA, and the same
+deploy gives it the new one), merge and deploy. The deploy writes the files and its
+hash-compare tasks restart commsgun-api and Authelia, which read them only at start.

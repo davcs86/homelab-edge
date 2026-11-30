@@ -131,11 +131,17 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   internet client (measured 2026-11-19), so it never used it; the fix is in xstockstrat. The former names
   `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served at all (owner, 2026-11-20): no redirect, no certificate,
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
-- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only.** The enqueue route (`commsgun_enqueue_private_hostname`,
+- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (`commsgun_enqueue_private_hostname`,
   `comms.private.<domain>`, container port 9200) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
   and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
   - Admin port 9201 is never published. The two containers sit on their own compose network (`commsgun`), so no other stack
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
+  - Since SSO P5 the hub also sits on `authelia-smtp`, a network shared only with Authelia, for its SMTP submission listener (9203, never
+    published; STARTTLS with the edge-local CA and the `authelia` app key are its controls). Both networks have fixed subnets and the hub fixed
+    addresses (`commsgun_api_address`, `commsgun_smtp_address`), and each listener binds to one address, so 9200/9201 never answer on
+    `authelia-smtp` and 9203 never answers on `commsgun`. The `commsgun` attachment carries `gw_priority: 1`: without it the
+    `127.0.0.1:9200` publish lands on the `authelia-smtp` endpoint and resets (shown in CI, `sso-stack-test.py`). The admin CLI runs as the
+    `commsgun-admin` service with `network_mode: none`, since a `compose run` of `commsgun-api` would ask for the same fixed addresses.
   - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `commsgun-data`. A bind mount would be root-owned and
     the container would exit at start. The store (SQLite, `/data/commsgun.db`) is in the twice-daily edge backup (SSO spec decision 17); queued
     messages still expire within 24 hours.
@@ -146,19 +152,21 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret containing a quote,
     backslash or line break (`roles/stack/tasks/main.yml`, "Commsgun API environment").
   - **The dashboard's filters live in the URL query, and recipient addresses are in them.** Caddy's default JSON access log
-    would carry them, so the whole `*.private` site logs to its own access log (`private.access.log`) that drops the query, `Referer` and
-    `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers
+    would carry them, so the `*.private` and `*.public` sites log to their own access logs (`private.access.log`, `public.access.log`) that
+    drop the query, `Referer` and `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers
     print the full URI and `Referer` on an upstream error, bypassing the per-host filter. The default logger therefore excludes them and a
     second logger, `redacted_requests`, takes them with the query and `Referer` stripped. `caddy-routing-test.sh` checks the canary address does not appear.
   - The dashboard builds its origin and its login rate-limit key from Caddy's default `X-Forwarded-Proto`, `-Host` and `-For` and answers 400
-    unless the derived origin equals its `ORIGIN` (`https://commsgun_ui_private_hostname`); never strip or override those headers on that handle.
+    unless the derived origin equals its `ORIGIN` (`https://commsgun_ui_public_hostname`, since SSO P5); never strip or override those headers on that handle.
   - Staging: app `xstockstrat-staging` is registered (own key, lower limits) but has no route: `deny_staging_vm` aborts the staging VM
     on every `*.private` name except the webhooks ingest, so it cannot reach `comms.private.<domain>`.
+  - The dashboard (`commsgun_ui_public_hostname`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
+    zone and two login zones on `POST /login` and `POST /account` (5 a minute, 30 an hour per address); in `local` and `both` its password
+    login is internet-facing, so the login zones are the brute-force control (commsgun spec § 13, accepted by the owner 2026-11-27).
   - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,
-    `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the dashboard login and the enqueue route; both are
-    authenticated (dashboard password, per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
+    `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
-- **happybabytracker (family tracker) is reached as commsgun's dashboard is, and its database is in the edge archive.** The route is
+- **happybabytracker (family tracker) is reached as commsgun's dashboard was before SSO P5, and its database is in the edge archive.** The route is
   `happybabytracker_ui_private_hostname` (`happybaby.private.<domain>`, host port 9212); the API (9210) is never published and shares a compose
   network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
   - Reach: the owner accepted (2026-11-21) the commsgun dashboard's reach (the last bullet of the commsgun entry above): every tailnet
