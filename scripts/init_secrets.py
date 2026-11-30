@@ -76,7 +76,6 @@ GENERATED = {
     "db_role_superadmin_password": lambda: secrets.token_urlsafe(32),
     "db_role_xstockstrat_production_password": lambda: secrets.token_urlsafe(32),
     "db_role_xstockstrat_staging_password": lambda: secrets.token_urlsafe(32),
-    "webhooks_mcp_auth_key": lambda: secrets.token_urlsafe(36),
     **{k: lambda: secrets.token_urlsafe(36) for k in (
         "commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
         "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops",

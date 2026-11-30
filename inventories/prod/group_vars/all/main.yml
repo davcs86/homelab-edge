@@ -82,8 +82,6 @@ webhooks_mcp_public_hostname: "webhooks-mcp.{{ public_zone }}"
 webhooks_ingest_private_hostname: "webhooks.{{ private_zone }}"   # the name in newly minted webhook URLs
 webhooks_mcp_port: 9100
 webhooks_ingest_port: 9101
-# Contract C4: static | static+oauth | oauth. The OAuth variables and MCP_AUTH_KEY follow it in the env file.
-webhooks_mcp_auth_mode: oauth
 
 # ---------- commsgun (email/SMS delivery hub) ----------
 commsgun_enqueue_private_hostname: "comms.{{ private_zone }}"
