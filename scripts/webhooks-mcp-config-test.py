@@ -3,6 +3,7 @@
 group_vars plus fake secrets (webhooks-mcp contract C4)."""
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -10,9 +11,11 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import init_secrets  # noqa: E402
+import secret_keys  # noqa: E402
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 ENV_TASK, ASSERT_TASK = "Webhooks-mcp secrets", "Webhooks-mcp auth mode is one of the contract's three values"
-KEY = "fake-webhooks-mcp-key-".ljust(48, "x")
 
 
 def load_vars():
@@ -41,10 +44,9 @@ def task(name):
     return next((t for t in TASKS if t.get("name") == name), None)
 
 
-def render_env(mode):
+def render_env():
     t = task(ENV_TASK)
-    ctx = {**V, **t.get("vars", {}), "webhooks_mcp_auth_mode": mode}
-    text = ENV.from_string(t["ansible.builtin.copy"]["content"]).render(**ctx, edge_secrets={"webhooks_mcp_auth_key": KEY})
+    text = ENV.from_string(t["ansible.builtin.copy"]["content"]).render(**V, **t.get("vars", {}), edge_secrets={})
     return [line for line in text.splitlines() if line.strip()]
 
 
@@ -53,48 +55,30 @@ def names(lines):
 
 
 class EnvFile(unittest.TestCase):
-    def test_static_renders_the_key_and_no_oauth_variables(self):
-        self.assertEqual(names(render_env("static")), ["MCP_AUTH_KEY", "INGEST_BASE_URLS"])
-
-    def test_static_oauth_renders_the_three_together_with_the_key(self):
-        lines = render_env("static+oauth")
-        self.assertEqual(sorted(names(lines)), ["AUTH_MODE", "INGEST_BASE_URLS", "MCP_AUTH_KEY", "OAUTH_ISSUER", "OAUTH_RESOURCE"])
-        self.assertIn("AUTH_MODE=static+oauth", lines)
-
-    def test_oauth_renders_no_key_line_at_all(self):
-        lines = render_env("oauth")
+    def test_the_env_file_is_oauth_only_and_reads_no_secret(self):
+        lines = render_env()  # edge_secrets is empty: any secret read would fail the render
         self.assertEqual(sorted(names(lines)), ["AUTH_MODE", "INGEST_BASE_URLS", "OAUTH_ISSUER", "OAUTH_RESOURCE"])
+        self.assertIn("AUTH_MODE=oauth", lines)
         self.assertFalse([line for line in lines if line.startswith("MCP_AUTH_KEY")])
-        self.assertNotIn(KEY, "\n".join(lines))
 
     def test_issuer_is_the_portal_without_a_trailing_slash(self):
-        for mode in ("static+oauth", "oauth"):
-            self.assertIn(f"OAUTH_ISSUER={ISSUER}", render_env(mode))
-            self.assertFalse(ISSUER.endswith("/"))
+        self.assertIn(f"OAUTH_ISSUER={ISSUER}", render_env())
+        self.assertFalse(ISSUER.endswith("/"))
 
     def test_resource_is_the_webhooks_mcp_claude_audience(self):
         client = next(c for c in V["authelia_oidc_clients"] if c["id"] == "webhooks-mcp-claude")
         self.assertEqual(jinja2.Environment().from_string(client["audience"]).render(**V), RESOURCE)
         self.assertTrue(RESOURCE.endswith("/mcp") and RESOURCE.count("/") == 3)
-        for mode in ("static+oauth", "oauth"):
-            self.assertIn(f"OAUTH_RESOURCE={RESOURCE}", render_env(mode))
+        self.assertIn(f"OAUTH_RESOURCE={RESOURCE}", render_env())
 
     def test_the_env_task_has_no_notify(self):
         self.assertNotIn("notify", task(ENV_TASK))  # EDGE-04: compose recreates on env_file content
 
-    def test_an_unknown_mode_is_refused_before_the_write(self):
-        order = [t.get("name") for t in TASKS]
-        self.assertIn(ASSERT_TASK, order)
-        self.assertLess(order.index(ASSERT_TASK), order.index(ENV_TASK))
-        a = task(ASSERT_TASK)["ansible.builtin.assert"]
-        that = " ".join(a["that"] if isinstance(a["that"], list) else [a["that"]])
-        for mode in ("static", "static+oauth", "oauth"):
-            self.assertIn(f"'{mode}'", that)
-        self.assertNotIn(KEY, a["fail_msg"])
-
-    def test_the_committed_mode_is_oauth(self):
-        self.assertEqual(V["webhooks_mcp_auth_mode"], "oauth")
-        self.assertFalse([line for line in render_env(V["webhooks_mcp_auth_mode"]) if line.startswith("MCP_AUTH_KEY")])
+    def test_no_mode_switch_or_key_remains(self):
+        self.assertNotIn("webhooks_mcp_auth_mode", V)
+        self.assertIsNone(task(ASSERT_TASK))
+        self.assertNotIn("webhooks_mcp_auth_key", secret_keys.used_keys())
+        self.assertNotIn("webhooks_mcp_auth_key", init_secrets.GENERATED)
 
 
 class Compose(unittest.TestCase):

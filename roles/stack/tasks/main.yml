@@ -100,24 +100,14 @@
 
 # ---------- webhooks-mcp ----------
 # Compose recreates the container when this env file's content changes.
-# Contract C4: oauth omits MCP_AUTH_KEY entirely (the app refuses even an empty one); static omits every OAUTH_* variable.
-- name: Webhooks-mcp auth mode is one of the contract's three values
-  ansible.builtin.assert:
-    that: webhooks_mcp_auth_mode in ['static', 'static+oauth', 'oauth']
-    fail_msg: webhooks_mcp_auth_mode must be static, static+oauth or oauth
-
+# Contract C4: AUTH_MODE and the OAUTH_* variables go together; oauth takes no MCP_AUTH_KEY (the app refuses even an empty one).
 - name: Webhooks-mcp secrets
   ansible.builtin.copy:
     dest: "{{ edge_root }}/webhooks-mcp/webhooks-mcp.env"
     content: |
-      {% if webhooks_mcp_auth_mode in ['static', 'static+oauth'] -%}
-      MCP_AUTH_KEY={{ edge_secrets.webhooks_mcp_auth_key }}
-      {% endif -%}
-      {% if webhooks_mcp_auth_mode != 'static' -%}
-      AUTH_MODE={{ webhooks_mcp_auth_mode }}
+      AUTH_MODE=oauth
       OAUTH_ISSUER=https://{{ authelia_public_hostname }}
       OAUTH_RESOURCE=https://{{ webhooks_mcp_public_hostname }}/mcp
-      {% endif -%}
       INGEST_BASE_URLS={{ _ingest_base_urls | to_json }}
     mode: "0600"
   vars:
