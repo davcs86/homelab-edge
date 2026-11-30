@@ -1,6 +1,6 @@
 # Tenant manifest and per-tenant Compose projects (platform split, stage 1)
 
-Status: draft for owner approval. Date: 2026-11-30.
+Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-11-30.
 
 ## 1. Intent
 
@@ -299,7 +299,7 @@ subnet, which needs the old network gone first; its plan must order this explici
 - The per-tenant `*-config-test.py` scripts are retired only when the generic test covers the same assertion; each
   retirement is listed in that tenant's PR.
 - App-specific cross-field checks that a schema cannot express (commsgun: `default_sender` is one of `senders`, senders
-  only for registered email apps) are **open, owner to decide**: see section 10.
+  only for registered email apps) are dropped: see section 10.
 
 ## 7. Pass conditions
 
@@ -332,11 +332,12 @@ per-tenant project decision.
 - The filter plugin's internals and the shape of the per-tenant compose template.
 - Whether the tenant loop is `include_tasks` per tenant or a block with `rescue`.
 
-## 10. Open, owner to decide
+## 10. Settled with the owner after review
 
-1. **Order against SSO P6.** happybabytracker is mid-cutover: P6 PR A is merged, PR B (the move to `happybaby.public`,
-   login zones, OIDC env) is not, and today's inventory already holds a public redirect for a private route, which the
-   manifest cannot express. Either P6 PR B lands first and the manifest captures the final public shape, or the tenant
-   migration lands first and P6 PR B is rewritten as a manifest change.
-2. **App-specific deploy-time checks.** Whether the cross-field commsgun asserts are dropped from the platform (the app
-   refuses at start, isolated to its own project) or kept somewhere tenant-owned.
+1. **SSO P6 lands first.** No tenant migration starts until P6 PR B (happybabytracker on `happybaby.public`, its login
+   zones and OIDC env) is deployed. The happybabytracker manifest then captures that final public shape, and the
+   equivalence baseline of section 7 is taken after P6. The sketches in 6.3 and 6.5 show the pre-P6 shape and are
+   illustrative only.
+2. **App-specific cross-field checks are dropped from the platform.** The platform keeps what a schema expresses
+   (patterns, enums, lengths, required keys); anything beyond that is the app's own start-up refusal, confined to its
+   project. The goal is a lean, reusable platform that carries no single app's rules.
