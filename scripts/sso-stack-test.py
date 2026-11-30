@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import smtplib
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,9 @@ import sso_sync  # noqa: E402
 _spec = importlib.util.spec_from_file_location("authelia_config_test", ROOT / "scripts/authelia-config-test.py")
 cfg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cfg)
+_cg_spec = importlib.util.spec_from_file_location("commsgun_config_test", ROOT / "scripts/commsgun-config-test.py")
+cg = importlib.util.module_from_spec(_cg_spec)
+_cg_spec.loader.exec_module(cg)
 
 IMAGE = cfg.V["authelia_image"]
 REQUIRE = os.environ.get("SSO_STACK_TEST_REQUIRE_DOCKER") == "1"
@@ -104,6 +108,7 @@ class PinnedImage(unittest.TestCase):
 
 PROJECT = "sso-stack-test"
 SERVICES = ("lldap", "authelia")
+COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; commsgun-admin is profiled, never started
 HEALTH_URLS = {"authelia": f"http://127.0.0.1:{cfg.V['authelia_port']}/api/health",
                "lldap": f"http://127.0.0.1:{cfg.V['lldap_ui_port']}/health"}
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -133,21 +138,29 @@ class HardenedStart(unittest.TestCase):
         cls.dir = Path(tempfile.mkdtemp())
         cls.dir.chmod(0o750)
         s = stack_test_secrets()
+        pki = init_secrets.smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
+        c = cg.secrets(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"],
+                       commsgun_smtp_tls_server_crt=pki["commsgun_smtp_tls_server_crt"],
+                       commsgun_smtp_tls_server_key=pki["commsgun_smtp_tls_server_key"])
+        s["commsgun_app_key_authelia"] = c["commsgun_app_key_authelia"]
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)
         (cls.dir / "authelia/config/certs").mkdir(mode=0o755)
-        (cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt").write_text(smtp_ca_pem())
-        (cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt").chmod(0o644)
+        cls.smtp_ca = cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt"
+        cls.smtp_ca.write_text(pki["commsgun_smtp_tls_ca_crt"])
+        cls.smtp_ca.chmod(0o644)
         (cls.dir / "lldap").mkdir(mode=0o750)
+        cls.write_commsgun(c, pki)
         conf = cls.dir / "authelia/config/configuration.yml"
         conf.write_text(cfg.render(s))
         conf.chmod(0o644)
         for task, path in ((cfg.AUTHELIA_ENV_TASK, "authelia/authelia.env"), (cfg.LLDAP_ENV_TASK, "lldap/lldap.env")):
             (cls.dir / path).write_text(cfg.render_env(task, s))  # compose's env_file: the deploy's single-quoted shape
             (cls.dir / path).chmod(0o600)
-        mini = {"name": PROJECT, "services": {n: cfg.S[n] for n in SERVICES},
-                "networks": {n: cfg.COMPOSE["networks"][n] for n in ("authelia", "authelia-smtp")},
-                "volumes": {f"{n}-data": cfg.COMPOSE["volumes"][f"{n}-data"] for n in SERVICES}}
+        services = {n: cfg.S[n] for n in (*SERVICES, *COMMSGUN, "commsgun-admin")}
+        nets = sorted({n for svc in services.values() for n in svc.get("networks", [])})  # a list or a mapping of names
+        mini = {"name": PROJECT, "services": services, "networks": {n: cfg.COMPOSE["networks"][n] for n in nets},
+                "volumes": {v: cfg.COMPOSE["volumes"][v] for v in (*(f"{n}-data" for n in SERVICES), "commsgun-data")}}
         (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
         cls.compose("down", "-v", check=False)  # a stale project from a crashed run
         cls.compose("create", "--no-recreate", "lldap", "authelia")
@@ -169,6 +182,24 @@ class HardenedStart(unittest.TestCase):
         if up.returncode != 0:
             print(f"\ncompose up failed:\n{up.stdout}{up.stderr}\n{cls.compose('logs', '--no-color', check=False).stdout}",
                   file=sys.stderr)
+
+    @classmethod
+    def write_commsgun(cls, c, pki):
+        """The deploy's env files and TLS files; the only test change is the fake provider, so nothing leaves the runner."""
+        (cls.dir / "commsgun").mkdir(mode=0o750)
+        api = cg.render_env("Commsgun API environment", c)
+        assert api.count('"name":"resend"') == 1
+        api = api.replace('"name":"resend"', '"name":"fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
+        for name, text in (("api.env", api), ("ui.env", cg.render_env("Commsgun dashboard environment", c))):
+            (cls.dir / "commsgun" / name).write_text(text)
+            (cls.dir / "commsgun" / name).chmod(0o600)
+        tls = cls.dir / "commsgun/smtp-tls"
+        tls.mkdir()
+        for name, k, mode in (("server.crt", "commsgun_smtp_tls_server_crt", "0444"), ("server.key", "commsgun_smtp_tls_server_key", "0400")):
+            (tls / name).write_text(pki[k])
+            subprocess.run(["sudo", "-n", "chown", "10001:10001", str(tls / name)], check=True)
+            subprocess.run(["sudo", "-n", "chmod", mode, str(tls / name)], check=True)
+        tls.chmod(0o555)
 
     @classmethod
     def sync(cls, cmd):
@@ -226,6 +257,82 @@ class HardenedStart(unittest.TestCase):
     def get(self, url):
         with NO_PROXY.open(url, timeout=10) as r:
             return r.status
+
+    # ---------- SSO P5 (plan Task 6): Authelia's notifier against the pinned commsgun listener, on the rendered networks ----------
+    def commsgun_up(self):
+        """Every P5 check starts from Authelia and both commsgun containers up (another test may have taken the stack down)."""
+        r = self.compose("up", "-d", "--wait", "--wait-timeout", "120", "authelia", *COMMSGUN, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr + self.compose("logs", "--no-color", check=False).stdout)
+
+    def smtp_sessions(self):
+        logs = self.compose("logs", "--no-color", "--no-log-prefix", "commsgun-api", check=False).stdout
+        return [json.loads(line) for line in logs.splitlines() if '"msg":"smtp session"' in line]
+
+    def test_p5_the_enqueue_publish_and_the_admin_path_reach_the_commsgun_network_listeners(self):
+        self.commsgun_up()
+        self.assertEqual(self.get("http://127.0.0.1:9200/healthz"), 200)  # the publish lands on the .10 listener (Assumption 6)
+        self.assertEqual(self.get(f"http://{cfg.V['commsgun_api_address']}:9201/healthz"), 200)  # the host-network path
+        nets = self.inspect("commsgun-api")["NetworkSettings"]["Networks"]
+        self.assertEqual(nets[f"{PROJECT}_commsgun"]["IPAddress"], cfg.V["commsgun_api_address"])
+        self.assertEqual(nets[f"{PROJECT}_authelia-smtp"]["IPAddress"], cfg.V["commsgun_smtp_address"])
+        self.assertEqual(nets[f"{PROJECT}_commsgun"].get("GwPriority"), 1)
+        self.assertEqual(self.inspect("commsgun-ui")["State"]["Health"]["Status"], "healthy")  # its import went through 9201
+
+    def test_p5_authelia_reset_mail_is_accepted_by_commsguns_listener_over_starttls(self):
+        self.commsgun_up()
+        self.add_person("p5-mail", ["sso_people"])
+        before = len(self.smtp_sessions())
+        req = urllib.request.Request(f"http://127.0.0.1:{cfg.V['authelia_port']}/api/reset-password/identity/start", method="POST",
+                                     data=json.dumps({"username": "p5-mail"}).encode(),
+                                     headers={"Content-Type": "application/json", "Host": cfg.AUTH, "X-Forwarded-Proto": "https"})
+        with NO_PROXY.open(req, timeout=30) as r:
+            self.assertEqual(r.status, 200)
+        deadline, done = time.monotonic() + 30, []
+        while time.monotonic() < deadline and not done:
+            done = [x for x in self.smtp_sessions()[before:] if x.get("outcome") == "authenticated"]
+            time.sleep(1)
+        logs = self.compose("logs", "--no-color", "authelia", "commsgun-api", check=False).stdout
+        self.assertTrue(done, logs[-4000:])
+        self.assertEqual({k: done[0].get(k) for k in ("app", "queued", "refused", "defects", "last_reply")},
+                         {"app": "authelia", "queued": 1, "refused": 0, "defects": 0, "last_reply": 250}, logs[-4000:])
+        api_logs = self.compose("logs", "--no-color", "commsgun-api", check=False).stdout  # commsgun Rule 4: ids and counts only
+        for leak in ("p5-mail@example.test", self.secrets["commsgun_app_key_authelia"]):
+            self.assertNotIn(leak, api_logs)
+
+    def test_p5_the_listener_refuses_mail_and_hides_auth_before_starttls(self):
+        self.commsgun_up()
+        addr, name = cfg.V["commsgun_smtp_address"], cfg.V["commsgun_smtp_tls_server_name"]
+        with smtplib.SMTP(addr, 9203, timeout=10) as s:
+            s.ehlo()
+            self.assertFalse(s.has_extn("auth"))
+            self.assertEqual(s.docmd("MAIL FROM:<probe@example.test>")[0], 530)
+        r = subprocess.run(["openssl", "s_client", "-starttls", "smtp", "-connect", f"{addr}:9203", "-servername", name,
+                            "-verify_hostname", name, "-CAfile", str(self.smtp_ca), "-verify_return_error"],
+                           input="", capture_output=True, text=True, timeout=30)
+        self.assertIn("Verify return code: 0 (ok)", r.stdout, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertRegex(r.stdout, r"Protocol\s*:\s*TLSv1\.[23]")
+
+    def test_p5_authelia_reaches_only_the_smtp_port_of_commsgun(self):
+        self.commsgun_up()
+        api, smtp = cfg.V["commsgun_api_address"], cfg.V["commsgun_smtp_address"]
+        for url in (f"http://{smtp}:9200/healthz", f"http://{smtp}:9201/healthz", f"http://{api}:9201/healthz", f"http://{api}:9200/healthz"):
+            r = self.compose("exec", "-T", "authelia", "wget", "-T", "3", "-q", "-O-", url, check=False)
+            self.assertNotEqual(r.returncode, 0, url)
+
+    def test_p5_the_admin_cli_runs_without_a_network(self):
+        r = self.compose("run", "--rm", "-T", "commsgun-admin", "admin", "enable", "nosuchuser", check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no such user", r.stdout + r.stderr)
+        self.assertEqual(self.docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                                     "--filter", "label=com.docker.compose.service=commsgun-admin").stdout.strip(), "")
+
+    def test_p5_the_dead_man_does_not_expect_the_cli_service(self):
+        self.commsgun_up()
+        self.compose("up", "-d", "--wait", "--wait-timeout", "120")
+        expected = set(self.compose("config", "--services").stdout.split())
+        running = set(self.compose("ps", "--status", "running", "--services").stdout.split())
+        self.assertNotIn("commsgun-admin", expected)
+        self.assertEqual(running, expected)  # roles/monitoring edge-deadman: config --services minus ps --status running
 
     def test_both_start_healthy_read_only_as_10001_and_again_after_a_restart(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr)
