@@ -109,9 +109,25 @@ services:
     env_file: [./commsgun/api.env]
     volumes:
       - commsgun-data:/data
-    networks: [commsgun]
+      - ./commsgun/smtp-tls:/smtp-tls:ro
+    # Each listener binds one fixed address; gw_priority keeps the 9200 publish and the default route on commsgun.
+    networks:
+      commsgun: {ipv4_address: "{{ commsgun_api_address }}", gw_priority: 1}
+      authelia-smtp: {ipv4_address: "{{ commsgun_smtp_address }}"}
     mem_limit: 96m
     stop_grace_period: 30s
+
+  # The CLI (commsgun spec 12.6): `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started.
+  commsgun-admin:
+    <<: *hardening
+    restart: "no"
+    image: {{ commsgun_api_image }}
+    profiles: [admin]
+    read_only: true
+    network_mode: none
+    volumes:
+      - commsgun-data:/data
+    mem_limit: 96m
 
   commsgun-ui:
     <<: *hardening
@@ -120,6 +136,8 @@ services:
     ports: ["127.0.0.1:{{ commsgun_ui_port }}:9202"]
     env_file: [./commsgun/ui.env]
     networks: [commsgun]
+    # Its OIDC back-channel reaches the portal through Caddy on the host, under the portal's own name.
+    extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]
     depends_on: [commsgun-api]
     mem_limit: 192m
     healthcheck:
@@ -185,7 +203,7 @@ services:
     volumes:
       - ./authelia/config:/config:ro
       - authelia-data:/data
-    networks: [authelia]
+    networks: [authelia, authelia-smtp]
     depends_on:
       lldap: {condition: service_healthy}
     mem_limit: 128m
@@ -196,9 +214,16 @@ services:
       retries: 3
 
 networks:
-  commsgun: {}
+  # Fixed subnets (SSO spec § 5) outside Docker's default pools; commsgun-api's addresses sit outside each ip_range.
+  commsgun:
+    ipam:
+      config: [{subnet: 172.16.200.0/28, ip_range: 172.16.200.0/29}]
   happybabytracker: {}
   authelia: {}
+  # Only Authelia and commsgun-api: the notifier reaches the SMTP listener's address and nothing else.
+  authelia-smtp:
+    ipam:
+      config: [{subnet: 172.16.200.16/28, ip_range: 172.16.200.16/29}]
 
 volumes:
   headscale-data:
