@@ -92,8 +92,9 @@ class EnvFile(unittest.TestCase):
             self.assertIn(f"'{mode}'", that)
         self.assertNotIn(KEY, a["fail_msg"])
 
-    def test_the_committed_mode_is_static_oauth(self):
-        self.assertEqual(V["webhooks_mcp_auth_mode"], "static+oauth")
+    def test_the_committed_mode_is_oauth(self):
+        self.assertEqual(V["webhooks_mcp_auth_mode"], "oauth")
+        self.assertFalse([line for line in render_env(V["webhooks_mcp_auth_mode"]) if line.startswith("MCP_AUTH_KEY")])
 
 
 class Compose(unittest.TestCase):
