@@ -42,6 +42,7 @@ class PortalZones(unittest.TestCase):
         d = V["domain"]
         self.assertEqual((V["public_zone"], V["private_zone"]), (f"public.{d}", f"private.{d}"))
         self.assertEqual(V["commsgun_ui_private_hostname"], f"commsgun.private.{d}")
+        self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.public.{d}")
         self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.private.{d}")
         self.assertEqual(V["happybabytracker_ui_private_hostname"], f"happybaby.private.{d}")
         self.assertEqual(V["lldap_ui_private_hostname"], f"lldap.private.{d}")

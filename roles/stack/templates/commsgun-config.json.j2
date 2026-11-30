@@ -9,6 +9,10 @@
 {%- endif -%}
 }{{ ',' if not loop.last }}
 {%- endfor -%}
-}}{{ ',' if not loop.last }}
+}
+{%- if app.smtp_submission is defined -%}
+,"smtp_submission":{{ app.smtp_submission | tojson }},"send_window_seconds":{{ app.send_window_seconds | int }}
+{%- endif -%}
+}{{ ',' if not loop.last }}
 {%- endfor -%}
 ],"providers":{{ commsgun_providers | tojson }}}
