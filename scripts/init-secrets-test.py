@@ -82,10 +82,10 @@ class FillMissing(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.read()
         self.assertEqual({k: v for k, v in got.items() if k in OLD}, OLD)
-        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", "webhooks_mcp_auth_key", *COMMSGUN_GENERATED, *HBT_GENERATED,
+        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", *COMMSGUN_GENERATED, *HBT_GENERATED,
                                                *SSO_GENERATED, *OIDC_PAIR_KEYS})
         self.assertRegex(got["gatus_heartbeat_db_token"], r"^[A-Za-z0-9_-]{43}$")
-        self.assertRegex(got["webhooks_mcp_auth_key"], r"^[A-Za-z0-9_-]{48}$")
+        self.assertNotIn("webhooks_mcp_auth_key", got)
         for k in COMMSGUN_GENERATED:
             self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
         self.assertEqual(len({got[k] for k in COMMSGUN_GENERATED}), len(COMMSGUN_GENERATED))
@@ -103,7 +103,7 @@ class FillMissing(unittest.TestCase):
         got = self.read()
         self.assertEqual({k: got[k] for k in owner}, owner)
         self.assertEqual({k: got[k] for k in OLD}, OLD)
-        self.assertIn(f"added {', '.join(['gatus_heartbeat_db_token', 'webhooks_mcp_auth_key', *COMMSGUN_GENERATED, *HBT_GENERATED])}", r.stdout)
+        self.assertIn(f"added {', '.join(['gatus_heartbeat_db_token', *COMMSGUN_GENERATED, *HBT_GENERATED])}", r.stdout)
         before = (self.tmp / self.file).read_bytes()
         self.assertEqual(self.fill().stdout.strip(), "nothing to add")
         self.assertEqual((self.tmp / self.file).read_bytes(), before)
@@ -162,7 +162,7 @@ class FillMissing(unittest.TestCase):
         got = self.read()
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
-                         {"gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password", "webhooks_mcp_auth_key",
+                         {"gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
                           *COMMSGUN_GENERATED, *HBT_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
         host = init_secrets.db_host()
         self.assertEqual(host, "db.ts.natanddavehouse.com")
@@ -220,8 +220,8 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(OIDC_PAIR_KEYS) & (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)), set())
         self.assertIn("**oidc_client_pairs()", src)
 
-    def test_the_webhooks_mcp_key_is_48_url_safe_characters(self):
-        self.assertRegex(init_secrets.GENERATED["webhooks_mcp_auth_key"](), r"^[A-Za-z0-9_-]{48}$")
+    def test_the_webhooks_mcp_key_is_no_longer_generated(self):
+        self.assertNotIn("webhooks_mcp_auth_key", init_secrets.GENERATED)
 
     def test_owner_keys_are_never_generated_or_required_by_fill_missing_but_are_known(self):
         for k in OWNER_KEYS:
