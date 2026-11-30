@@ -1,6 +1,6 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); P4–P6 pending.** Authelia, lldap, the nine OIDC clients,
+> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); P5–P6 pending.** Authelia, lldap, the nine OIDC clients,
 > their backups and probes are deployed; every app except xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
@@ -129,8 +129,8 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
    `/.well-known/oauth-protected-resource/mcp`, and the container reaches the portal through `extra_hosts` (`host-gateway`).
 2. Move every `MCP_AUTH_KEY` consumer: the Claude.ai connector signs in as `david_claude` (the only consumer in the
    access logs; manual `curl` tests use the static key only in this window).
-3. `webhooks_mcp_auth_mode: oauth` (the env file then has no `MCP_AUTH_KEY` line); retire `MCP_AUTH_KEY` later, once `oauth` is proven. Rollback: back to `static+oauth` (or `static`), the key still in SOPS
-   until this step is proven.
+3. `webhooks_mcp_auth_mode: oauth` (done 2026-11-30, PR #156; the env file has no `MCP_AUTH_KEY` line). The key stays in SOPS until it is
+   retired in a later PR. Rollback until then: set `static+oauth` (or `static`) and deploy.
 
 `SEED_USER_ID` (the `user_id` that owns seeded and legacy rows) is unaffected: linking keeps every `user_id`.
 
