@@ -79,7 +79,7 @@ GENERATED = {
     **{k: lambda: secrets.token_urlsafe(36) for k in (
         "commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
         "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia",
-        "happybabytracker_admin_password", "happybabytracker_internal_api_token")},
+        "happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key")},
     "happybabytracker_vapid_private_key": generate_vapid_private_key,
     **{k: lambda: secrets.token_urlsafe(48) for k in (
         "authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
