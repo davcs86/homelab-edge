@@ -88,6 +88,11 @@ commsgun_enqueue_private_hostname: "comms.{{ private_zone }}"
 commsgun_ui_private_hostname: "commsgun.{{ private_zone }}"   # the dashboard's ORIGIN
 commsgun_enqueue_port: 9200
 commsgun_ui_port: 9202
+commsgun_ui_public_hostname: "commsgun.{{ public_zone }}"   # the dashboard's ORIGIN from P5 on
+# commsgun-api's fixed addresses on the commsgun and authelia-smtp networks; each listener binds one of them.
+commsgun_api_address: 172.16.200.10
+commsgun_smtp_address: 172.16.200.26
+commsgun_auth_mode: local   # local | both | oidc; a switch is a PR plus a deploy, no app login
 commsgun_smtp_tls_server_name: smtp.commsgun.invalid   # the SMTP listener certificate's only name; Authelia's notifier tls.server_name
 # `key` names the SOPS key holding the app's bearer key; every email app needs an entry in the SOPS map commsgun_senders.
 # App daily limits may sum above the provider's: the provider cap wins and the excess is deferred, not dropped.
@@ -110,6 +115,12 @@ commsgun_apps:
     channels:
       email: {per_minute: 2, per_day: 5}
       sms: {per_minute: 5, per_day: 50}
+  - id: authelia   # Authelia's notifier; its key works on SMTP only
+    key: commsgun_app_key_authelia
+    smtp_submission: true
+    send_window_seconds: 3600
+    channels:
+      email: {per_minute: 5, per_day: 30}
 
 # ---------- happybabytracker (tailnet-only family tracker; the API is never published) ----------
 happybabytracker_ui_private_hostname: "happybaby.{{ private_zone }}"   # the UI's ORIGIN
@@ -147,7 +158,7 @@ authelia_oidc_clients:
      key: authelia_client_secret_xstockstrat_web_pbkdf2}
   - {id: xstockstrat-staging-web, kind: web, group: xstockstrat-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
-  - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://commsgun.{{ public_zone }}/auth/callback",
+  - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://{{ commsgun_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_commsgun_pbkdf2}
   - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://happybaby.{{ public_zone }}/auth/callback",
      key: authelia_client_secret_happybabytracker_pbkdf2}
