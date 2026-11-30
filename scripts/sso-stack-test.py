@@ -134,7 +134,7 @@ class HardenedStart(unittest.TestCase):
             (cls.dir / path).write_text(cfg.render_env(task, s))  # compose's env_file: the deploy's single-quoted shape
             (cls.dir / path).chmod(0o600)
         mini = {"name": PROJECT, "services": {n: cfg.S[n] for n in SERVICES},
-                "networks": {"authelia": cfg.COMPOSE["networks"]["authelia"]},
+                "networks": {n: cfg.COMPOSE["networks"][n] for n in ("authelia", "authelia-smtp")},
                 "volumes": {f"{n}-data": cfg.COMPOSE["volumes"][f"{n}-data"] for n in SERVICES}}
         (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
         cls.compose("down", "-v", check=False)  # a stale project from a crashed run

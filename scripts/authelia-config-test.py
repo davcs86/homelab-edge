@@ -305,7 +305,8 @@ class Stack(unittest.TestCase):
             svc = S[name]
             self.assertEqual({k: svc[k] for k in hardening}, hardening, name)
             self.assertEqual((svc["user"], svc["read_only"], svc["mem_limit"]), ("10001:10001", True, "128m"), name)
-            self.assertEqual((svc["image"], svc["env_file"], svc["networks"]), (image, [env_file], ["authelia"]), name)
+            nets = ["authelia", "authelia-smtp"] if name == "authelia" else ["authelia"]  # authelia-smtp: its notifier's path to commsgun
+            self.assertEqual((svc["image"], svc["env_file"], svc["networks"]), (image, [env_file], nets), name)
             self.assertIn(volume, svc["volumes"], name)
             self.assertNotIn("environment", svc, name)
         self.assertEqual((V["authelia_port"], V["lldap_ui_port"]), (9091, 17170))
@@ -457,7 +458,7 @@ class StackEnvFiles(unittest.TestCase):
             (d / "authelia/authelia.env").write_text(render_env(AUTHELIA_ENV_TASK, s))
             (d / "lldap/lldap.env").write_text(render_env(LLDAP_ENV_TASK, s))
             mini = {"name": "edge", "services": {"authelia": S["authelia"], "lldap": S["lldap"]},
-                    "networks": {"authelia": COMPOSE["networks"]["authelia"]},
+                    "networks": {n: COMPOSE["networks"][n] for n in ("authelia", "authelia-smtp")},
                     "volumes": {v: COMPOSE["volumes"][v] for v in ("authelia-data", "lldap-data")}}
             (d / "compose.yml").write_text(yaml.safe_dump(mini))
             r = subprocess.run(["docker", "compose", "-f", str(d / "compose.yml"), "config", "--format", "json"],
