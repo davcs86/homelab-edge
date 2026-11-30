@@ -4,8 +4,8 @@
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_DAVID_PASSWORD
 Everything else (ntfy publisher credentials, Gatus heartbeat tokens, database role passwords, pgBackRest mTLS PKI,
-the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2 hashes, the OIDC
-JWKS key) is generated here.
+the database host's TLS CA, commsgun's SMTP TLS set, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
+hashes, the OIDC JWKS key) is generated here.
 Usage: init_secrets.py <edge-tls-hostname> <output.sops.yaml>   (needs: sops, openssl, python bcrypt)
        init_secrets.py --fill-missing <existing.sops.yaml>      adds only the generated credentials the file lacks; the
                                                                  file is decrypted in memory and nothing existing changes
@@ -78,7 +78,7 @@ GENERATED = {
     "db_role_xstockstrat_staging_password": lambda: secrets.token_urlsafe(32),
     **{k: lambda: secrets.token_urlsafe(36) for k in (
         "commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
-        "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops",
+        "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia",
         "happybabytracker_admin_password", "happybabytracker_internal_api_token")},
     "happybabytracker_vapid_private_key": generate_vapid_private_key,
     **{k: lambda: secrets.token_urlsafe(48) for k in (
@@ -96,6 +96,8 @@ PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k 
 HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging", "production")] + ["resend_api_key", "commsgun_senders", "happybabytracker_admin_username"]
 # Sets that are created whole, never completed: the TLS CA of the database host, and the certs the pull direction adds.
 DB_TLS_KEYS = [f"db_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
+# commsgun's SMTP listener: its CA (trusted by Authelia's notifier) and server cert, created whole.
+SMTP_TLS_KEYS = [f"commsgun_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 PGBACKREST_DB_KEYS = ["pgbackrest_db_server_crt", "pgbackrest_db_server_key", "pgbackrest_edge_client_crt", "pgbackrest_edge_client_key"]
 
 
@@ -131,7 +133,7 @@ def fill_missing(path: str) -> None:
     if cannot:
         sys.exit(f"{path} lacks keys this mode cannot create: {', '.join(cannot)} "
                  "(operator values come from environment secrets and the PKI is generated as one set; regenerate with overwrite)")
-    for group in (DB_TLS_KEYS, PGBACKREST_DB_KEYS):
+    for group in (DB_TLS_KEYS, PGBACKREST_DB_KEYS, SMTP_TLS_KEYS):
         have = [k for k in group if k in current]
         if have and len(have) != len(group):
             sys.exit(f"{path} holds only part of the set {', '.join(group)}; a certificate set is created whole, so fix it by hand or regenerate with overwrite")
@@ -142,6 +144,8 @@ def fill_missing(path: str) -> None:
     new |= oidc_client_pairs([k for k in OIDC_CLIENT_KEYS if k not in current])
     if not all(k in current for k in DB_TLS_KEYS):
         new |= db_tls_pki()
+    if not all(k in current for k in SMTP_TLS_KEYS):
+        new |= smtp_tls_pki()
     if not all(k in current for k in PGBACKREST_DB_KEYS):
         new |= pgbackrest_db_pki(current["pgbackrest_tls_ca_crt"], current["pgbackrest_tls_ca_key"])
     if not new:
@@ -212,6 +216,19 @@ def db_tls_pki() -> dict:
     return {"db_tls_ca_crt": ca_crt, "db_tls_ca_key": ca_key, "db_tls_server_crt": crt, "db_tls_server_key": key}
 
 
+def smtp_tls_pki() -> dict:
+    """Private CA (10y) and the STARTTLS server cert (3y) of commsgun's SMTP listener, named as Authelia's tls.server_name."""
+    with tempfile.TemporaryDirectory() as d:
+        run("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", os.path.join(d, "ca.key"))
+        run("openssl", "req", "-x509", "-new", "-key", os.path.join(d, "ca.key"), "-days", "3650",
+            "-subj", "/CN=homelab-commsgun-smtp-ca", "-out", os.path.join(d, "ca.crt"))
+        ca_crt, ca_key = Path(d, "ca.crt").read_text(), Path(d, "ca.key").read_text()
+    name = inventory_var("commsgun_smtp_tls_server_name")
+    crt, key = issue(ca_crt, ca_key, name, f"subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth")
+    return {"commsgun_smtp_tls_ca_crt": ca_crt, "commsgun_smtp_tls_ca_key": ca_key,
+            "commsgun_smtp_tls_server_crt": crt, "commsgun_smtp_tls_server_key": key}
+
+
 def pgbackrest_db_pki(ca_crt: str, ca_key: str) -> dict:
     """The database host's pgBackRest server cert and the edge's client cert, from the existing pgBackRest CA."""
     host = db_host()
@@ -242,6 +259,7 @@ def main() -> None:
         **oidc_client_pairs(),
         **(base := pki(edge_host, client_cn)),
         **db_tls_pki(),
+        **smtp_tls_pki(),
         **pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"]),
     }
     encrypt_to(doc, out)

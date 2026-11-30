@@ -88,6 +88,7 @@ commsgun_enqueue_private_hostname: "comms.{{ private_zone }}"
 commsgun_ui_private_hostname: "commsgun.{{ private_zone }}"   # the dashboard's ORIGIN
 commsgun_enqueue_port: 9200
 commsgun_ui_port: 9202
+commsgun_smtp_tls_server_name: smtp.commsgun.invalid   # the SMTP listener certificate's only name; Authelia's notifier tls.server_name
 # `key` names the SOPS key holding the app's bearer key; every email app needs an entry in the SOPS map commsgun_senders.
 # App daily limits may sum above the provider's: the provider cap wins and the excess is deferred, not dropped.
 commsgun_providers:
