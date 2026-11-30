@@ -112,7 +112,7 @@ services:
       - ./commsgun/smtp-tls:/smtp-tls:ro
     # Each listener binds one fixed address; gw_priority keeps the 9200 publish and the default route on commsgun.
     networks:
-      commsgun: {ipv4_address: "{{ commsgun_api_address }}", gw_priority: 1}
+      commsgun: {ipv4_address: "{{ commsgun_api_address }}"}
       authelia-smtp: {ipv4_address: "{{ commsgun_smtp_address }}"}
     mem_limit: 96m
     stop_grace_period: 30s
