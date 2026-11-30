@@ -56,9 +56,19 @@ storage:
   local:
     path: /data/db.sqlite3
 
+# Trusts the edge-local CA of commsgun's SMTP listener (SSO spec § 9).
+certificates_directory: /config/certs
+
 notifier:
-  filesystem:
-    filename: /data/notification.txt
+  disable_startup_check: true
+  smtp:
+    address: 'submission://{{ commsgun_smtp_address }}:9203'
+    username: authelia
+    password: '{% raw %}{{ env "EDGE_SMTP_PASSWORD" }}{% endraw %}'
+    sender: '{{ edge_secrets.commsgun_senders.authelia.default_sender }}'
+    tls:
+      server_name: '{{ commsgun_smtp_tls_server_name }}'
+      minimum_version: TLS1.2
 
 identity_providers:
   oidc:

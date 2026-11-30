@@ -17,6 +17,7 @@
     - {path: "{{ edge_root }}/happybabytracker", mode: "0750"}
     - {path: "{{ edge_root }}/authelia", mode: "0750"}
     - {path: "{{ edge_root }}/authelia/config", mode: "0755"}
+    - {path: "{{ edge_root }}/authelia/config/certs", mode: "0755"}
     - {path: "{{ edge_root }}/lldap", mode: "0750"}
     - {path: /var/log/caddy, mode: "0750"}
   loop_control:
@@ -382,6 +383,29 @@
         fail_msg: "secrets/edge.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
         quiet: true
 
+    - name: The SMTP CA is a PEM certificate
+      ansible.builtin.assert:
+        that:
+          - edge_secrets.commsgun_smtp_tls_ca_crt is defined
+          - edge_secrets.commsgun_smtp_tls_ca_crt is string
+          - edge_secrets.commsgun_smtp_tls_ca_crt is match('-----BEGIN CERTIFICATE-----')
+        fail_msg: "secrets/edge.sops.yaml: commsgun_smtp_tls_ca_crt is missing or not a PEM certificate"
+        quiet: true
+
+    # The sender sits inside a single-quoted YAML scalar of configuration.yml.
+    - name: Authelia's sender fits a single-quoted line
+      ansible.builtin.assert:
+        that:
+          - edge_secrets.commsgun_senders.authelia is defined
+          - edge_secrets.commsgun_senders.authelia.default_sender is defined
+          - edge_secrets.commsgun_senders.authelia.default_sender is string
+          - "\"'\" not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\\\' not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\r' not in edge_secrets.commsgun_senders.authelia.default_sender"
+          - "'\\n' not in edge_secrets.commsgun_senders.authelia.default_sender"
+        fail_msg: "secrets/edge.sops.yaml: commsgun_senders.authelia.default_sender is missing or holds a quote, backslash or line break"
+        quiet: true
+
     # 4.39.28 reads only the X_AUTHELIA_CONFIG_FILTERS name; with any other every env template stays literal.
     - name: Authelia environment
       ansible.builtin.copy:
@@ -394,6 +418,7 @@
           EDGE_OIDC_HMAC_SECRET='{{ edge_secrets.authelia_oidc_hmac_secret }}'
           EDGE_LDAP_BIND_PASSWORD='{{ edge_secrets.authelia_ldap_bind_password }}'
           EDGE_OIDC_JWKS_KEY_B64='{{ edge_secrets.authelia_oidc_jwks_key | b64encode }}'
+          EDGE_SMTP_PASSWORD='{{ edge_secrets.commsgun_app_key_authelia }}'
         mode: "0600"
 
     # The backup reads the database at this path.
@@ -407,6 +432,12 @@
           LLDAP_LDAP_BASE_DN='{{ lldap_base_dn }}'
           LLDAP_DATABASE_URL='sqlite:///data/users.db?mode=rwc'
         mode: "0600"
+
+    - name: Commsgun SMTP CA for Authelia
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
+        content: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
+        mode: "0644"
 
     - name: Authelia configuration
       ansible.builtin.template:
@@ -615,7 +646,7 @@
 - name: Authelia configuration, on disk and as applied
   ansible.builtin.shell: |
     set -o pipefail
-    sha256sum {{ edge_root }}/authelia/config/configuration.yml | cut -d' ' -f1
+    cat {{ edge_root }}/authelia/config/configuration.yml {{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt | sha256sum | cut -d' ' -f1
     cat {{ edge_root }}/authelia/config.applied.sha256 2>/dev/null || echo none
   args:
     executable: /bin/bash

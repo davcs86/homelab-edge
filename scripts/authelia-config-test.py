@@ -388,7 +388,7 @@ class StackAssertions(unittest.TestCase):
                  for t in BLOCK["block"]]
         writes = [k for k in kinds if k != "ansible.builtin.assert"]
         self.assertEqual(kinds, ["ansible.builtin.assert"] * (len(kinds) - len(writes)) + writes, kinds)
-        self.assertEqual(sorted(writes), ["ansible.builtin.copy"] * 2 + ["ansible.builtin.template"])
+        self.assertEqual(sorted(writes), ["ansible.builtin.copy"] * 3 + ["ansible.builtin.template"])  # 2 env files, the SMTP CA
         names = [t.get("name") for t in TASKS]
         self.assertLess(names.index("Happybabytracker secrets and configuration"), names.index(BLOCK_NAME))
         self.assertLess(names.index(BLOCK_NAME), names.index("Compose file"))
