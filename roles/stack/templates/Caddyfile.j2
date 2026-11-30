@@ -293,8 +293,8 @@
 {% macro bearer_mcp_body(site) %}
 	import deny_staging_vm
 
-	# Only {{ site.path }} is public; any other listener on the same container is tailnet-only.
-	@mcp path {{ site.path }}
+	# Only {{ site.path }} and its RFC 9728 metadata are public; any other listener on the container is tailnet-only.
+	@mcp path {{ site.path }} /.well-known/oauth-protected-resource{{ site.path }}
 	handle @mcp {
 		rate_limit {
 			zone {{ site.name }}_{{ site.limits }} {

@@ -94,9 +94,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   in the `*.private` site its handle sits after `import tailnet_only` and before `import deny_staging_vm`, so the staging VM reaches
   the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
   proxied to the same listener and store, so the second port bought no separation. `scripts/caddy-routing-test.sh` pins the order.
-  - Only `/mcp` of the public host is proxied, to 9100 (`webhooks_mcp_public_hostname`, `webhooks-mcp.public.<domain>`; the former
-    `webhooks-mcp.<domain>` is no longer served, the MCP clients having been re-pointed on 2026-11-20), and it is protected by a static bearer key
-    (`webhooks_mcp_auth_key`), not OAuth. Tailnet clients are rate-limited there too (zone `webhooks-mcp-portal_webhooks_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
+  - Only `/mcp` and its RFC 9728 metadata (`/.well-known/oauth-protected-resource/mcp`) of the public host are proxied, to 9100
+    (`webhooks_mcp_public_hostname`, `webhooks-mcp.public.<domain>`; the former `webhooks-mcp.<domain>` is no longer served, the MCP
+    clients having been re-pointed on 2026-11-20). The app's own `AUTH_MODE` protects it (`webhooks_mcp_auth_mode`: the static key
+    `webhooks_mcp_auth_key`, Authelia tokens, or both; contract C1/C4). In `oauth` the env file has no `MCP_AUTH_KEY` line at all:
+    the app refuses even an empty one. Tailnet clients are rate-limited there too (zone `webhooks-mcp-portal_webhooks_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
   - Caddy's ingest body cap (`body_limits.webhooks_ingest`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
     The listener answers 503 once 32 ingest requests are in flight; publishers must retry.
   - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `webhooks-data`. A bind mount would be root-owned and the

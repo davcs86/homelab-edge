@@ -94,6 +94,7 @@ services:
     ports:
       - "127.0.0.1:{{ webhooks_mcp_port }}:9100"
       - "127.0.0.1:{{ webhooks_ingest_port }}:9101"
+    extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]
     env_file: [./webhooks-mcp/webhooks-mcp.env]
     volumes:
       - webhooks-data:/data

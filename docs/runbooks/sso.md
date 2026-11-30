@@ -122,12 +122,14 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 
 ## 6b. webhooks-mcp cutover
 
-1. Deploy with `AUTH_MODE=static+oauth`, `OAUTH_ISSUER=https://auth.public.<domain>` (no trailing slash) and
-   `OAUTH_RESOURCE=https://webhooks-mcp.public.<domain>/mcp` (path exactly `/mcp`); the three are set and removed
-   together (webhooks-mcp contract C4). Both the static key and Authelia tokens work.
+1. Deploy with `webhooks_mcp_auth_mode: static+oauth` (`inventories/prod/group_vars/all/main.yml`). The env file then sets
+   `AUTH_MODE`, `OAUTH_ISSUER=https://auth.public.<domain>` (no trailing slash) and
+   `OAUTH_RESOURCE=https://webhooks-mcp.public.<domain>/mcp` (path exactly `/mcp`) together, and `static` removes all three
+   (webhooks-mcp contract C4). Both the static key and Authelia tokens work. Caddy also proxies
+   `/.well-known/oauth-protected-resource/mcp`, and the container reaches the portal through `extra_hosts` (`host-gateway`).
 2. Move every `MCP_AUTH_KEY` consumer: the Claude.ai connector signs in as `david_claude` (the only consumer in the
    access logs; manual `curl` tests use the static key only in this window).
-3. Set `AUTH_MODE=oauth` and retire `MCP_AUTH_KEY`. Rollback: back to `static+oauth` (or `static`), the key still in SOPS
+3. Set `webhooks_mcp_auth_mode: oauth` (the env file then has no `MCP_AUTH_KEY` line) and later retire `MCP_AUTH_KEY`. Rollback: back to `static+oauth` (or `static`), the key still in SOPS
    until this step is proven.
 
 `SEED_USER_ID` (the `user_id` that owns seeded and legacy rows) is unaffected: linking keeps every `user_id`.
