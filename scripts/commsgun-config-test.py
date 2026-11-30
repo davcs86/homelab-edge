@@ -43,6 +43,7 @@ SENDERS = {
     "xstockstrat": {"senders": ["Alerts <alerts@example.com>", TRICKY], "default_sender": "Alerts <alerts@example.com>"},
     "xstockstrat-staging": {"senders": ["Staging <staging@example.com>"], "default_sender": "Staging <staging@example.com>"},
     "ops": {"senders": [TRICKY, BACKSLASH], "default_sender": TRICKY},
+    "authelia": {"senders": ["Authelia <auth@example.com>"], "default_sender": "Authelia <auth@example.com>"},
 }
 GENERATED = ["commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token"]
 
@@ -126,6 +127,16 @@ class Inventory(unittest.TestCase):
         self.assertEqual((V["commsgun_enqueue_private_hostname"], V["commsgun_ui_private_hostname"]), (f"comms.{d}", f"commsgun.{d}"))
         self.assertEqual((V["commsgun_enqueue_port"], V["commsgun_ui_port"]), (9200, 9202))
         self.assertEqual(V["body_limits"]["commsgun_enqueue"], 262144)
+        self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.{V['public_zone']}")
+
+    def test_the_fixed_addresses_and_mode_are_the_spec_values(self):
+        self.assertEqual((V["commsgun_api_address"], V["commsgun_smtp_address"]), ("172.16.200.10", "172.16.200.26"))
+        self.assertEqual(V["commsgun_auth_mode"], "local")
+
+    def test_the_oidc_client_redirect_follows_the_dashboard_name(self):
+        raw = yaml.safe_load((VARS_DIR / "main.yml").read_text())
+        client = next(c for c in raw["authelia_oidc_clients"] if c["id"] == "commsgun")
+        self.assertEqual(client["redirect_uri"], "https://{{ commsgun_ui_public_hostname }}/auth/callback")
 
     def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):
         versions = (VARS_DIR / "versions.yml").read_text()
@@ -153,12 +164,21 @@ class Config(unittest.TestCase):
         self.assertNotIn("'", self.text)
 
     def test_registered_apps_and_their_keys(self):
-        self.assertEqual([a["id"] for a in self.cfg["apps"]], ["xstockstrat", "xstockstrat-staging", "ops"])
+        self.assertEqual([a["id"] for a in self.cfg["apps"]], ["xstockstrat", "xstockstrat-staging", "ops", "authelia"])
         for app in V["commsgun_apps"]:
             self.assertEqual(self.apps[app["id"]]["key"], fake(app["key"]))
         self.assertEqual(set(self.cfg), {"apps", "providers"})
+
+    def test_the_authelia_app_submits_by_smtp_only(self):
+        a = self.apps["authelia"]
+        self.assertEqual(V["commsgun_apps"][-1]["key"], "commsgun_app_key_authelia")
+        self.assertEqual((a["smtp_submission"], a["send_window_seconds"]), (True, 3600))
+        self.assertEqual(a["channels"], {"email": {"per_minute": 5, "per_day": 30, **SENDERS["authelia"]}})
+
+    def test_other_apps_carry_no_smtp_keys(self):
         for a in self.cfg["apps"]:
-            self.assertEqual(set(a), {"id", "key", "channels"})
+            if a["id"] != "authelia":
+                self.assertEqual(set(a), {"id", "key", "channels"}, a["id"])
 
     def test_email_carries_the_senders_and_sms_only_limits(self):
         self.assertEqual(self.apps["xstockstrat"]["channels"]["email"],
@@ -166,8 +186,9 @@ class Config(unittest.TestCase):
         self.assertEqual(self.apps["xstockstrat-staging"]["channels"]["email"],
                          {"per_minute": 10, "per_day": 40, **SENDERS["xstockstrat-staging"]})
         self.assertEqual(self.apps["ops"]["channels"]["email"], {"per_minute": 2, "per_day": 5, **SENDERS["ops"]})
-        for app in self.apps.values():
-            self.assertEqual(app["channels"]["sms"], {"per_minute": 5, "per_day": 50})
+        for app_id, app in self.apps.items():
+            if app_id != "authelia":
+                self.assertEqual(app["channels"]["sms"], {"per_minute": 5, "per_day": 50})
 
     def test_providers(self):
         self.assertEqual(self.cfg["providers"], {"email": {"name": "resend", "per_minute": 60, "per_day": 100}, "sms": None})
