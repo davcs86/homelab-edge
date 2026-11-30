@@ -281,6 +281,8 @@ class HardenedStart(unittest.TestCase):
     def test_p5_authelia_reset_mail_is_accepted_by_commsguns_listener_over_starttls(self):
         self.commsgun_up()
         self.add_person("p5-mail", ["sso_people"])
+        # the sync test counts sso_people members: leave the stack as this test found it
+        self.addCleanup(lambda: self.lldap().gql("mutation($u: String!) { deleteUser(userId: $u) { ok } }", {"u": "p5-mail"}))
         before = len(self.smtp_sessions())
         req = urllib.request.Request(f"http://127.0.0.1:{cfg.V['authelia_port']}/api/reset-password/identity/start", method="POST",
                                      data=json.dumps({"username": "p5-mail"}).encode(),
@@ -316,7 +318,8 @@ class HardenedStart(unittest.TestCase):
         self.commsgun_up()
         api, smtp = cfg.V["commsgun_api_address"], cfg.V["commsgun_smtp_address"]
         for url in (f"http://{smtp}:9200/healthz", f"http://{smtp}:9201/healthz", f"http://{api}:9201/healthz", f"http://{api}:9200/healthz"):
-            r = self.compose("exec", "-T", "authelia", "wget", "-T", "3", "-q", "-O-", url, check=False)
+            # busybox wget's -T does not bound a connect that is dropped (not refused); timeout(1) does
+            r = self.compose("exec", "-T", "authelia", "timeout", "5", "wget", "-T", "3", "-q", "-O-", url, check=False)
             self.assertNotEqual(r.returncode, 0, url)
 
     def test_p5_the_admin_cli_runs_without_a_network(self):
