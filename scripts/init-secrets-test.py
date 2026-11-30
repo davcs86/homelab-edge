@@ -38,7 +38,8 @@ COMMSGUN_GENERATED = ["commsgun_admin_password", "commsgun_session_secret", "com
 SMTP_TLS = [f"commsgun_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 SMTP_SERVER_NAME = "smtp.commsgun.invalid"
 OWNER_KEYS = ["resend_api_key", "commsgun_senders"]
-HBT_GENERATED = ["happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_vapid_private_key"]
+HBT_GENERATED = ["happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key",
+                 "happybabytracker_vapid_private_key"]
 HBT_OWNER_KEYS = ["happybabytracker_admin_username"]
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 SSO_TOKENS = ["authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
@@ -91,7 +92,7 @@ class FillMissing(unittest.TestCase):
         for k in COMMSGUN_GENERATED:
             self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
         self.assertEqual(len({got[k] for k in COMMSGUN_GENERATED}), len(COMMSGUN_GENERATED))
-        for k in ("happybabytracker_admin_password", "happybabytracker_internal_api_token"):
+        for k in ("happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
             self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
         self.assertRegex(got["happybabytracker_vapid_private_key"], r"^[A-Za-z0-9_-]{43}$")
         self.assertTrue(set(OWNER_KEYS + HBT_OWNER_KEYS).isdisjoint(got))
