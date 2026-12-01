@@ -168,6 +168,15 @@ The owner reviewed the decisions marked as worth a look and kept every one:
 | 22 | Rehearse `oidc` → `local` in P5? | **No separate rehearsal.** The three mode deploys exercise "switching without a login", and the rollback (a one-line PR + deploy to `both` or `local`) is documented in `commsgun.md`. | Spec § 10 P5 does not list it (`:317`) |
 | 23 | Where does the P5 record land? | A follow-up homelab-edge docs PR: the § 10 P5 row "Done <date>", a **P5 record** in spec § 11, and the `sso.md` status. No commsgun PR beyond Q17's issue. | P1/P2 precedent |
 
+**Status 2026-12-01: P5 done** (spec § 10 P5 row, § 11 P5 record, #169). What actually happened, against these decisions and the owner answers above:
+- Tasks 1–9 shipped in #160, #161 and #162; `local` (deploy #86), `both` (#167, deploy #87) and `oidc` (#168, deploy #89) passed on the edge.
+- **Assumption 6:** without `gw_priority` the enqueue publish reset in CI (run 46363134725); the fallback was not needed.
+- **Task 10:** skipped; deploy #86 ran before the baseline was taken.
+- **Task 12 Step 6:** `david` was in `commsgun`, so Authelia approved him and the dashboard refused `not_linked`; the owner removed him and the retry got `access_denied`.
+- **Task 13 Step 4:** commsgun-ui logs each expected API refusal as `admin api call failed`; the pass is that every line maps to a test step, not a zero count.
+- Deploy #88 failed on the PGDG key fetch, unrelated; #89 green.
+- **Q16** (`ADMIN_PASSWORD` retirement) and **Q17** (commsgun diagnostics issue, with the Link form shown after linking): handed to a separate session.
+
 ## Review Focus
 
 1. **The network recreation.** At deploy #1, the "Start the stack" output must show `edge_commsgun` recreated and `edge_authelia-smtp` created, with no prompt and no hang. Only `commsgun-api`, `commsgun-ui` and `authelia` are recreated. A hang or failure means `docs/runbooks/recovery.md` § "After a deploy that failed part-way" (`:108-122`).
