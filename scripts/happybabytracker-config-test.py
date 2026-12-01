@@ -290,7 +290,7 @@ class Assertions(unittest.TestCase):
         self.assertEqual(loop_keys, set(KEYS))
 
     def test_a_mode_outside_the_three_fails(self):
-        self.assertEqual(V["happybabytracker_auth_mode"], "both")  # P6 cutover: the linking window first (plan Q3)
+        self.assertEqual(V["happybabytracker_auth_mode"], "oidc")  # P6 steady state (plan Q18); break-glass is a PR to both
         for mode in ("local", "oidc", "both"):
             self.assertIsNone(first_failure(secrets(), happybabytracker_auth_mode=mode), mode)
         for mode in ("", "OIDC", "sso", "both "):

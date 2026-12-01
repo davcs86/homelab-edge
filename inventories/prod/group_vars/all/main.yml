@@ -123,7 +123,7 @@ commsgun_apps:
 
 # ---------- happybabytracker (family tracker on *.public behind SSO; the API is never published) ----------
 happybabytracker_ui_public_hostname: "happybaby.{{ public_zone }}"   # the UI's ORIGIN from P6 on
-happybabytracker_auth_mode: both   # local | both | oidc; a switch is a PR plus a deploy, no app login
+happybabytracker_auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
 happybabytracker_ui_port: 9212
 happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
 
