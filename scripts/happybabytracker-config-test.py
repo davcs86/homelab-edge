@@ -35,8 +35,8 @@ def load_vars():
 V = load_vars()
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, loader=jinja2.FileSystemLoader(ROOT / "roles/stack/templates"))
 ENV.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
-KEYS = ["happybabytracker_admin_username", "happybabytracker_admin_password", "happybabytracker_internal_api_token",
-        "happybabytracker_session_seal_key", "authelia_client_secret_happybabytracker"]
+KEYS = ["happybabytracker_internal_api_token", "happybabytracker_session_seal_key", "authelia_client_secret_happybabytracker"]
+RETIRED = ["happybabytracker_admin_username", "happybabytracker_admin_password"]  # imported once; the CLI owns the admin since
 API_ENV_TASK, UI_ENV_TASK = "Happybabytracker API environment", "Happybabytracker UI environment"
 BLOCK_NAME = "Happybabytracker secrets and configuration"
 ORIGIN = f"https://{V['happybabytracker_ui_public_hostname']}"  # SSO P6: the UI left *.private (EDGE-07 undone)
@@ -44,9 +44,7 @@ ISSUER = f"https://{V['authelia_public_hostname']}"
 
 
 def secrets(**over):
-    s = {"happybabytracker_admin_username": "fake-admin",
-         "happybabytracker_admin_password": "fake-admin-password-".ljust(24, "x"),
-         "happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
+    s = {"happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
          "happybabytracker_vapid_private_key": "fake-vapid-key-".ljust(43, "x"),
          "happybabytracker_session_seal_key": "fake-session-seal-key-".ljust(48, "x"),
          "authelia_client_secret_happybabytracker": "fake-oidc-client-secret-".ljust(64, "x")}
@@ -219,6 +217,10 @@ class PinnedImagesStart(unittest.TestCase):
                             "networks": {"happybabytracker": COMPOSE["networks"]["happybabytracker"]},
                             "volumes": {"happybabytracker-data": COMPOSE["volumes"]["happybabytracker-data"]}}
                     (d / "compose.yml").write_text(yaml.safe_dump(mini))
+                    # A fresh database has no admin and no env admin: the CLI creates it first (runbook § 4, recovery).
+                    made = subprocess.run([*compose, "run", "--rm", "-T", API, "admin", "create", "ci-admin"],
+                                          input="ci-admin-password-0123456789\n", capture_output=True, text=True)
+                    self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
                     up = subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "90"], capture_output=True, text=True)
                     logs = subprocess.run([*compose, "logs", "--no-color"], capture_output=True, text=True).stdout
                     self.assertEqual(up.returncode, 0, f"{up.stderr[-2000:]}\n{logs[-3000:]}")
@@ -259,13 +261,10 @@ class Assertions(unittest.TestCase):
                 self.assertIsNotNone(msg, (key, repr(bad)))
                 self.assertIn(key, msg)
 
-    def test_minimum_lengths_and_username_shape_mirror_the_apps_startup_checks(self):
-        # happybabytracker api/internal/constants: MinAdminPasswordLen 16, MinSecretLen 32, UsernamePattern.
-        cases = {"happybabytracker_admin_username": (["Qzadmin", "zq", "zq'x", "zq admin", "u" * 33, "zq@admin"],
-                                                     ["a.b", "u" * 32, "fake_admin-1.x"]),
-                 "happybabytracker_admin_password": (["x" * 15], ["x" * 16]),
-                 "happybabytracker_internal_api_token": (["x" * 31], ["x" * 32]),
-                 "happybabytracker_session_seal_key": (["x" * 31], ["x" * 32])}  # the UI's SESSION_SEAL_KEY minimum
+    def test_minimum_lengths_mirror_the_apps_startup_checks(self):
+        # happybabytracker api/internal/constants MinSecretLen 32; the UI's SESSION_SEAL_KEY minimum 32.
+        cases = {"happybabytracker_internal_api_token": (["x" * 31], ["x" * 32]),
+                 "happybabytracker_session_seal_key": (["x" * 31], ["x" * 32])}
         for key, (bad, good) in cases.items():
             for value in bad:
                 msg = first_failure(secrets(**{key: value}))
@@ -301,7 +300,6 @@ class EnvFiles(unittest.TestCase):
     def test_env_files_hold_exactly_the_contracted_variables(self):
         s = secrets()
         self.assertEqual(parse_env(render_env(API_ENV_TASK, s)), {
-            "ADMIN_USERNAME": s["happybabytracker_admin_username"], "ADMIN_PASSWORD": s["happybabytracker_admin_password"],
             "INTERNAL_API_TOKEN": s["happybabytracker_internal_api_token"], "PUBLIC_ORIGIN": ORIGIN,
             "VAPID_PRIVATE_KEY": s["happybabytracker_vapid_private_key"], "VAPID_SUBJECT": ORIGIN, "NPI_SEARCH": "1",
             "AUTH_MODE": V["happybabytracker_auth_mode"]})
@@ -311,6 +309,9 @@ class EnvFiles(unittest.TestCase):
             "OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "happybabytracker",
             "OIDC_CLIENT_SECRET": s["authelia_client_secret_happybabytracker"],
             "SESSION_SEAL_KEY": s["happybabytracker_session_seal_key"]})
+        tasks_text = (ROOT / "roles/stack/tasks/main.yml").read_text()
+        for key in RETIRED:  # the API ignores them once an admin exists (cmd/happybabytracker-api/admin.go importAdmin)
+            self.assertNotIn(key, tasks_text)
         for name in (API_ENV_TASK, UI_ENV_TASK):
             # The UI refuses OIDC_AUTO_PROVISION and an empty OIDC_SCOPES even when present; its default scopes suffice.
             self.assertFalse(set(parse_env(render_env(name, s))) & {"OIDC_AUTO_PROVISION", "OIDC_SCOPES"}, name)
