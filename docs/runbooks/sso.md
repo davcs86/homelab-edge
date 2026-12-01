@@ -130,8 +130,7 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
    `/.well-known/oauth-protected-resource/mcp`, and the container reaches the portal through `extra_hosts` (`host-gateway`).
 2. Move every `MCP_AUTH_KEY` consumer: the Claude.ai connector signs in as `david_claude` (the only consumer in the
    access logs; manual `curl` tests use the static key only in this window).
-3. `oauth` (done 2026-11-30, PR #156) and the key retired from the template and `init_secrets.py` (PR #158; the owner also runs
-   `sops unset secrets/edge.sops.yaml '["webhooks_mcp_auth_key"]'`). Rollback now: revert the PRs, run **init-secrets** with
+3. `oauth` (done 2026-11-30, PR #156) and the key retired from the template and `init_secrets.py` (PR #158) and from SOPS (#172). Rollback now: revert the PRs, run **init-secrets** with
    `fill_missing` (the old key is gone, so a new one is made) and deploy; a new key means any static client needs it.
 
 `SEED_USER_ID` (the `user_id` that owns seeded and legacy rows) is unaffected: linking keeps every `user_id`.
