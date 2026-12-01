@@ -135,7 +135,7 @@ class Inventory(unittest.TestCase):
 
     def test_the_fixed_addresses_and_mode_are_the_spec_values(self):
         self.assertEqual((V["commsgun_api_address"], V["commsgun_smtp_address"]), ("172.16.200.10", "172.16.200.26"))
-        self.assertEqual(V["commsgun_auth_mode"], "both")
+        self.assertEqual(V["commsgun_auth_mode"], "oidc")
 
     def test_the_oidc_client_redirect_follows_the_dashboard_name(self):
         raw = yaml.safe_load((VARS_DIR / "main.yml").read_text())
