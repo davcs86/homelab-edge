@@ -1,8 +1,8 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); P5 (commsgun SSO-capable, Authelia mails through commsgun) in code, its
-> rollout pending; P6 pending.** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; every app except
-> xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
+> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); commsgun on SSO (`oidc`) and Authelia mailing through commsgun since
+> 2026-12-01 (P5); P6 pending.** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; xstockstrat prod and
+> happybabytracker still run their local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
 > open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`. Edge commands and operations: § 9.
