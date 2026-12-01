@@ -25,21 +25,13 @@ Commands below run from the repository root; `sops` needs `SOPS_AGE_SSH_PRIVATE_
 Before the deploy, in this repository:
 
 1. **Generated secrets.** Run **Actions → init-secrets** with `fill_missing` (never `overwrite`) on the branch that holds
-   the code, or on `main` once it is merged. It adds `happybabytracker_admin_password`, `happybabytracker_internal_api_token`,
+   the code, or on `main` once it is merged. It adds `happybabytracker_internal_api_token`,
    `happybabytracker_session_seal_key` and `happybabytracker_vapid_private_key` and keeps every existing key (the OIDC
    client secret is an SSO key: `secrets/README.md`). The run needs approval on the `production`
    environment, which `docs/runbooks/github-push-token.md` restricts to `main`: on any other branch it is blocked until the
    branch is allowed (`docs/runbooks/commsgun.md` § 2 step 3 describes the same constraint and what to read first).
-2. **Admin username.** Choose it, then add it by hand (`fill_missing` keeps it, `overwrite` deletes it):
-
-   ```sh
-   sops set secrets/edge.sops.yaml '["happybabytracker_admin_username"]' '"<name>"'
-   ```
-
-   It must match `^[a-z0-9._-]{3,32}$` (lowercase only) and, because the deploy writes it into a single-quoted env file,
-   contain no quote, backslash or line break. It must not equal the username of any parent, now or later: creating such a
-   parent is refused, and an API that finds one at start refuses to start. Commit and get it merged to `main`
-   before step 3; the deploy does not see a value that is only in your working copy or on an unmerged branch.
+2. **No admin secret.** The admin lives in the app's database and the CLI creates it (step 4); SOPS holds no admin
+   username or password since the env admin was retired (the app imported it once, SSO spec § 3).
 3. **Deploy.** Run **Actions → deploy** (`tailnet`). Merging the PR that brought the code deployed nothing. The stack role
    starts the containers under `--wait`, but the API has no healthcheck and runs `restart: unless-stopped`, so a bad secret or a
    username that collides with a parent makes the API refuse to start and crash-loop while the deploy may still pass. After the
@@ -47,6 +39,16 @@ Before the deploy, in this repository:
    `sudo docker compose -f /opt/edge/compose.yml logs happybabytracker-api`. If the deploy
    fails anywhere in the stack role, follow `docs/runbooks/recovery.md` § "After a deploy that failed part-way" before
    re-running.
+4. **Create the admin** (an empty database only). The API refuses to start while its database holds no admin, so on a
+   fresh volume it restarts until this runs. Choose the username: 3 to 32 of `a-z`, `0-9`, `.`, `_`, `-`, permanent, never
+   a parent's. Then `read -rs PW`, type a password (16 to 256 characters), and:
+
+   ```sh
+   printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/compose.yml run --rm -T happybabytracker-api admin create <username>"
+   unset PW
+   ```
+
+   It exits 0, and the API starts at its next restart. Keep the password yourself; nothing else holds it.
 
    The app's first start creates `happybabytracker.db` in its volume, and the backup job fails, headscale part included,
    whenever that file is missing (`edge-backup` stops before it writes the archive). The deploy starts the stack before it installs the
@@ -73,16 +75,16 @@ Each prints `200`. Then check:
   `ssh david_admin@edge 'sudo systemctl start edge-backup.service; sudo journalctl -u edge-backup.service --since -15min --no-pager -o cat'`
   ends with `happybabytracker database: integrity ok` and `restore drill OK`, and the service finishes without a failure
   (it then pushes the heartbeat).
-- **Sign in.** Open `https://happybaby.public.<domain>/login` (in `local` or `both`; in `oidc` use **Sign in with SSO**, § 10): the admin username from SOPS and the password from
-  `sops decrypt --extract '["happybabytracker_admin_password"]' secrets/edge.sops.yaml` (from the first SSO-capable image
-  on, only until the first `admin reset-password`: § 4). The admin lands on the Parents page.
+- **Sign in.** Open `https://happybaby.public.<domain>/login`: in `local` or `both` with the admin's username and password
+  (step 4, or § 4 after a reset); in `oidc` with **Sign in with SSO** once the admin is linked (§ 10). The admin lands on
+  the Parents page.
 
 If a deploy stops at one of the secret checks, Ansible 2.21 hides which key failed (the block runs under `no_log: true`, and
-the failing assert's message is censored with it); the task name still shows. Read it, then check the three values without
+the failing assert's message is censored with it); the task name still shows. Read it, then check the values without
 printing them (this prints each key's length and whether it holds a forbidden character):
 
 ```sh
-for k in happybabytracker_admin_username happybabytracker_admin_password happybabytracker_internal_api_token; do
+for k in happybabytracker_internal_api_token happybabytracker_session_seal_key authelia_client_secret_happybabytracker; do
   printf '%s: ' "$k"
   sops decrypt --extract "[\"$k\"]" secrets/edge.sops.yaml | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
 done
@@ -90,9 +92,9 @@ done
 
 | Failing task | Cause | Limit |
 |---|---|---|
-| "Happybabytracker secrets are present and fit a single-quoted env line" | a key is missing, empty, or holds a quote, backslash or line break | all three keys, the username included |
-| "Happybabytracker secrets are as long as the app requires" | the password or the token is too short | password 16 or more, token 32 or more (generated ones are 48) |
-| "Happybabytracker admin username has the shape the app accepts" | the username has an uppercase letter or another character, or is not 3 to 32 long | `^[a-z0-9._-]{3,32}$` |
+| "Happybabytracker secrets are present and fit a single-quoted env line" | a key is missing, empty, or holds a quote, backslash or line break | the three keys above |
+| "Happybabytracker auth mode is one the app accepts" | `happybabytracker_auth_mode` is not `local`, `oidc` or `both` | — |
+| "Happybabytracker secrets are as long as the app requires" | the internal token or the seal key is too short | 32 or more (generated ones are 48) |
 | "Happybabytracker VAPID key has the shape the app accepts" | `happybabytracker_vapid_private_key` is missing or is not 43 unpadded base64url characters | `^[A-Za-z0-9_-]{43}$` |
 
 ## 2. Add a parent
@@ -115,58 +117,35 @@ the admin included, can read a password.
 
 Check: the parent opens the link, sets a new password and signs in with it; the old password is refused.
 
-## 4. Rotate the admin password, the admin username or the internal token
+## 4. Reset the admin password; rotate the internal token
 
-1. Replace the value in SOPS. The admin password needs at least 16 characters and the token at least 32; none may contain a
-   quote, backslash or line break:
+**Admin password.** The CLI is the only writer (the env admin was retired). Run `read -rs PW`, type or paste the new
+password (16 to 256 characters) and press Enter, then, with the admin's username (shown on the admin's **Account** page):
 
-   ```sh
-   sops set secrets/edge.sops.yaml '["happybabytracker_admin_password"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
-   ```
+```sh
+printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/compose.yml run --rm -T happybabytracker-api admin reset-password <username>"
+unset PW
+```
 
-   The same works for `happybabytracker_internal_api_token`. Never rotate `happybabytracker_vapid_private_key` casually
-   (section 7). A new admin username must not equal any parent's. From the first SSO-capable image on, use this step
-   for the token only (below).
-2. Commit, merge, run **Actions → deploy** (`tailnet`). The deploy rewrites `/opt/edge/happybabytracker/api.env` and `ui.env` and
-   recreates the containers whose environment changed (the token is in both files, the password and username only in the API's);
-   the data volume is kept.
-3. (Before the first SSO-capable image only.) The admin's sessions end at that start: the API stores a keyed fingerprint of
-   the admin username, password and internal token, and deletes every admin session when it differs from the last start,
-   so changing any of the three signs the admin out. Parents' sessions are not affected. Sign in again with the new value.
+The password travels on stdin only, never in a command line or a log. The CLI exits 0 on success, 1 on a refusal (such
+as no admin with that username) and 2 on a usage error, and ends that admin's sessions. Keep the new password yourself.
+The same form runs the CLI's other verbs, `create <username>` (only while no admin exists, § 1 step 4) and
+`unlink-sso <username>` (`docs/runbooks/sso.md`). The one-off container takes no port, does not restart and does not
+answer to the name `happybabytracker-api`, so the UI keeps reaching the running API; the two share the database as two
+SQLite writers. The admin username is permanent.
 
-Check: the old admin password is refused at `/login` and the new one works.
-
-**From the first SSO-capable image (plan 8) on.** This applies once **Actions → deploy** has run with a happybabytracker
-pin built from plan 8 (`docs/superpowers/plans/2026-11-24-happybabytracker-sso.md` in `davcs86/happybabytracker`;
-`docs/versions.md` names the pinned commit). At its first start that image's API copies
-`happybabytracker_admin_username` and `happybabytracker_admin_password` into its database once and ends the admin's
-sessions once (sign in again); from then on it ignores both, with a warning at each start, and with `AUTH_MODE` unset
-it stays in `local`. Then:
-
-- **Admin password.** `sops set` on `happybabytracker_admin_password` changes nothing. Reset it with the API's CLI
-  instead. Run `read -rs PW`, type or paste the new password (16 to 256 characters) and press Enter, then:
-
-  ```sh
-  U=$(sops decrypt --extract '["happybabytracker_admin_username"]' secrets/edge.sops.yaml)
-  printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/compose.yml run --rm -T happybabytracker-api admin reset-password $U"
-  unset PW
-  ```
-
-  The password travels on stdin only, never in a command line or a log. The CLI exits 0 on success, 1 on a refusal
-  (such as no admin with that username) and 2 on a usage error, and ends that admin's sessions. `U` is the username the
-  app imported, which SOPS holds as long as nobody changed it there afterwards. SOPS still holds the old password, not
-  the working one: keep the new password yourself. The same form runs the CLI's other verbs, `create <username>` (only
-  while no admin exists) and `unlink-sso <username>` (`docs/runbooks/sso.md`).
-  Run it only on that image: an older API ignores `admin` and starts a second API, worker included, on the same
-  database. The command is for today's `compose.yml`: `happybabytracker-api` publishes no port and has no fixed
-  address, so the one-off container takes no port, does not restart, and does not answer to the name
-  `happybabytracker-api`, and the UI keeps reaching the running API; the two share the database as two SQLite writers.
-- **Admin username.** Permanent: changing `happybabytracker_admin_username` in SOPS changes nothing.
-- **Internal token.** Steps 1 and 2 above, without step 3: rotating `happybabytracker_internal_api_token` no longer ends
-  the admin's sessions (the fingerprint is gone). Parents' sessions are not affected either.
-
-Check (in `local` or `both`; § 10): after `reset-password`, the old admin password is refused at `/login`, the new one works, and the admin's
+Check (in `local` or `both`; § 10): the old admin password is refused at `/login`, the new one works, and the admin's
 session opened before it is back at `/login`.
+
+**Internal token.** Replace `happybabytracker_internal_api_token` in SOPS (at least 32 characters, no quote, backslash or
+line break):
+
+```sh
+sops set secrets/edge.sops.yaml '["happybabytracker_internal_api_token"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
+```
+
+Commit, merge, run **Actions → deploy** (`tailnet`): it rewrites both env files and recreates both containers; the data
+volume is kept, and no session ends. Never rotate `happybabytracker_vapid_private_key` casually (section 7).
 
 ## 5. Restore the data
 
