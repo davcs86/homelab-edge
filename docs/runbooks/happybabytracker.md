@@ -156,10 +156,9 @@ volume is kept, and no session ends. Never rotate `happybabytracker_vapid_privat
 The edge backup job covers this app twice a day (00:00 and 12:00 UTC, up to 10 minutes later): `edge-backup` snapshots
 `happybabytracker.db` into the same `age`-encrypted archive as headscale, copies it to the backup host and the restore drill
 checks the archived database with `PRAGMA integrity_check`. The Gatus heartbeat is still named `nightly-backup` although it
-now runs twice a day (the pushers use that name: EDGE-10); it alerts after 14 hours of silence. SSH host-key pinning for the
-backup host is deferred: `backup_host_known_hosts` keeps its `TODO(provide)`, so the first connection trusts the key it
-sees (`StrictHostKeyChecking=accept-new`). The archives now hold health data; give the value (the output of
-`ssh-keyscan` for the backup host) when you have it.
+now runs twice a day (the pushers use that name: EDGE-10); it alerts after 14 hours of silence. The backup host's SSH key
+is pinned (`backup_host_known_hosts`, `StrictHostKeyChecking=yes`), so the archives, which hold health data, go only to
+that host; a rebuilt backup VM needs its new key there (`docs/decisions.md`).
 
 ## 7. The VAPID key (Web Push)
 
