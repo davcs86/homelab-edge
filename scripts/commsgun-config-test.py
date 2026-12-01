@@ -204,7 +204,7 @@ class EnvFiles(unittest.TestCase):
         self.assertEqual(list(env), ["COMMSGUN_CONFIG", "RESEND_API_KEY", "ADMIN_API_TOKEN", "AUTH_MODE", "ENQUEUE_ADDR", "ADMIN_ADDR",
                                      "SMTP_ADDR", "SMTP_TLS_CERT_FILE", "SMTP_TLS_KEY_FILE"])
         self.assertEqual({k: env[k] for k in list(env)[3:]}, {
-            "AUTH_MODE": "local", "ENQUEUE_ADDR": "172.16.200.10:9200", "ADMIN_ADDR": "172.16.200.10:9201",
+            "AUTH_MODE": V["commsgun_auth_mode"], "ENQUEUE_ADDR": "172.16.200.10:9200", "ADMIN_ADDR": "172.16.200.10:9201",
             "SMTP_ADDR": "172.16.200.26:9203", "SMTP_TLS_CERT_FILE": "/smtp-tls/server.crt", "SMTP_TLS_KEY_FILE": "/smtp-tls/server.key"})
         self.assertEqual(json.loads(env["COMMSGUN_CONFIG"]), json.loads(render_config(secrets())))
         self.assertEqual(env["RESEND_API_KEY"], "re_fake_resend_key")
