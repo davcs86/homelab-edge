@@ -1,6 +1,6 @@
 # Authelia SSO — re-spec (2026-11-23)
 
-Status: **design approved by the owner, not deployed.** It re-specs the 2026-11-15 design against `main` at `c06667e` and
+Status: **program closed 2026-12-01: P0–P2 and P4–P6 done, P3 (xstockstrat prod) deferred (§ 10).** It re-specs the 2026-11-15 design against `main` at `c06667e` and
 the app repos at xstockstrat `6ce536f`, webhooks-mcp `c9be704`, commsgun `017db3e`, happybabytracker `d3820ab`, after two
 adversarial reviews. Summaries live in `docs/decisions.md` § "SSO is Authelia" and `docs/runbooks/sso.md`; this file is the
 full record. Open: § 12.
@@ -493,7 +493,9 @@ No `sub`, email, address or token is recorded: "equal" means the values matched,
 
 ## 12. Open
 
-- None. `natalia` was created in lldap in P6 (2026-12-01).
+- None. `natalia` was created in lldap in P6 (2026-12-01). The program closed on 2026-12-01; P3 stays deferred until the
+  owner plans a prod bring-up, and runs then against § 10's P3 row. Anything after the close is ordinary work in
+  `sso.md` and each app's runbook.
 
 ## 13. Handoff: work per repo
 

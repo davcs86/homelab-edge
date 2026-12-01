@@ -1,6 +1,6 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); commsgun on SSO (`oidc`) and Authelia mailing through commsgun since
+> **Status: program closed 2026-12-01. P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); commsgun on SSO (`oidc`) and Authelia mailing through commsgun since
 > 2026-12-01 (P5); happybabytracker on SSO (`oidc`) since 2026-12-01 (P6).** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; xstockstrat prod
 > still runs its local login (P3 deferred). happybabytracker: `docs/runbooks/happybabytracker.md` § 10. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
