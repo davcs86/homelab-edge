@@ -45,20 +45,20 @@ flowchart LR
   joining -. "STUN 3478/udp" .-> headscale
   hs --> headscale
 
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public" --> pub
+  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>happybaby.public" --> pub
   pub -- "/mcp, bearer key" --> wmcp
   pub --> app
   pub --> staging
   pub -- "auth" --> authelia
+  pub --> happybaby
   authelia -- "LDAP" --> lldap
 
-  members -- "status, ntfy, commsgun,<br/>comms, happybaby, webhooks, lldap" --> priv
+  members -- "status, ntfy, commsgun,<br/>comms, webhooks, lldap" --> priv
   pushers -- "status.private<br/>webhooks.private" --> priv
   priv -- "ingest" --> wmcp
   priv --> gatus
   priv --> ntfy
   priv --> commsgun
-  priv --> happybaby
   priv --> lldap
   gatus -- "alerts" --> ntfy
 
@@ -74,7 +74,7 @@ Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SS
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
 them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites`.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun, happybaby, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, happybabytracker), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
 ## Repository map
 

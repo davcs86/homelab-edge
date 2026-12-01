@@ -130,7 +130,8 @@ full record. Open: § 12.
   `authelia_general`.
 - `authelia_session` (scoped to `public.<domain>`) stripped by `header_up Cookie` before every app upstream.
 - Logs on the auth host and the newly public apps: query, `Referer` and `Location` dropped, token path segments
-  (`/invite/<token>`, `/reset/<token>`) redacted, as the `*.private` logger does.
+  (`/invite/<token>`, `/reset/<token>`) rewritten to `/invite/` and `/reset/` by Caddy's `*.public` file and stderr loggers (the
+  `*.private` logger never redacted paths; corrected at P6).
 - Local login POSTs (commsgun, happybabytracker, xstockstrat `POST /api/auth/login`) are public, behind `<site>_login` and
   `<site>_login_hourly` zones like xstockstrat's today; the app refuses them unless its mode is `local` or `both`.
 - **Every browser POST that takes a password** sits behind the same two zones (owner, 2026-11-24; a cutover gate: the zone

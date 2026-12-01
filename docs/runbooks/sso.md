@@ -1,8 +1,8 @@
 # SSO (Authelia): platform admin reference
 
 > **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); commsgun on SSO (`oidc`) and Authelia mailing through commsgun since
-> 2026-12-01 (P5); P6 pending.** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; xstockstrat prod and
-> happybabytracker still run their local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
+> 2026-12-01 (P5); happybabytracker's wiring (P6) is in the code, cutover pending.** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; xstockstrat prod
+> still runs its local login, and happybabytracker until its P6 cutover (`docs/runbooks/happybabytracker.md` § 10). Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
 > open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`. Edge commands and operations: § 9.
@@ -265,7 +265,8 @@ deploy, which restarts Authelia:
 3. **Retire:** remove the old entry and its SOPS key.
 
 `TODO(verify)` at each app's cutover: an app that caches the JWKS and does not refetch on an unknown `kid` refuses the new
-tokens until its cache expires.
+tokens until its cache expires. happybabytracker: settled by its spec (5.5): its key set is refetched once it is 300 s old
+and fails closed, so a new key is picked up within 300 s, well inside step 2.
 
 ### 9.9 Rotate an OIDC client secret
 
@@ -278,4 +279,5 @@ logins fail. In P1 no app holds a secret yet.
 2. Deploy: Authelia restarts with the new hash.
 3. Give the app the plain value: xstockstrat copies it into its config service (`ui/oidc.client_secret`, § 6 step 2);
    commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its UI env, restarted on
-   change by the same deploy); happybabytracker gets it when it is wired (P6).
+   change by the same deploy); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
+   (`OIDC_CLIENT_SECRET` in its `ui.env`; the env-file change recreates the UI).
