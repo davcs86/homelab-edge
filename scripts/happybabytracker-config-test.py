@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,17 +35,21 @@ def load_vars():
 V = load_vars()
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, loader=jinja2.FileSystemLoader(ROOT / "roles/stack/templates"))
 ENV.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
-KEYS = ["happybabytracker_admin_username", "happybabytracker_admin_password", "happybabytracker_internal_api_token"]
+KEYS = ["happybabytracker_admin_username", "happybabytracker_admin_password", "happybabytracker_internal_api_token",
+        "happybabytracker_session_seal_key", "authelia_client_secret_happybabytracker"]
 API_ENV_TASK, UI_ENV_TASK = "Happybabytracker API environment", "Happybabytracker UI environment"
 BLOCK_NAME = "Happybabytracker secrets and configuration"
-ORIGIN = f"https://{V['happybabytracker_ui_private_hostname']}"
+ORIGIN = f"https://{V['happybabytracker_ui_public_hostname']}"  # SSO P6: the UI left *.private (EDGE-07 undone)
+ISSUER = f"https://{V['authelia_public_hostname']}"
 
 
 def secrets(**over):
     s = {"happybabytracker_admin_username": "fake-admin",
          "happybabytracker_admin_password": "fake-admin-password-".ljust(24, "x"),
          "happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
-         "happybabytracker_vapid_private_key": "fake-vapid-key-".ljust(43, "x")}
+         "happybabytracker_vapid_private_key": "fake-vapid-key-".ljust(43, "x"),
+         "happybabytracker_session_seal_key": "fake-session-seal-key-".ljust(48, "x"),
+         "authelia_client_secret_happybabytracker": "fake-oidc-client-secret-".ljust(64, "x")}
     s |= over
     return {k: v for k, v in s.items() if v is not None}
 
@@ -79,10 +84,10 @@ def parse_env(text):
     return out
 
 
-def first_failure(s):
+def first_failure(s, **over):
     """Evaluates the block's assert tasks the way Ansible does: per loop item, conditions in order.
     Returns the rendered fail_msg of the first failing assertion, or None."""
-    ctx = {**V, "edge_secrets": s}
+    ctx = {**V, **over, "edge_secrets": s}
     for t in BLOCK["block"]:
         a = t.get("ansible.builtin.assert")
         if a is None:
@@ -141,6 +146,18 @@ class Compose(unittest.TestCase):
         self.assertEqual(S[API]["volumes"], ["happybabytracker-data:/data"])
         self.assertNotIn("volumes", S[UI])
 
+    def test_only_the_ui_reaches_the_issuer_through_caddy(self):
+        self.assertEqual(S[UI]["extra_hosts"], [f"{V['authelia_public_hostname']}:host-gateway"])  # SSO spec § 4.2
+        self.assertNotIn("extra_hosts", S[API])
+
+    def test_the_name_is_public_and_the_oidc_client_redirect_follows_it(self):
+        self.assertEqual(V["happybabytracker_ui_public_hostname"], f"happybaby.{V['public_zone']}")
+        self.assertNotIn("happybabytracker_ui_private_hostname", V)
+        client = next(c for c in V["authelia_oidc_clients"] if c["id"] == "happybabytracker")
+        self.assertEqual(client["redirect_uri"], f"{ORIGIN}/auth/callback")
+        raw = yaml.safe_load((VARS_DIR / "main.yml").read_text())["authelia_oidc_clients"]
+        self.assertIn("happybabytracker_ui_public_hostname", next(c for c in raw if c["id"] == "happybabytracker")["redirect_uri"])
+
     @unittest.skipUnless(shutil.which("docker") or os.environ.get("HAPPYBABYTRACKER_TEST_REQUIRE_DOCKER"), "docker is required")
     def test_docker_compose_config_reads_back(self):
         d = Path(tempfile.mkdtemp())
@@ -167,6 +184,57 @@ class Compose(unittest.TestCase):
             self.assertEqual(list(svc[UI]["networks"]), ["happybabytracker"])
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+def real_vapid_key():
+    """A key the API accepts at start (a P-256 scalar), as init_secrets.py makes it."""
+    import base64, secrets as rnd
+    while True:
+        raw = rnd.token_bytes(32)
+        if 1 <= int.from_bytes(raw, "big") < P256_ORDER:
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+class PinnedImagesStart(unittest.TestCase):
+    """Plan Q16(b): the pinned images start on the rendered env files in every mode, so a start-up refusal
+    (partial OIDC set, short seal key, unknown AUTH_MODE) fails CI, not the deploy. The issuer is never contacted at start."""
+
+    @unittest.skipUnless(shutil.which("docker") or os.environ.get("HAPPYBABYTRACKER_TEST_REQUIRE_DOCKER"), "docker is required")
+    def test_api_and_ui_answer_health_in_each_mode(self):
+        s = secrets(happybabytracker_vapid_private_key=real_vapid_key())
+        for mode in ("local", "oidc", "both"):
+            with self.subTest(mode=mode):
+                d = Path(tempfile.mkdtemp())
+                project = f"hbt-start-{os.getpid()}-{mode}"
+                compose = ["docker", "compose", "-p", project, "-f", str(d / "compose.yml")]
+                try:
+                    (d / "happybabytracker").mkdir()
+                    (d / "happybabytracker/api.env").write_text(render_env(API_ENV_TASK, s, happybabytracker_auth_mode=mode))
+                    (d / "happybabytracker/ui.env").write_text(render_env(UI_ENV_TASK, s))
+                    ui = {k: v for k, v in S[UI].items() if k != "ports"}  # nothing published on the runner
+                    mini = {"services": {API: S[API], UI: ui},
+                            "networks": {"happybabytracker": COMPOSE["networks"]["happybabytracker"]},
+                            "volumes": {"happybabytracker-data": COMPOSE["volumes"]["happybabytracker-data"]}}
+                    (d / "compose.yml").write_text(yaml.safe_dump(mini))
+                    up = subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "90"], capture_output=True, text=True)
+                    logs = subprocess.run([*compose, "logs", "--no-color"], capture_output=True, text=True).stdout
+                    self.assertEqual(up.returncode, 0, f"{up.stderr[-2000:]}\n{logs[-3000:]}")
+                    probe = "Promise.all(['/healthz','/healthz/api'].map(p=>fetch('http://127.0.0.1:9212'+p).then(r=>r.status)))" \
+                            ".then(c=>{console.log(c.join(' '));process.exit(c.every(x=>x===200)?0:1)},()=>process.exit(1))"
+                    ok = None
+                    for _ in range(30):  # the API's worker ticks within its first seconds
+                        ok = subprocess.run([*compose, "exec", "-T", UI, "node", "-e", probe], capture_output=True, text=True)
+                        if ok.returncode == 0:
+                            break
+                        time.sleep(2)
+                    logs = subprocess.run([*compose, "logs", "--no-color"], capture_output=True, text=True).stdout
+                    self.assertEqual(ok.returncode, 0, f"health {ok.stdout.strip()} {ok.stderr[-500:]}\n{logs[-3000:]}")
+                finally:
+                    subprocess.run([*compose, "down", "-v", "--remove-orphans"], capture_output=True)
+                    shutil.rmtree(d, ignore_errors=True)
 
 
 class Assertions(unittest.TestCase):
@@ -196,7 +264,8 @@ class Assertions(unittest.TestCase):
         cases = {"happybabytracker_admin_username": (["Qzadmin", "zq", "zq'x", "zq admin", "u" * 33, "zq@admin"],
                                                      ["a.b", "u" * 32, "fake_admin-1.x"]),
                  "happybabytracker_admin_password": (["x" * 15], ["x" * 16]),
-                 "happybabytracker_internal_api_token": (["x" * 31], ["x" * 32])}
+                 "happybabytracker_internal_api_token": (["x" * 31], ["x" * 32]),
+                 "happybabytracker_session_seal_key": (["x" * 31], ["x" * 32])}  # the UI's SESSION_SEAL_KEY minimum
         for key, (bad, good) in cases.items():
             for value in bad:
                 msg = first_failure(secrets(**{key: value}))
@@ -216,9 +285,16 @@ class Assertions(unittest.TestCase):
     def test_secret_keys_are_literal(self):
         text = yaml.safe_dump(BLOCK)
         for ref in re.findall(r"edge_secrets(\.[a-z_0-9]+|\[[^\]]*\])", text):
-            self.assertTrue(ref.startswith(".happybabytracker_") or ref == "[item.key]", ref)
+            self.assertTrue(ref.startswith(".happybabytracker_") or ref in ("[item.key]", ".authelia_client_secret_happybabytracker"), ref)
         loop_keys = {i["key"] for t in BLOCK["block"] if isinstance(t.get("loop"), list) for i in t["loop"]}
         self.assertEqual(loop_keys, set(KEYS))
+
+    def test_a_mode_outside_the_three_fails(self):
+        self.assertEqual(V["happybabytracker_auth_mode"], "both")  # P6 cutover: the linking window first (plan Q3)
+        for mode in ("local", "oidc", "both"):
+            self.assertIsNone(first_failure(secrets(), happybabytracker_auth_mode=mode), mode)
+        for mode in ("", "OIDC", "sso", "both "):
+            self.assertIsNotNone(first_failure(secrets(), happybabytracker_auth_mode=mode), mode)
 
 
 class EnvFiles(unittest.TestCase):
@@ -227,10 +303,17 @@ class EnvFiles(unittest.TestCase):
         self.assertEqual(parse_env(render_env(API_ENV_TASK, s)), {
             "ADMIN_USERNAME": s["happybabytracker_admin_username"], "ADMIN_PASSWORD": s["happybabytracker_admin_password"],
             "INTERNAL_API_TOKEN": s["happybabytracker_internal_api_token"], "PUBLIC_ORIGIN": ORIGIN,
-            "VAPID_PRIVATE_KEY": s["happybabytracker_vapid_private_key"], "VAPID_SUBJECT": ORIGIN, "NPI_SEARCH": "1"})
+            "VAPID_PRIVATE_KEY": s["happybabytracker_vapid_private_key"], "VAPID_SUBJECT": ORIGIN, "NPI_SEARCH": "1",
+            "AUTH_MODE": V["happybabytracker_auth_mode"]})
         self.assertEqual(parse_env(render_env(UI_ENV_TASK, s)), {
             "INTERNAL_API_TOKEN": s["happybabytracker_internal_api_token"],
-            "API_BASE_URL": "http://happybabytracker-api:9210", "ORIGIN": ORIGIN})
+            "API_BASE_URL": "http://happybabytracker-api:9210", "ORIGIN": ORIGIN,
+            "OIDC_ISSUER": ISSUER, "OIDC_CLIENT_ID": "happybabytracker",
+            "OIDC_CLIENT_SECRET": s["authelia_client_secret_happybabytracker"],
+            "SESSION_SEAL_KEY": s["happybabytracker_session_seal_key"]})
+        for name in (API_ENV_TASK, UI_ENV_TASK):
+            # The UI refuses OIDC_AUTO_PROVISION and an empty OIDC_SCOPES even when present; its default scopes suffice.
+            self.assertFalse(set(parse_env(render_env(name, s))) & {"OIDC_AUTO_PROVISION", "OIDC_SCOPES"}, name)
         self.assertIs(BLOCK.get("no_log"), True)
         self.assertNotIn("notify", BLOCK)
         for name, file in ((API_ENV_TASK, "api.env"), (UI_ENV_TASK, "ui.env")):

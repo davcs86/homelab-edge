@@ -44,7 +44,8 @@ class PortalZones(unittest.TestCase):
         self.assertNotIn("commsgun_ui_private_hostname", V)  # SSO P5: the dashboard left *.private (EDGE-07 undone)
         self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.public.{d}")
         self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.private.{d}")
-        self.assertEqual(V["happybabytracker_ui_private_hostname"], f"happybaby.private.{d}")
+        self.assertNotIn("happybabytracker_ui_private_hostname", V)  # SSO P6: the UI left *.private (EDGE-07 undone)
+        self.assertEqual(V["happybabytracker_ui_public_hostname"], f"happybaby.public.{d}")
         self.assertEqual(V["lldap_ui_private_hostname"], f"lldap.private.{d}")
         self.assertEqual(V["authelia_public_hostname"], f"auth.public.{d}")
         self.assertEqual(V["status_private_hostname"], f"status.private.{d}")
@@ -138,7 +139,7 @@ class PortalZones(unittest.TestCase):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
         self.assertNotIn("commsgun_ui", names)
         self.assertIn("commsgun_enqueue_private_hostname", names)
-        self.assertIn("happybabytracker_ui_private_hostname", names)
+        self.assertNotIn("happybabytracker_ui", names)
         self.assertIn("lldap_ui_private_hostname", names)
         self.assertIn("status_private_hostname", names)
         self.assertIn("ntfy_private_hostname", names)
@@ -147,11 +148,13 @@ class PortalZones(unittest.TestCase):
         self.assertIn("status_private_hostname", check)  # one SNI under the *.private wildcard
         self.assertNotIn("commsgun_ui", check)
 
-    def test_no_role_or_playbook_names_the_old_dashboard_variable(self):
+    def test_no_role_or_playbook_names_an_old_private_ui_variable(self):
         for d in ("roles", "playbooks", "inventories", ".github"):
             for f in (ROOT / d).rglob("*"):
                 if f.is_file() and f.suffix in (".yml", ".yaml", ".j2", ".sh", ".py"):
-                    self.assertNotIn("commsgun_ui_private_hostname", f.read_text(errors="ignore"), f)
+                    text = f.read_text(errors="ignore")
+                    self.assertNotIn("commsgun_ui_private_hostname", text, f)
+                    self.assertNotIn("happybabytracker_ui_private_hostname", text, f)
 
 
 # Service names under the machine zone. Empty since the *.ts services were retired; it must stay empty.

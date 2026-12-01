@@ -140,15 +140,17 @@ class Gatus(unittest.TestCase):
         self.assertEqual(e["client"], {"insecure": True, "timeout": "10s"})
         self.assertEqual(e["conditions"], ["[CONNECTED] == true", "[CERTIFICATE_EXPIRATION] > 720h"])
 
-    def test_the_happybabytracker_name_is_probed_over_the_tailnet(self):
-        host = V["happybabytracker_ui_private_hostname"]
-        for name, path, conditions in (("happybabytracker-ui-private", "/healthz", ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"]),
-                                       ("happybabytracker-api-private", "/healthz/api", ["[STATUS] == 200"])):
+    def test_the_happybabytracker_name_is_probed_on_its_public_name_from_the_internet_resolver(self):
+        host = V["happybabytracker_ui_public_hostname"]
+        for name, path, conditions in (("happybabytracker-ui-public", "/healthz", ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"]),
+                                       ("happybabytracker-api-public", "/healthz/api", ["[STATUS] == 200"])):
             e = ENDPOINTS[name]
-            self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://{host}{path}", "1m"), name)
+            self.assertEqual((e["group"], e["url"], e["interval"]), ("public", f"https://{host}{path}", "1m"), name)
             self.assertEqual(e["conditions"], conditions, name)
-            self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53", name)
+            self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53", name)
             self.assertEqual(e["alerts"], [{"type": "ntfy"}], name)
+        self.assertNotIn("happybabytracker-ui-private", ENDPOINTS)  # SSO P6: EDGE-07 undone
+        self.assertNotIn("happybabytracker-api-private", ENDPOINTS)
         self.assertNotIn("happybabytracker_api_port", V)
 
     def test_the_lldap_name_is_probed_over_the_tailnet(self):
