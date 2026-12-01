@@ -25,9 +25,9 @@ trap cleanup EXIT
   -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" >/dev/null)
 
 printf '%s
-' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host={{ happybabytracker_ui_private_hostname }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' >"$work/hosts.j2"
+' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host=happybaby.{{ private_zone }}' 'hbpub_host=happybaby.{{ public_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' >"$work/hosts.j2"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template -a "src=$work/hosts.j2 dest=$work/hosts.env" >/dev/null)
-app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" llpriv_host="" auth_host=""
+app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" hbpub_host="" llpriv_host="" auth_host=""
 # shellcheck disable=SC1091
 . "$work/hosts.env"
 
@@ -65,6 +65,7 @@ for spec in ui:3000 agent:9000 headscale:8080 wmcp:9100 ingest:9101 commsgun-api
   if [[ "$spec" == commsgun-ui:* ]]; then cgui_pid=$!; fi
   if [[ "$spec" == authelia:* ]]; then auth_pid=$!; fi
   if [[ "$spec" == lldap:* ]]; then ll_pid=$!; fi
+  if [[ "$spec" == happybabytracker-ui:* ]]; then hb_pid=$!; fi
 done
 
 sudo ip addr replace "$tailnet_ip/32" dev lo
@@ -197,7 +198,7 @@ done
 
 # authelia_session is scoped to the whole public zone: no app upstream may receive it, wherever it sits in the header.
 for target in "ui|$app_host|$u/echo-headers|GET" "agent|$app_host|$u/agent|POST" "wmcp|$wmcp_host|$w/mcp|POST" \
-  "commsgun-ui|$cgpub_host|https://$cgpub_host/echo-headers|GET"; do
+  "commsgun-ui|$cgpub_host|https://$cgpub_host/echo-headers|GET" "happybabytracker-ui|$hbpub_host|https://$hbpub_host/echo-headers|GET"; do
   IFS='|' read -r up host url method <<<"$target"
   for c in "authelia_session=SECRET|" "authelia_session=SECRET; a=1; b=2|a=1; b=2" "a=1; authelia_session=SECRET; b=2|a=1; b=2" \
     "a=1; b=2; authelia_session=SECRET|a=1; b=2" "authelia_session=DECOY; authelia_session=SECRET; a=1|a=1" \
@@ -241,16 +242,37 @@ expect "old private dashboard name is 404 on the tailnet" "404"                 
 expect "old private dashboard name aborts publicly" "000"                         "$(req "$cgpriv_host" "$v/login")"
 expect "unknown private-zone host is 404 on the tailnet" "404"                    "$(req "nope.${cmpriv_host#*.}" --interface "$tailnet_ip" "https://nope.${cmpriv_host#*.}/")"
 expect "unknown private-zone host aborts publicly" "000"                          "$(req "nope.${cmpriv_host#*.}" "https://nope.${cmpriv_host#*.}/")"
-# happybabytracker: a tailnet-only *.private name with one upstream (the UI; the API is never published); no body cap.
-hb="https://$hbpriv_host"
-expect "happybaby aborts publicly"             "000"                              "$(req "$hbpriv_host" "$hb/healthz")"
-expect "happybaby from the tailnet"            "200 happybabytracker-ui GET /healthz" "$(req "$hbpriv_host" --interface "$tailnet_ip" "$hb/healthz")"
-expect "happybaby API health goes through the UI" "200 happybabytracker-ui GET /healthz/api" "$(req "$hbpriv_host" --interface "$tailnet_ip" "$hb/healthz/api")"
-expect "staging VM denied on happybaby"        "000"                              "$(req "$hbpriv_host" --interface "$staging_vm_ip" "$hb/healthz")"
+# happybabytracker: a *.public name behind its own login zones on the six password routes (SSO P6); the API is never published.
+hp="https://$hbpriv_host"
+expect "old private happybaby name is 404 on the tailnet" "404"                   "$(req "$hbpriv_host" --interface "$tailnet_ip" "$hp/healthz")"
+expect "old private happybaby name aborts publicly" "000"                         "$(req "$hbpriv_host" "$hp/healthz")"
+hb="https://$hbpub_host"
+expect "public happybaby"                      "200 happybabytracker-ui GET /healthz" "$(req "$hbpub_host" "$hb/healthz")"
+expect "happybaby API health goes through the UI" "200 happybabytracker-ui GET /healthz/api" "$(req "$hbpub_host" "$hb/healthz/api")"
+expect "public happybaby from the tailnet"     "200 happybabytracker-ui GET /healthz" "$(req "$hbpub_host" --interface "$tailnet_ip" "$hb/healthz")"
+expect "staging VM denied on happybaby"        "000"                              "$(req "$hbpub_host" --interface "$staging_vm_ip" "$hb/healthz")"
 expect "happybaby gets Caddy's X-Forwarded-*, not the client's" \
-  "200 happybabytracker-ui GET /echo-headers xfp=[https] xfh=[$hbpriv_host] xff=[$tailnet_ip]" \
-  "$(req "$hbpriv_host" --interface "$tailnet_ip" -H 'X-Forwarded-For: 1.2.3.4' -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: http' "$hb/echo-headers")"
-expect "happybaby name reaches only its UI"    "200 happybabytracker-ui POST /v1/messages" "$(req "$hbpriv_host" --interface "$tailnet_ip" -X POST -d '{}' "$hb/v1/messages")"
+  "200 happybabytracker-ui GET /echo-headers xfp=[https] xfh=[$hbpub_host] xff=[127.0.0.1]" \
+  "$(req "$hbpub_host" -H 'X-Forwarded-For: 1.2.3.4' -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: http' "$hb/echo-headers")"
+expect "happybaby name reaches only its UI"    "200 happybabytracker-ui POST /v1/messages" "$(req "$hbpub_host" -X POST -d '{}' "$hb/v1/messages")"
+codes=""
+for p in /login /invite/x /reset/x /account /account/link-sso /admin/account/link-sso; do
+  codes+="$(req "$hbpub_host" --interface 127.0.0.11 -X POST -d 'password=x' "$hb$p" | cut -c1-3) "
+done
+expect "happybaby's six password routes share one login zone" "200 200 200 200 200 429" "$codes"
+codes=""
+for _ in 1 2 3 4 5 6; do codes+="$(req "$hbpub_host" --interface 127.0.0.12 -X POST -d 'password=x' "$hb/login" | cut -c1-3) "; done
+expect "happybaby login limit (5/min) 429"     "200 200 200 200 200 429"          "$codes"
+for _ in 1 2 3 4 5; do req "$hbpub_host" --interface 127.0.0.13 "$hb/invite/x" >/dev/null; done
+expect "GET on a happybaby token path is outside the login zone" "200 happybabytracker-ui GET /invite/x" \
+  "$(req "$hbpub_host" --interface 127.0.0.13 "$hb/invite/x")"
+codes=""
+for p in /auth/confirm /auth/sso /account/notifications/subscribe /logout /accounts /auth/confirm; do
+  codes+="$(req "$hbpub_host" --interface 127.0.0.14 -X POST -d 'choice=confirm' "$hb$p" | cut -c1-3) "
+done
+expect "happybaby's other POSTs are outside the login zone" "200 200 200 200 200 200" "$codes"
+expect "happybaby's login zone is independent of commsgun's" "200 happybabytracker-ui POST /login" \
+  "$(req "$hbpub_host" --interface 127.0.0.17 -X POST -d 'password=x' "$hb/login")"
 # lldap's web UI: a tailnet-only *.private name; LDAP itself is never behind Caddy.
 ll="https://$llpriv_host"
 expect "lldap UI aborts publicly"              "000"                              "$(req "$llpriv_host" "$ll/health")"
@@ -367,6 +389,14 @@ expect "private upstream down, mixed-case host" "502" "$(req "$mixed" --interfac
 kill "$cgui_pid"; wait "$cgui_pid" 2>/dev/null || true
 expect "dashboard upstream down"               "502" "$(req "$cgpub_host" -H "$canary_hdr" "$c/upstream-down?recipient=canary@example.test")"
 expect "dashboard upstream down, mixed-case host" "502" "$(req "$mixed_cg" -H "$canary_hdr" "https://$mixed_cg/upstream-down?recipient=canary@example.test")"
+# happybabytracker's invite and reset tokens travel in the path: both *.public loggers keep only /invite/ and /reset/.
+expect "happybaby invite link"                 "200 happybabytracker-ui GET /invite/canaryinvitetoken" "$(req "$hbpub_host" "$hb/invite/canaryinvitetoken")"
+expect "happybaby reset link"                  "200 happybabytracker-ui GET /reset/canaryresettoken?x=1" "$(req "$hbpub_host" "$hb/reset/canaryresettoken?x=1")"
+expect "happybaby SSO callback"                "200 happybabytracker-ui GET /auth/callback?code=canarycode&state=canarystate" \
+  "$(req "$hbpub_host" "$hb/auth/callback?code=canarycode&state=canarystate")"
+kill "$hb_pid"; wait "$hb_pid" 2>/dev/null || true
+expect "happybaby upstream down"               "502" "$(req "$hbpub_host" "$hb/invite/canaryinvitedown")"
+wait_for_line "\"host\":\"$hbpub_host\",\"uri\":\"/invite/" access_logs || true
 wait_for_line "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line "\"host\":\"$mixed\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line 'http.log.error.private_zone.*"uri":"/upstream-down"' docker logs caddy-routing-test || true
@@ -401,11 +431,13 @@ if read_log 'public.access.log'; then
   for want in "\"host\":\"$auth_host\",\"uri\":\"/reset-password/step2\"" "\"host\":\"$mixed_auth\",\"uri\":\"/reset-password/step2\"" \
     "\"host\":\"$auth_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_auth\",\"uri\":\"/upstream-down\"" \
     "\"host\":\"$cgpub_host\",\"uri\":\"/messages\"" "\"host\":\"$mixed_cg\",\"uri\":\"/messages\"" \
-    "\"host\":\"$cgpub_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down\""; do
+    "\"host\":\"$cgpub_host\",\"uri\":\"/upstream-down\"" "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down\"" \
+    "\"host\":\"$hbpub_host\",\"uri\":\"/invite/\"" "\"host\":\"$hbpub_host\",\"uri\":\"/reset/\"" \
+    "\"host\":\"$hbpub_host\",\"uri\":\"/auth/callback\""; do
     grep -qF "$want" "$work/log" || missing+=" $want"
   done
   if [[ -n "$missing" ]]; then
-    echo "FAIL  the portal's or the dashboard's requests were not logged:$missing"; fail=1
+    echo "FAIL  the portal's, the dashboard's or happybaby's requests were not logged (token paths as /invite/ and /reset/):$missing"; fail=1
   elif grep -q canary "$work/log"; then
     echo "FAIL  public access log leaks a query, Referer or Location: $(grep -o '"[^"]*canary[^"]*"' "$work/log" | sort -u | tr '\n' ' ')"; fail=1
   else
@@ -417,7 +449,8 @@ if grep -q canary "$work/caddy.stderr"; then
 else
   echo "PASS  Caddy's stderr carries no query or Referer from *.private or *.public"
 fi
-for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.error.public_zone.*"uri":"/upstream-down"' "http.handlers.reverse_proxy.*\"host\":\"$llpriv_host\",\"uri\":\"/reset\""; do
+for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.error.public_zone.*"uri":"/upstream-down"' "http.handlers.reverse_proxy.*\"host\":\"$llpriv_host\",\"uri\":\"/reset\"" \
+  "http.handlers.reverse_proxy.*\"host\":\"$hbpub_host\",\"uri\":\"/invite/\""; do
   if grep -qE "$want" "$work/caddy.stderr"; then echo "PASS  stderr has a query-less line: $want"; else echo "FAIL  stderr lacks: $want"; fail=1; fi
 done
 # Zone names are global in caddy-ratelimit: a second site with the same `limits` must still get its own counters.
