@@ -277,8 +277,16 @@
         - {key: happybabytracker_admin_username}
         - {key: happybabytracker_admin_password}
         - {key: happybabytracker_internal_api_token}
+        - {key: happybabytracker_session_seal_key}
+        - {key: authelia_client_secret_happybabytracker}
 
-    # The app's own start-up refusals (api/internal/constants: MinAdminPasswordLen, MinSecretLen, UsernamePattern).
+    - name: Happybabytracker auth mode is one the app accepts
+      ansible.builtin.assert:
+        that: happybabytracker_auth_mode in ['local', 'oidc', 'both']
+        fail_msg: "happybabytracker_auth_mode must be local, oidc or both"
+        quiet: true
+
+    # The app's own start-up refusals (api/internal/constants: MinAdminPasswordLen, MinSecretLen, UsernamePattern; UI SESSION_SEAL_KEY).
     - name: Happybabytracker secrets are as long as the app requires
       ansible.builtin.assert:
         that: edge_secrets[item.key] | length >= item.min
@@ -287,6 +295,7 @@
       loop:
         - {key: happybabytracker_admin_password, min: 16}
         - {key: happybabytracker_internal_api_token, min: 32}
+        - {key: happybabytracker_session_seal_key, min: 32}
 
     - name: Happybabytracker admin username has the shape the app accepts
       ansible.builtin.assert:
@@ -304,7 +313,7 @@
           - edge_secrets.happybabytracker_vapid_private_key is string
           - edge_secrets.happybabytracker_vapid_private_key | length == 43
           - edge_secrets.happybabytracker_vapid_private_key is match('^[A-Za-z0-9_-]{43}$')
-          - happybabytracker_ui_private_hostname | length > 0
+          - happybabytracker_ui_public_hostname | length > 0
         fail_msg: "secrets/edge.sops.yaml: happybabytracker_vapid_private_key must be 43 unpadded base64url characters"
         quiet: true
 
@@ -315,12 +324,13 @@
           ADMIN_USERNAME='{{ edge_secrets.happybabytracker_admin_username }}'
           ADMIN_PASSWORD='{{ edge_secrets.happybabytracker_admin_password }}'
           INTERNAL_API_TOKEN='{{ edge_secrets.happybabytracker_internal_api_token }}'
-          PUBLIC_ORIGIN='https://{{ happybabytracker_ui_private_hostname }}'
+          PUBLIC_ORIGIN='https://{{ happybabytracker_ui_public_hostname }}'
           VAPID_PRIVATE_KEY='{{ edge_secrets.happybabytracker_vapid_private_key }}'
-          VAPID_SUBJECT='https://{{ happybabytracker_ui_private_hostname }}'
+          VAPID_SUBJECT='https://{{ happybabytracker_ui_public_hostname }}'
           {% if happybabytracker_npi_search -%}
           NPI_SEARCH='1'
           {% endif -%}
+          AUTH_MODE='{{ happybabytracker_auth_mode }}'
         mode: "0600"
 
     - name: Happybabytracker UI environment
@@ -329,7 +339,11 @@
         content: |
           INTERNAL_API_TOKEN='{{ edge_secrets.happybabytracker_internal_api_token }}'
           API_BASE_URL='http://happybabytracker-api:9210'
-          ORIGIN='https://{{ happybabytracker_ui_private_hostname }}'
+          ORIGIN='https://{{ happybabytracker_ui_public_hostname }}'
+          OIDC_ISSUER='https://{{ authelia_public_hostname }}'
+          OIDC_CLIENT_ID='happybabytracker'
+          OIDC_CLIENT_SECRET='{{ edge_secrets.authelia_client_secret_happybabytracker }}'
+          SESSION_SEAL_KEY='{{ edge_secrets.happybabytracker_session_seal_key }}'
         mode: "0600"
 
 # ---------- SSO (Authelia, lldap) ----------

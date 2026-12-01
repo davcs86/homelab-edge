@@ -165,6 +165,7 @@ services:
     ports: ["127.0.0.1:{{ happybabytracker_ui_port }}:9212"]
     env_file: [./happybabytracker/ui.env]
     networks: [happybabytracker]
+    extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]
     depends_on: [happybabytracker-api]
     mem_limit: 192m
     healthcheck:

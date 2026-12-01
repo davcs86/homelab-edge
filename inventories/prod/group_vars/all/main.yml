@@ -121,8 +121,9 @@ commsgun_apps:
     channels:
       email: {per_minute: 5, per_day: 30}
 
-# ---------- happybabytracker (tailnet-only family tracker; the API is never published) ----------
-happybabytracker_ui_private_hostname: "happybaby.{{ private_zone }}"   # the UI's ORIGIN
+# ---------- happybabytracker (family tracker on *.public behind SSO; the API is never published) ----------
+happybabytracker_ui_public_hostname: "happybaby.{{ public_zone }}"   # the UI's ORIGIN from P6 on
+happybabytracker_auth_mode: both   # local | both | oidc; a switch is a PR plus a deploy, no app login
 happybabytracker_ui_port: 9212
 happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
 
@@ -159,7 +160,7 @@ authelia_oidc_clients:
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
   - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://{{ commsgun_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_commsgun_pbkdf2}
-  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://happybaby.{{ public_zone }}/auth/callback",
+  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://{{ happybabytracker_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_happybabytracker_pbkdf2}
   - {id: xstockstrat-mcp-claude, kind: mcp, group: xstockstrat, audience: "https://{{ public_app_hostname }}/agent",
      scopes: [xstockstrat.read, xstockstrat.write, xstockstrat.admin, xstockstrat.trade, offline_access]}
