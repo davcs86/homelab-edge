@@ -36,7 +36,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   }
   respond @not_anthropic 403
   ```
-- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; P1 edge infra implemented, not yet deployed).** Admin reference:
+- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; program closed 2026-12-01, xstockstrat prod deferred).** Admin reference:
   `docs/runbooks/sso.md`; full design, findings and open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`.
   - Why not custom: xstockstrat's own OAuth server (agent facade + identity) covers MCP OAuth only (no ID tokens, JWKS, key rotation
     or logout), and its MFA and lockout never got built (see "Login hardening is upstream's gap"). Why not Authentik, Keycloak or
@@ -188,8 +188,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `_data` at a `0755` directory under `/run`, and only then drops to 10001 with no capabilities. Rejected: `CAP_DAC_READ_SEARCH` on the
     `sqlite3` process (it could read any host file) and a helper container (another image pin, declined by the owner). The cost: the backup
     service needs mount rights (it is root with default capabilities and sets no `ProtectSystem` or `PrivateMounts`); a sandboxed unit would break it.
-  - The secrets block asserts what the app checks at start (password 16 characters, internal token 32, username `^[a-z0-9._-]{3,32}$`) before it writes an env
-    file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
+  - The secrets block asserts what the app checks at start (internal token and seal key 32 characters; the env admin was retired once imported, and the CLI owns
+    the admin) before it writes an env file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
     comment above the commsgun block claiming `fail_msg` is printed does not hold there). The runbook's first-deploy section says how to find the key.
   - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin, always as a
     pair, after an assert of the app's start check (43 unpadded base64url characters). The subject is the public name since P6; whether Apple's push

@@ -45,7 +45,7 @@ SENDERS = {
     "ops": {"senders": [TRICKY, BACKSLASH], "default_sender": TRICKY},
     "authelia": {"senders": ["Authelia <auth@example.com>"], "default_sender": "Authelia <auth@example.com>"},
 }
-GENERATED = ["commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token"]
+GENERATED = ["commsgun_session_secret", "commsgun_admin_api_token"]
 PEM = {"commsgun_smtp_tls_server_crt": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
        "commsgun_smtp_tls_server_key": "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n"}
 
@@ -213,11 +213,13 @@ class EnvFiles(unittest.TestCase):
     def test_ui_env(self):
         env = parse_env(render_env("Commsgun dashboard environment", secrets()))
         self.assertEqual(env, {
-            "ADMIN_PASSWORD": fake("commsgun_admin_password"), "SESSION_SECRET": fake("commsgun_session_secret"),
+            "SESSION_SECRET": fake("commsgun_session_secret"),
             "ADMIN_API_TOKEN": fake("commsgun_admin_api_token"), "API_BASE_URL": "http://commsgun-api:9201",
             "ORIGIN": f"https://{V['commsgun_ui_public_hostname']}", "OIDC_ISSUER": f"https://{V['authelia_public_hostname']}",
             "OIDC_CLIENT_ID": "commsgun", "OIDC_CLIENT_SECRET": fake("authelia_client_secret_commsgun")})
         self.assertNotIn("OIDC_AUTO_PROVISION", render_env("Commsgun dashboard environment", secrets()))  # the UI refuses it
+        # Retired: the UI imported it as user `admin` once and ignores it while users exist (SSO spec § 3).
+        self.assertNotIn("commsgun_admin_password", (ROOT / "roles/stack/tasks/main.yml").read_text())
 
     def test_the_tls_files_are_written_for_uid_10001_and_the_key_is_private(self):
         cert, key = find_task(TASKS, "Commsgun SMTP TLS certificate"), find_task(TASKS, "Commsgun SMTP TLS key")
@@ -350,12 +352,10 @@ class Assertions(unittest.TestCase):
         self.assertFalse(assertions_pass(secrets(commsgun_senders="Alerts <alerts@example.com>")))
 
     def test_secrets_shorter_than_the_service_accepts_fail(self):
-        # api/internal/constants MinSecretLen = 32; ui/src/lib/server/env.ts MIN_ADMIN_PASSWORD = 16
+        # api/internal/constants MinSecretLen = 32
         for key in ["commsgun_session_secret", "commsgun_admin_api_token", *[a["key"] for a in V["commsgun_apps"]]]:
             self.assertFalse(assertions_pass(secrets(**{key: "x" * 31})), key)
             self.assertTrue(assertions_pass(secrets(**{key: "x" * 32})), key)
-        self.assertFalse(assertions_pass(secrets(commsgun_admin_password="x" * 15)))
-        self.assertTrue(assertions_pass(secrets(commsgun_admin_password="x" * 16)))
 
     def test_senders_given_as_a_map_fail(self):
         entry = {"senders": {"a": "Alerts <alerts@example.com>"}, "default_sender": "a"}
