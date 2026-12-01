@@ -1,18 +1,18 @@
 # happybabytracker (family tracker)
 
 Parents track their children's feeding, sleep, growth and health in a web app. The admin account only creates parents and
-issues invite and reset links; it can never see a child. Two containers on the edge, behind Caddy on one tailnet-only name
-(no ACME work needed):
+issues invite and reset links; it can never see a child. Two containers on the edge behind Caddy. Since SSO P6 the UI is an
+internet name, signed in with SSO (§ 10):
 
 | Name | Container | Host port | Use |
 |---|---|---|---|
-| `happybaby.private.<domain>` (`happybabytracker_ui_private_hostname`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`); also serves `/healthz` and `/healthz/api` for Gatus |
+| `happybaby.public.<domain>` (`happybabytracker_ui_public_hostname`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`), behind Caddy's `happybabytracker_general` and its two login zones on the six password routes (`POST` `/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`: 5 a minute, 30 an hour per address); also serves `/healthz` and `/healthz/api` for Gatus |
 | none (compose network `happybabytracker`) | `happybabytracker-api` | not published (9210) | reached by the UI only, as `http://happybabytracker-api:9210` |
 
 The UI answers `400` on every path except the health paths when the request's host is not its `ORIGIN`, so it is usable on
 one name at a time. `ORIGIN` and `PUBLIC_ORIGIN` (the host of the invite and reset links) are set in
-`roles/stack/tasks/main.yml` ("Happybabytracker API environment", "Happybabytracker UI environment"). Who may reach the
-name is accepted as for the commsgun dashboard: `docs/decisions.md` § Known traps.
+`roles/stack/tasks/main.yml` ("Happybabytracker API environment", "Happybabytracker UI environment").
+`happybaby.private.<domain>` is retired: it no longer resolves on the tailnet, and the `*.private` site answers it `404`.
 
 The service's own docs: `README.md` and `docs/superpowers/specs/` in `davcs86/happybabytracker`. Traps: `docs/decisions.md`.
 Secret shapes: `secrets/README.md`.
@@ -25,8 +25,9 @@ Commands below run from the repository root; `sops` needs `SOPS_AGE_SSH_PRIVATE_
 Before the deploy, in this repository:
 
 1. **Generated secrets.** Run **Actions → init-secrets** with `fill_missing` (never `overwrite`) on the branch that holds
-   the code, or on `main` once it is merged. It adds `happybabytracker_admin_password`, `happybabytracker_internal_api_token`
-   and `happybabytracker_vapid_private_key` and keeps every existing key. The run needs approval on the `production`
+   the code, or on `main` once it is merged. It adds `happybabytracker_admin_password`, `happybabytracker_internal_api_token`,
+   `happybabytracker_session_seal_key` and `happybabytracker_vapid_private_key` and keeps every existing key (the OIDC
+   client secret is an SSO key: `secrets/README.md`). The run needs approval on the `production`
    environment, which `docs/runbooks/github-push-token.md` restricts to `main`: on any other branch it is blocked until the
    branch is allowed (`docs/runbooks/commsgun.md` § 2 step 3 describes the same constraint and what to read first).
 2. **Admin username.** Choose it, then add it by hand (`fill_missing` keeps it, `overwrite` deletes it):
@@ -42,30 +43,29 @@ Before the deploy, in this repository:
 3. **Deploy.** Run **Actions → deploy** (`tailnet`). Merging the PR that brought the code deployed nothing. The stack role
    starts the containers under `--wait`, but the API has no healthcheck and runs `restart: unless-stopped`, so a bad secret or a
    username that collides with a parent makes the API refuse to start and crash-loop while the deploy may still pass. After the
-   deploy, check `curl http://127.0.0.1:9212/healthz/api` from the edge, the Gatus probe `happybabytracker-api-private`, and
+   deploy, check `curl http://127.0.0.1:9212/healthz/api` from the edge, the Gatus probe `happybabytracker-api-public`, and
    `sudo docker compose -f /opt/edge/compose.yml logs happybabytracker-api`. If the deploy
    fails anywhere in the stack role, follow `docs/runbooks/recovery.md` § "After a deploy that failed part-way" before
-   re-running. On the first deploy Gatus may alert once for the two happybabytracker probes and then resolve: they start before
-   the deploy writes the split-horizon record for the name.
+   re-running.
 
    The app's first start creates `happybabytracker.db` in its volume, and the backup job fails, headscale part included,
    whenever that file is missing (`edge-backup` stops before it writes the archive). The deploy starts the stack before it installs the
    timer, so this holds after any successful deploy; do not remove the volume `edge_happybabytracker-data` without
    starting the app again before the next 00:00 or 12:00 UTC.
 
-Verify from a tailnet device that may reach the edge on 443 (your own devices). Replace `<domain>`:
+Verify from any device (the name is public). Replace `<domain>`:
 
 ```sh
-for p in healthz healthz/api login; do curl -sS -o /dev/null -w "$p %{http_code}\n" "https://happybaby.private.<domain>/$p"; done
+for p in healthz healthz/api login; do curl -sS -o /dev/null -w "$p %{http_code}\n" "https://happybaby.public.<domain>/$p"; done
 ```
 
 Each prints `200`. Then check:
 
-- **Unreachable from outside.** From a device off the tailnet (phone on mobile data, tailscale off),
-  `curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://happybaby.private.<domain>/healthz` prints `000` or fails to
-  resolve; it may not return an HTTP status.
-- **Gatus.** `https://status.private.<domain>`, group `edge`: `happybabytracker-ui-private` (`/healthz`, certificate lifetime
-  too) and `happybabytracker-api-private` (`/healthz/api`) are green.
+- **The old name is gone.** From a tailnet device,
+  `curl -sS -o /dev/null -w '%{http_code}\n' --resolve "happybaby.private.<domain>:443:$(tailscale ip -4 edge)" https://happybaby.private.<domain>/healthz`
+  prints `404` (without `--resolve` it prints `000`: the name has no DNS record any more).
+- **Gatus.** `https://status.private.<domain>`, group `public`: `happybabytracker-ui-public` (`/healthz`, certificate
+  lifetime too) and `happybabytracker-api-public` (`/healthz/api`) are green.
 - **The API is not published.** `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml ps happybabytracker-api happybabytracker-ui'`
   shows both running and a port mapping only for the UI (`127.0.0.1:9212->9212`).
 - **Backup.** `ssh david_admin@edge 'systemctl list-timers edge-backup.timer'` shows the next run at 00:00 or 12:00 UTC (up
@@ -73,7 +73,7 @@ Each prints `200`. Then check:
   `ssh david_admin@edge 'sudo systemctl start edge-backup.service; sudo journalctl -u edge-backup.service --since -15min --no-pager -o cat'`
   ends with `happybabytracker database: integrity ok` and `restore drill OK`, and the service finishes without a failure
   (it then pushes the heartbeat).
-- **Sign in.** Open `https://happybaby.private.<domain>/login`: the admin username from SOPS and the password from
+- **Sign in.** Open `https://happybaby.public.<domain>/login` (in `local` or `both`; in `oidc` use **Sign in with SSO**, § 10): the admin username from SOPS and the password from
   `sops decrypt --extract '["happybabytracker_admin_password"]' secrets/edge.sops.yaml` (from the first SSO-capable image
   on, only until the first `admin reset-password`: § 4). The admin lands on the Parents page.
 
@@ -165,7 +165,7 @@ it stays in `local`. Then:
 - **Internal token.** Steps 1 and 2 above, without step 3: rotating `happybabytracker_internal_api_token` no longer ends
   the admin's sessions (the fingerprint is gone). Parents' sessions are not affected either.
 
-Check: after `reset-password`, the old admin password is refused at `/login`, the new one works, and the admin's
+Check (in `local` or `both`; § 10): after `reset-password`, the old admin password is refused at `/login`, the new one works, and the admin's
 session opened before it is back at `/login`.
 
 ## 5. Restore the data
@@ -185,7 +185,7 @@ sees (`StrictHostKeyChecking=accept-new`). The archives now hold health data; gi
 ## 7. The VAPID key (Web Push)
 
 The deploy renders `happybabytracker_vapid_private_key` into `api.env` as `VAPID_PRIVATE_KEY`, with
-`VAPID_SUBJECT='https://<happybabytracker_ui_private_hostname>'`, always as a pair (the API refuses to start with only one of
+`VAPID_SUBJECT='https://<happybabytracker_ui_public_hostname>'`, always as a pair (the API refuses to start with only one of
 the two). Before it writes the file, "Happybabytracker VAPID key has the shape the app accepts" checks that the key is
 43 unpadded base64url characters. `HBT_ALLOW_FAKE_PUSH` is a test switch and is never rendered on the edge.
 
@@ -239,10 +239,82 @@ The containers log JSON lines of ids and enumerated facts, never a name, usernam
 ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml logs --since 1h happybabytracker-api happybabytracker-ui'
 ```
 
-Invite and reset tokens travel in the URL path (`/invite/<token>`, `/reset/<token>`). The `*.private` site's Caddy access log,
-`/var/log/caddy/private.access.log`, drops query strings, `Referer` and redirect `Location` but keeps the path, so it holds
-those tokens until the active file reaches 50 MiB and its rolled copy ages out (`roll_keep_for` 720 hours; at most 5 rolled copies). The owner accepted that: a token works once and expires in 72 hours
-(invite) or 1 hour (reset). Caddy's `redacted_requests` logger also keeps the path for `http.handlers.reverse_proxy` and `http.log.error.private_zone` entries
-and writes it to stderr, so the tokens are in the Docker `local` log (10 MiB, 3 files) of the `caddy` container as well. Nothing is shipped from the edge to OTEL: no log shipper exists in `roles/`, `inventories/` or
-`playbooks/`. Whoever adds one must scrub `/invite/*` and `/reset/*` before anything is exported, because the app's own rule
-is that those tokens never reach OTEL.
+Invite and reset tokens travel in the URL path (`/invite/<token>`, `/reset/<token>`). Since SSO P6 the name logs to the
+`*.public` site's Caddy access log, `/var/log/caddy/public.access.log`, which drops query strings (the SSO callback's `code`
+and `state` included), `Referer` and redirect `Location`, and rewrites the two token paths to `/invite/` and `/reset/`;
+Caddy's `redacted_requests` logger (stderr, the `caddy` container's Docker log) does the same. Lines the `*.private` log wrote
+before the move keep the path until they age out (`roll_keep_for` 720 hours); the owner accepted that (a token works once
+and expires in 72 hours or 1 hour). Nothing is shipped from the edge to OTEL: no log shipper exists in `roles/`,
+`inventories/` or `playbooks/`. Whoever adds one must scrub `/invite/*` and `/reset/*` before anything is exported, because
+the app's own rule is that those tokens never reach OTEL.
+
+Query the access log by host, path, status and client, never by token:
+
+```sh
+ssh david_admin@edge "sudo jq -c 'select(.request.host==\"happybaby.public.<domain>\") | {uri:.request.uri, status, ua:.request.headers[\"User-Agent\"][0]}' /var/log/caddy/public.access.log | tail -n 20"
+```
+
+## 10. SSO
+
+**Modes.** `happybabytracker_auth_mode` in `inventories/prod/group_vars/all/main.yml` (`local`, `both`, `oidc`; the deploy
+refuses anything else) becomes the API's `AUTH_MODE`. Switching is a one-line PR and **Actions → deploy**; no app login.
+What each mode allows (the app's spec 5.5):
+
+| | `local` | `both` | `oidc` |
+|---|---|---|---|
+| Password login | yes | yes | refused (`mode_refused`) |
+| SSO login | refused | yes | yes |
+| Invite redeemed with a password | yes | yes | refused; the token stays usable |
+| Invite redeemed with SSO | refused; the token stays usable | yes | yes |
+| Reset link | yes | yes | refused (break-glass only, in `both`) |
+| Re-auth and **Link SSO** | refused | yes | refused |
+
+Break-glass while the portal is down: switch to `both` and sign in with the password. A parent who joined by SSO has no
+password: the admin presses **Reset link**, which for them issues an invite (72 h) that they redeem with a password in `both`.
+
+**The relying party.** The UI is Authelia's `happybabytracker` client (`https://auth.public.<domain>`, `client_secret_basic`
++ PKCE), with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (SOPS `authelia_client_secret_happybabytracker`;
+rotation: `docs/runbooks/sso.md` § 9.9) and `SESSION_SEAL_KEY` (SOPS `happybabytracker_session_seal_key`, which encrypts
+the OIDC transaction cookie; rotating it only fails SSO attempts in flight) in `ui.env`. It reaches the portal through Caddy
+on the host (`extra_hosts`). The deploy never renders `OIDC_SCOPES` (the app's default `openid profile` is enough) or
+`OIDC_AUTO_PROVISION`, which the UI refuses even when empty.
+
+**Linking.** In `both` only, from **My profile → Link SSO** (a parent) or the admin's **Account → Link SSO**: enter the
+local password, sign in again at the portal (it forces re-authentication), then confirm "You are linking …". A second link
+of the same portal account, or of an account that is already linked, is refused ("already linked"). One browser profile per
+portal account (`docs/runbooks/sso.md` § 2.6).
+
+**A new parent.** The admin adds the parent (§ 2) after creating the person in lldap with group `happybabytracker`
+(`docs/runbooks/sso.md` § 3); a guardian can grant them kids before they redeem. In `oidc` the invite page offers only
+**Continue with single sign-on**; the parent confirms the link and lands on their kids, with no app password.
+
+**Unlink and offboard.** The admin unlinks or disables a parent on **Parents**; either deletes their sessions, push
+subscriptions and ntfy topic. Until then an offboarded parent's sessions slide on and their devices keep getting reminders
+(`docs/runbooks/sso.md` § 4). The admin's own link: `admin unlink-sso <username>` (§ 4's CLI form).
+
+**The origin move.** Installed apps, push subscriptions and the push-device cookie belong to the old origin, so each existing
+parent opens **Account → Notifications** on `happybaby.public.<domain>`, enables push, deletes the old device's row and
+removes the old installed app. A device enabled on the new origin whose old row is kept gets every reminder twice.
+
+**Diagnose an SSO failure.** `/auth/callback` always answers 200, so its status in the access log proves nothing. Read, in order:
+
+```sh
+C='sudo docker compose -f /opt/edge/compose.yml'
+$C logs --since 15m happybabytracker-ui | grep '"sso refused"'                 # the UI's code
+$C logs --since 15m happybabytracker-api | grep -E 'oidc|identities|reauth|redeem'   # route and status
+$C logs --since 15m authelia | grep -iE 'happybabytracker|error' | tail          # token-endpoint errors
+```
+
+The UI's codes: `discovery` (the portal or its JWKS unreachable or refused; run the probe below), `idp_error` (the portal
+refused, e.g. a person outside the group), `state`, `exchange` (the token endpoint; Authelia's log names the reason),
+`id_token`, `auth_time` (no fresh re-authentication on a link or invite), `not_linked`, `mode_refused`, `already_linked`,
+`reauth_required` (more than 5 minutes between the password and the confirmation), `binding`, `not_found` (a used, expired
+or reset invite), `oidc_not_configured`. The discovery probe, from inside the UI container:
+
+```sh
+sudo docker exec "$(sudo docker ps -qf label=com.docker.compose.service=happybabytracker-ui)" node -e \
+  'fetch("https://auth.public.<domain>/.well-known/openid-configuration").then(r=>r.json()).then(j=>console.log(j.issuer, new URL(j.jwks_uri).origin))'
+```
+
+It prints the issuer twice, exactly. Signing keys: the UI refetches the portal's key set once it is 300 s old and fails
+closed, so a rotated key is picked up within 300 s (`docs/runbooks/sso.md` § 9.8).
