@@ -123,6 +123,7 @@ commsgun_apps:
 
 # ---------- happybabytracker (tailnet-only family tracker; the API is never published) ----------
 happybabytracker_ui_private_hostname: "happybaby.{{ private_zone }}"   # the UI's ORIGIN
+happybabytracker_ui_public_hostname: "happybaby.{{ public_zone }}"
 happybabytracker_ui_port: 9212
 happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
 
