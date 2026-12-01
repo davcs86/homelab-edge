@@ -154,7 +154,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(V["happybabytracker_ui_public_hostname"], f"happybaby.{V['public_zone']}")
         self.assertNotIn("happybabytracker_ui_private_hostname", V)
         client = next(c for c in V["authelia_oidc_clients"] if c["id"] == "happybabytracker")
-        self.assertEqual(client["redirect_uri"], f"{ORIGIN}/auth/callback")
+        self.assertEqual(ENV.from_string(client["redirect_uri"]).render(**V), f"{ORIGIN}/auth/callback")
         raw = yaml.safe_load((VARS_DIR / "main.yml").read_text())["authelia_oidc_clients"]
         self.assertIn("happybabytracker_ui_public_hostname", next(c for c in raw if c["id"] == "happybabytracker")["redirect_uri"])
 
