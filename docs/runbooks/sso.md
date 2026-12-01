@@ -18,7 +18,7 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 |---|---|---|---|
 | Person (username, display name, email, groups) | lldap only (never SOPS or this repo) | platform admin, in lldap's UI | One account per person. Nobody edits their own email. Every person is in `sso_people`. |
 | Password | lldap only (never SOPS) | the person | Set and reset with **Forgot password**; the link lasts 1 h. |
-| `sub` (UUID) | Authelia's SQLite and the person's `sso-sub` attribute in lldap | the deploy | Minted by Authelia (`TODO(verify)`: at the first portal login or the first OIDC authorization; the P1 record settles it); each deploy copies it to lldap, and restores either copy from the other, so links survive losing one database (§ 9.4). |
+| `sub` (UUID) | Authelia's SQLite and the person's `sso-sub` attribute in lldap | the deploy | Minted by Authelia at the person's first OIDC authorization, not at a portal login (SSO spec P1 record, Step 6); each deploy copies it to lldap, and restores either copy from the other, so links survive losing one database (§ 9.4). |
 | Second factor (passkey / TOTP) | Authelia SQLite | the person | Any TOTP app (e.g. Authy) works. Another device needs an existing one; losing every device needs an admin. |
 | App access | the person's groups | platform admin | One group per app; a person holds any number. |
 | App account, role, link to the `sub` | each app's database | each app's admin | Never in Authelia. xstockstrat roles: `manage-users.py update-roles`. |
