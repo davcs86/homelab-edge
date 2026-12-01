@@ -132,8 +132,8 @@ The owner adopted every recommendation below ("write the plans with their recomm
 - **Q6:** the owner skipped the pinned-verifier pre-flight (Task 1 Step 2). The live connector and a decoded real token served as the real-dependency check.
 - **Q8:** the connector is the only consumer; it was removed (owner). Task 0 Step 3's log count was not run.
 - **Q12:** the spec's "within 5 min" is amended to 6 min (spec § 4.11, § 10 P4 row, `sso.md`); the observed removal-to-refusal time was about 3½ min.
-- **Q16/Q17:** the owner retired the key straight after the checks (PR #158), without the 24 h wait recommended here. Rollback now needs a new key. The owner still runs `sops unset secrets/edge.sops.yaml '["webhooks_mcp_auth_key"]'`.
-- **Q19:** webhooks-mcp's stale design-spec status is not fixed; this session has read access only there.
+- **Q16/Q17:** the owner retired the key straight after the checks (PR #158), without the 24 h wait recommended here. Rollback now needs a new key. The SOPS value was removed in #172.
+- **Q19:** fixed by webhooks-mcp #18 (`85e773e`): the design spec says 6.7 is built and running in `oauth`.
 - PR A (#154) was deployed from its branch before merge; the P4 record is in the spec (§ 11, #157).
 
 ## Review Focus

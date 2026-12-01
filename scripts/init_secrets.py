@@ -77,9 +77,9 @@ GENERATED = {
     "db_role_xstockstrat_production_password": lambda: secrets.token_urlsafe(32),
     "db_role_xstockstrat_staging_password": lambda: secrets.token_urlsafe(32),
     **{k: lambda: secrets.token_urlsafe(36) for k in (
-        "commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
+        "commsgun_session_secret", "commsgun_admin_api_token",
         "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia",
-        "happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key")},
+        "happybabytracker_internal_api_token", "happybabytracker_session_seal_key")},
     "happybabytracker_vapid_private_key": generate_vapid_private_key,
     **{k: lambda: secrets.token_urlsafe(48) for k in (
         "authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
@@ -91,9 +91,9 @@ OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_client_s
                     "authelia_client_secret_commsgun", "authelia_client_secret_happybabytracker"]
 OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_david_password_bcrypt"]
 PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
-# Values the owner adds with `sops set` (gate public keys, Resend key, sender map, happybabytracker admin username); neither mode writes them, fill-missing
+# Values the owner adds with `sops set` (gate public keys, Resend key, sender map); neither mode writes them, fill-missing
 # does not require them, and overwrite drops them (add them again).
-HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging", "production")] + ["resend_api_key", "commsgun_senders", "happybabytracker_admin_username"]
+HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging", "production")] + ["resend_api_key", "commsgun_senders"]
 # Sets that are created whole, never completed: the TLS CA of the database host, and the certs the pull direction adds.
 DB_TLS_KEYS = [f"db_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 # commsgun's SMTP listener: its CA (trusted by Authelia's notifier) and server cert, created whole.

@@ -36,7 +36,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   }
   respond @not_anthropic 403
   ```
-- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; P1 edge infra implemented, not yet deployed).** Admin reference:
+- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; program closed 2026-12-01, xstockstrat prod deferred).** Admin reference:
   `docs/runbooks/sso.md`; full design, findings and open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`.
   - Why not custom: xstockstrat's own OAuth server (agent facade + identity) covers MCP OAuth only (no ID tokens, JWKS, key rotation
     or logout), and its MFA and lockout never got built (see "Login hardening is upstream's gap"). Why not Authentik, Keycloak or
@@ -166,13 +166,16 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,
     `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
-- **happybabytracker (family tracker) is reached as commsgun's dashboard was before SSO P5, and its database is in the edge archive.** The route is
-  `happybabytracker_ui_private_hostname` (`happybaby.private.<domain>`, host port 9212); the API (9210) is never published and shares a compose
+- **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
+  `happybabytracker_ui_public_hostname` (`happybaby.public.<domain>`, host port 9212); the API (9210) is never published and shares a compose
   network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
-  - Reach: the owner accepted (2026-11-21) the commsgun dashboard's reach (the last bullet of the commsgun entry above): every tailnet
-    identity with a grant on `tag:edge:443` reaches the login page, and the login is the only control. No policy or Caddy change, since grants are per
-    port, not per name. The handle sits after `deny_staging_vm`, so the staging VM cannot reach it, and it sets no `header_up` or `trusted_proxies`
-    (EDGE-02): the UI builds its origin and login limiter key from Caddy's `X-Forwarded-*` and answers 400 unless the origin equals its `ORIGIN`.
+  - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
+    the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is a dedicated `*.public` host matcher before
+    the `edge_sites` loop, like commsgun's, with its own `happybabytracker_general` zone and two login zones over the six password POSTs
+    (`/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`), which are the brute-force control with the
+    app's in-memory limiter. It imports `deny_staging_vm`, strips `authelia_session`, and sets no `header_up X-Forwarded-*` or
+    `trusted_proxies` (EDGE-02): the UI builds its origin and login limiter key from Caddy's `X-Forwarded-*` and answers 400 unless the
+    origin equals its `ORIGIN`. `happybaby.private.<domain>` is retired from its four EDGE-07 places.
   - The database is in the archive: it holds the family's records. The timer runs at
     00:00 and 12:00 UTC; the Gatus heartbeat keeps its name `nightly-backup` (EDGE-10: pushers call that URL) with a 14 h interval. `edge-backup` fails the whole
     run, headscale included, when `happybabytracker.db` (or any other archived database: "SSO P1" below) is missing from its volume; the app creates it at its first start.
@@ -185,16 +188,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `_data` at a `0755` directory under `/run`, and only then drops to 10001 with no capabilities. Rejected: `CAP_DAC_READ_SEARCH` on the
     `sqlite3` process (it could read any host file) and a helper container (another image pin, declined by the owner). The cost: the backup
     service needs mount rights (it is root with default capabilities and sets no `ProtectSystem` or `PrivateMounts`); a sandboxed unit would break it.
-  - The secrets block asserts what the app checks at start (password 16 characters, internal token 32, username `^[a-z0-9._-]{3,32}$`) before it writes an env
-    file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
+  - The secrets block asserts what the app checks at start (internal token and seal key 32 characters; the env admin was retired once imported, and the CLI owns
+    the admin) before it writes an env file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
     comment above the commsgun block claiming `fail_msg` is printed does not hold there). The runbook's first-deploy section says how to find the key.
   - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin, always as a
-    pair, after an assert of the app's start check (43 unpadded base64url characters). The subject is a tailnet-only name; whether Apple's push
+    pair, after an assert of the app's start check (43 unpadded base64url characters). The subject is the public name since P6; whether Apple's push
     service accepts it is `TODO(verify)` on a real iPhone. Rendering was added ahead of the image that reads it (plan 6): an older
     image ignores both variables. A changed key invalidates every push subscription, so `fill_missing` never replaces it. `HBT_ALLOW_FAKE_PUSH` is never rendered.
-  - Invite and reset tokens travel in the URL path, so `private.access.log` (path kept, query dropped) holds them until the active file reaches 50 MiB and its rolled copy ages out (720 h, at most 5 rolled copies); the owner accepted that,
-    as each works once and expires in 72 h or 1 h. Caddy's `redacted_requests` logger keeps the path too and writes to stderr, so the tokens also sit in the `caddy` container's Docker `local` log (10 MiB, 3 files). No log shipper exists on the edge; any future one must scrub `/invite/*` and `/reset/*`, since the app's
-    rule is that those tokens never reach OTEL.
+  - Invite and reset tokens travel in the URL path. Since P6 the `*.public` file logger and the stderr `redacted_requests` logger rewrite
+    `/invite/<token>` and `/reset/<token>` to `/invite/` and `/reset/` with one `regexp` filter, `^(/(?:invite|reset)/)[^?]*|\?.*` → `${1}`,
+    which also drops the query (a log field takes one filter; `caddy-routing-test.sh` proves the `${1}` expansion on the pinned Caddy). The
+    pattern covers every host in the zone, since per-host loggers match exact names only. Before P6, `private.access.log` and the Docker log kept the
+    path; the owner accepted that, and those lines age out (720 h). No log shipper exists on the edge; any future one must scrub `/invite/*` and
+    `/reset/*`, since the app's rule is that those tokens never reach OTEL.
   - The two image pins move together: `bump-happybabytracker` proposes a pair only when both images carry the same revision label.
 - **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28

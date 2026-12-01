@@ -1,7 +1,7 @@
 # homelab edge (DigitalOcean control node)
 
 Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
-public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
+public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS .
 
 ```mermaid
 flowchart LR
@@ -45,20 +45,21 @@ flowchart LR
   joining -. "STUN 3478/udp" .-> headscale
   hs --> headscale
 
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public" --> pub
+  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public" --> pub
   pub -- "/mcp, bearer key" --> wmcp
   pub --> app
   pub --> staging
   pub -- "auth" --> authelia
+  pub --> happybaby
+  pub -- "dashboard" --> commsgun
   authelia -- "LDAP" --> lldap
 
-  members -- "status, ntfy, commsgun,<br/>comms, happybaby, webhooks, lldap" --> priv
+  members -- "status, ntfy,<br/>comms, webhooks, lldap" --> priv
   pushers -- "status.private<br/>webhooks.private" --> priv
   priv -- "ingest" --> wmcp
   priv --> gatus
   priv --> ntfy
-  priv --> commsgun
-  priv --> happybaby
+  priv -- "comms (enqueue)" --> commsgun
   priv --> lldap
   gatus -- "alerts" --> ntfy
 
@@ -74,7 +75,7 @@ Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SS
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
 them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites`.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun, happybaby, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
 ## Repository map
 
@@ -158,7 +159,7 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 | Add a workload (tag, grants, shared Postgres, staging route) | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
 | Deploy, configure or operate commsgun (email/SMS hub) | [`docs/runbooks/commsgun.md`](docs/runbooks/commsgun.md) |
 | Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | [`docs/runbooks/happybabytracker.md`](docs/runbooks/happybabytracker.md) |
-| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (P1 implemented, deploy pending; no app wired) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
+| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
 | Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
 | Grants and tags (test with `scripts/policy-test.sh`) | [`policy/policy.hujson`](policy/policy.hujson) |

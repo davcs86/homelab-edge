@@ -33,14 +33,15 @@ OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
 OLD = {**OLD, "db_role_admin_password": "adm-OLD", "db_role_superadmin_password": "sup-OLD", "gatus_heartbeat_pgbackrest_token": "pgbr-OLD", "db_role_xstockstrat_production_password": "prod-OLD",
        "db_role_xstockstrat_staging_password": "stg-OLD", **{k: PEM for k in init_secrets.DB_TLS_KEYS + init_secrets.PGBACKREST_DB_KEYS}}
 
-COMMSGUN_GENERATED = ["commsgun_admin_password", "commsgun_session_secret", "commsgun_admin_api_token",
+COMMSGUN_GENERATED = ["commsgun_session_secret", "commsgun_admin_api_token",
                       "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
 SMTP_TLS = [f"commsgun_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 SMTP_SERVER_NAME = "smtp.commsgun.invalid"
 OWNER_KEYS = ["resend_api_key", "commsgun_senders"]
-HBT_GENERATED = ["happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key",
+HBT_GENERATED = ["happybabytracker_internal_api_token", "happybabytracker_session_seal_key",
                  "happybabytracker_vapid_private_key"]
-HBT_OWNER_KEYS = ["happybabytracker_admin_username"]
+# Retired once each app imported its env admin (SSO spec § 3); the owner `sops unset`s them after the deploy.
+RETIRED_ADMIN_KEYS = ["commsgun_admin_password", "happybabytracker_admin_password", "happybabytracker_admin_username"]
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 SSO_TOKENS = ["authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
               "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password"]
@@ -92,10 +93,10 @@ class FillMissing(unittest.TestCase):
         for k in COMMSGUN_GENERATED:
             self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
         self.assertEqual(len({got[k] for k in COMMSGUN_GENERATED}), len(COMMSGUN_GENERATED))
-        for k in ("happybabytracker_admin_password", "happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
+        for k in ("happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
             self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
         self.assertRegex(got["happybabytracker_vapid_private_key"], r"^[A-Za-z0-9_-]{43}$")
-        self.assertTrue(set(OWNER_KEYS + HBT_OWNER_KEYS).isdisjoint(got))
+        self.assertTrue(set(OWNER_KEYS + RETIRED_ADMIN_KEYS).isdisjoint(got))
         self.assertIn("added gatus_heartbeat_db_token", r.stdout)
 
     def test_a_file_that_already_holds_the_owner_keys_keeps_them_including_the_nested_map(self):
@@ -233,11 +234,11 @@ class Registry(unittest.TestCase):
             self.assertIn(k, init_secrets.HAND_KEYS)
         self.assertEqual(set(COMMSGUN_GENERATED) - set(init_secrets.GENERATED), set())
 
-    def test_happybabytracker_owner_key_is_never_generated_or_required_by_fill_missing_but_is_known(self):
-        for k in HBT_OWNER_KEYS:
+    def test_the_retired_env_admin_keys_are_neither_generated_nor_known_nor_read(self):
+        for k in RETIRED_ADMIN_KEYS:
             self.assertNotIn(k, init_secrets.GENERATED)
-            self.assertNotIn(k, init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)
-            self.assertIn(k, init_secrets.HAND_KEYS)
+            self.assertNotIn(k, init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.HAND_KEYS)
+        self.assertTrue(set(RETIRED_ADMIN_KEYS).isdisjoint(secret_keys.used_keys()))
         self.assertEqual(set(HBT_GENERATED) - set(init_secrets.GENERATED), set())
 
     def test_happybabytracker_generated_keys_are_filled_when_missing_and_kept_when_present(self):
@@ -250,7 +251,7 @@ class Registry(unittest.TestCase):
                 init_secrets.fill_missing("unused.sops.yaml")
             self.assertEqual({k: written[k] for k in held | present.keys()}, {**held, **present})
             self.assertEqual(set(written) - set(held) - set(present), set(HBT_GENERATED) - set(present))
-            self.assertTrue(set(HBT_OWNER_KEYS).isdisjoint(written))
+            self.assertTrue(set(RETIRED_ADMIN_KEYS).isdisjoint(written))
             if present:
                 self.assertEqual(written["happybabytracker_vapid_private_key"], "vapid-OLD")
 

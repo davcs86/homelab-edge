@@ -91,7 +91,7 @@ commsgun_ui_public_hostname: "commsgun.{{ public_zone }}"   # the dashboard's OR
 # commsgun-api's fixed addresses on the commsgun and authelia-smtp networks; each listener binds one of them.
 commsgun_api_address: 172.16.200.10
 commsgun_smtp_address: 172.16.200.26
-commsgun_auth_mode: local   # local | both | oidc; a switch is a PR plus a deploy, no app login
+commsgun_auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
 commsgun_smtp_tls_server_name: smtp.commsgun.invalid   # the SMTP listener certificate's only name; Authelia's notifier tls.server_name
 # `key` names the SOPS key holding the app's bearer key; every email app needs an entry in the SOPS map commsgun_senders.
 # App daily limits may sum above the provider's: the provider cap wins and the excess is deferred, not dropped.
@@ -121,8 +121,9 @@ commsgun_apps:
     channels:
       email: {per_minute: 5, per_day: 30}
 
-# ---------- happybabytracker (tailnet-only family tracker; the API is never published) ----------
-happybabytracker_ui_private_hostname: "happybaby.{{ private_zone }}"   # the UI's ORIGIN
+# ---------- happybabytracker (family tracker on *.public behind SSO; the API is never published) ----------
+happybabytracker_ui_public_hostname: "happybaby.{{ public_zone }}"   # the UI's ORIGIN from P6 on
+happybabytracker_auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
 happybabytracker_ui_port: 9212
 happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
 
@@ -159,7 +160,7 @@ authelia_oidc_clients:
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
   - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://{{ commsgun_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_commsgun_pbkdf2}
-  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://happybaby.{{ public_zone }}/auth/callback",
+  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://{{ happybabytracker_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_happybabytracker_pbkdf2}
   - {id: xstockstrat-mcp-claude, kind: mcp, group: xstockstrat, audience: "https://{{ public_app_hostname }}/agent",
      scopes: [xstockstrat.read, xstockstrat.write, xstockstrat.admin, xstockstrat.trade, offline_access]}

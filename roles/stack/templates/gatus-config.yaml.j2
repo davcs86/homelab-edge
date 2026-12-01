@@ -142,6 +142,25 @@ endpoints:
       - "[CERTIFICATE_EXPIRATION] > 336h"
     alerts: [{type: ntfy}]
 
+  - name: happybabytracker-ui-public
+    group: public
+    url: https://{{ happybabytracker_ui_public_hostname }}/healthz
+    interval: 1m
+    <<: *public
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 336h"
+    alerts: [{type: ntfy}]
+
+  - name: happybabytracker-api-public
+    group: public
+    url: https://{{ happybabytracker_ui_public_hostname }}/healthz/api
+    interval: 1m
+    <<: *public
+    conditions:
+      - "[STATUS] == 200"
+    alerts: [{type: ntfy}]
+
   # Authelia's notifier skips its startup check, so only this sees the listener down or its private-CA leaf expiring.
   - name: commsgun-smtp
     group: edge
@@ -163,25 +182,6 @@ endpoints:
     conditions:
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: happybabytracker-ui-private
-    group: edge
-    url: https://{{ happybabytracker_ui_private_hostname }}/healthz
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: happybabytracker-api-private
-    group: edge
-    url: https://{{ happybabytracker_ui_private_hostname }}/healthz/api
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
     alerts: [{type: ntfy}]
 
   - name: public-default-404
