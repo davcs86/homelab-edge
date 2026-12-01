@@ -397,6 +397,7 @@ expect "happybaby SSO callback"                "200 happybabytracker-ui GET /aut
 kill "$hb_pid"; wait "$hb_pid" 2>/dev/null || true
 expect "happybaby upstream down"               "502" "$(req "$hbpub_host" "$hb/invite/canaryinvitedown")"
 wait_for_line "\"host\":\"$hbpub_host\",\"uri\":\"/invite/" access_logs || true
+wait_for_line "http.log.error.public_zone.*\"host\":\"$hbpub_host\",\"uri\":\"/invite/" docker logs caddy-routing-test || true
 wait_for_line "\"host\":\"$mixed_cg\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line "\"host\":\"$mixed\",\"uri\":\"/upstream-down" access_logs || true
 wait_for_line 'http.log.error.private_zone.*"uri":"/upstream-down"' docker logs caddy-routing-test || true
@@ -450,7 +451,7 @@ else
   echo "PASS  Caddy's stderr carries no query or Referer from *.private or *.public"
 fi
 for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.error.public_zone.*"uri":"/upstream-down"' "http.handlers.reverse_proxy.*\"host\":\"$llpriv_host\",\"uri\":\"/reset\"" \
-  "http.handlers.reverse_proxy.*\"host\":\"$hbpub_host\",\"uri\":\"/invite/\""; do
+  "http.log.error.public_zone.*\"host\":\"$hbpub_host\",\"uri\":\"/invite/\""; do
   if grep -qE "$want" "$work/caddy.stderr"; then echo "PASS  stderr has a query-less line: $want"; else echo "FAIL  stderr lacks: $want"; fail=1; fi
 done
 # Zone names are global in caddy-ratelimit: a second site with the same `limits` must still get its own counters.
