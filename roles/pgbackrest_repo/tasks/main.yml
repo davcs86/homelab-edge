@@ -5,6 +5,7 @@
     url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
     dest: /etc/apt/keyrings/pgdg.asc
     mode: "0644"
+    checksum: "sha256:{{ pgdg_apt_key_sha256 }}"
 
 - name: PGDG apt source
   ansible.builtin.copy:
