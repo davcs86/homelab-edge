@@ -137,7 +137,7 @@
         fail_msg: "secrets/edge.sops.yaml: {{ item }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop: >-
-        {{ ['resend_api_key', 'commsgun_admin_password', 'commsgun_session_secret', 'commsgun_admin_api_token',
+        {{ ['resend_api_key', 'commsgun_session_secret', 'commsgun_admin_api_token',
             'authelia_client_secret_commsgun'] + commsgun_apps | map(attribute='key') | list }}
 
     - name: Commsgun SMTP TLS files are PEM
@@ -156,14 +156,14 @@
         fail_msg: "commsgun_auth_mode must be local, oidc or both"
         quiet: true
 
-    # Minimums are the service's own start-up limits (api MinSecretLen, ui MIN_ADMIN_PASSWORD).
+    # Minimums are the service's own start-up limits (api MinSecretLen).
     - name: Commsgun secrets are as long as the service requires
       ansible.builtin.assert:
-        that: edge_secrets[item] | length >= (16 if item == 'commsgun_admin_password' else 32)
-        fail_msg: "secrets/edge.sops.yaml: {{ item }} is shorter than commsgun accepts (32 characters; 16 for the password)"
+        that: edge_secrets[item] | length >= 32
+        fail_msg: "secrets/edge.sops.yaml: {{ item }} is shorter than commsgun accepts (32 characters)"
         quiet: true
       loop: >-
-        {{ ['commsgun_admin_password', 'commsgun_session_secret', 'commsgun_admin_api_token']
+        {{ ['commsgun_session_secret', 'commsgun_admin_api_token']
            + commsgun_apps | map(attribute='key') | list }}
 
     - name: Commsgun senders are a map
@@ -229,7 +229,6 @@
       ansible.builtin.copy:
         dest: "{{ edge_root }}/commsgun/ui.env"
         content: |
-          ADMIN_PASSWORD='{{ edge_secrets.commsgun_admin_password }}'
           SESSION_SECRET='{{ edge_secrets.commsgun_session_secret }}'
           ADMIN_API_TOKEN='{{ edge_secrets.commsgun_admin_api_token }}'
           API_BASE_URL='http://commsgun-api:9201'
@@ -274,8 +273,6 @@
         fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop:
-        - {key: happybabytracker_admin_username}
-        - {key: happybabytracker_admin_password}
         - {key: happybabytracker_internal_api_token}
         - {key: happybabytracker_session_seal_key}
         - {key: authelia_client_secret_happybabytracker}
@@ -286,24 +283,15 @@
         fail_msg: "happybabytracker_auth_mode must be local, oidc or both"
         quiet: true
 
-    # The app's own start-up refusals (api/internal/constants: MinAdminPasswordLen, MinSecretLen, UsernamePattern; UI SESSION_SEAL_KEY).
+    # The app's own start-up refusals (api/internal/constants MinSecretLen; the UI's SESSION_SEAL_KEY).
     - name: Happybabytracker secrets are as long as the app requires
       ansible.builtin.assert:
         that: edge_secrets[item.key] | length >= item.min
-        fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is shorter than happybabytracker accepts (32 characters; 16 for the password)"
+        fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is shorter than happybabytracker accepts (32 characters)"
         quiet: true
       loop:
-        - {key: happybabytracker_admin_password, min: 16}
         - {key: happybabytracker_internal_api_token, min: 32}
         - {key: happybabytracker_session_seal_key, min: 32}
-
-    - name: Happybabytracker admin username has the shape the app accepts
-      ansible.builtin.assert:
-        that: edge_secrets[item.key] is match('^[a-z0-9._-]{3,32}$')
-        fail_msg: "secrets/edge.sops.yaml: {{ item.key }} must be 3-32 characters of a-z, 0-9, '.', '_' or '-'"
-        quiet: true
-      loop:
-        - {key: happybabytracker_admin_username}
 
     # The app refuses one VAPID variable without the other and a key that is not 43 unpadded base64url characters.
     - name: Happybabytracker VAPID key has the shape the app accepts
@@ -321,8 +309,6 @@
       ansible.builtin.copy:
         dest: "{{ edge_root }}/happybabytracker/api.env"
         content: |
-          ADMIN_USERNAME='{{ edge_secrets.happybabytracker_admin_username }}'
-          ADMIN_PASSWORD='{{ edge_secrets.happybabytracker_admin_password }}'
           INTERNAL_API_TOKEN='{{ edge_secrets.happybabytracker_internal_api_token }}'
           PUBLIC_ORIGIN='https://{{ happybabytracker_ui_public_hostname }}'
           VAPID_PRIVATE_KEY='{{ edge_secrets.happybabytracker_vapid_private_key }}'
