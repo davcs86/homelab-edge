@@ -42,6 +42,7 @@
   register: _ts_status
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Join the tailnet as tag:edge with a single-use, 10-minute key
   when: (_ts_status.stdout | default('{}') | from_json).BackendState | default('') != 'Running'
@@ -53,6 +54,13 @@
       register: _edge_key
       changed_when: true
       no_log: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Mint pre-auth key"
+      ansible.builtin.debug:
+        msg: "would run: headscale preauthkeys create --tags tag:edge --expiration 10m"
+      when: ansible_check_mode
+      changed_when: true
 
     - name: Tailscale up
       ansible.builtin.command: >-
@@ -62,12 +70,20 @@
         --accept-dns=false --accept-routes=false --ssh=false
       changed_when: true
       no_log: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Tailscale up"
+      ansible.builtin.debug:
+        msg: "would run: tailscale up --login-server https://{{ headscale_hostname }} --hostname {{ edge_tailnet_hostname }}"
+      when: ansible_check_mode
+      changed_when: true
 
 - name: Edge tailnet addresses
   ansible.builtin.command: tailscale ip {{ item }}
   loop: [-4, -6]
   register: _ts_ip
   changed_when: false
+  check_mode: false
 
 - name: Record tailnet addresses
   ansible.builtin.set_fact:
