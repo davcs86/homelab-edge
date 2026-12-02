@@ -11,7 +11,7 @@ from pathlib import Path
 import jinja2
 import yaml
 from jsonschema import Draft202012Validator, validators
-from jsonschema.exceptions import ValidationError, best_match
+from jsonschema.exceptions import SchemaError, ValidationError, best_match
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
@@ -163,6 +163,15 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             re.compile(python_pattern(pattern))
         except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
             raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({type(e).__name__}: {e})") from None
+    # Validating with a schema the meta-schema refuses (array-form `items`, an unknown type) raises instead of reporting.
+    for section in ("secrets", "settings"):
+        for sname, decl in manifest.get(section, {}).items():
+            if "schema" in decl:
+                try:
+                    Draft202012Validator.check_schema(decl["schema"], format_checker=None)
+                except SchemaError as e:
+                    where = ".".join([section, sname, "schema", *map(str, e.absolute_path)])
+                    raise fail(f"{where}: {e.message}") from None
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])

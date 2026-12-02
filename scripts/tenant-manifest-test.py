@@ -236,6 +236,21 @@ class Refusals(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with(name, manifest_edit=edit)
 
+    def test_a_declared_schema_jsonschema_cannot_use_is_refused_by_tenant_and_field(self):
+        """Checked against the 2020-12 meta-schema at load: validating with one would raise, not report."""
+        def array_items(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = [{"type": "object"}]
+        def secret_items(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"]["items"] = [{"type": "string"}]
+        def unknown_type(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["type"] = "list"
+        cases = ((array_items, r"^ok-files: settings\.config\.schema\.properties\.apps\.items: .* is not of type 'object', 'boolean'"),
+                 (secret_items, r"^ok-files: secrets\.senders\.schema\.additionalProperties\.properties\.senders\.items: "),
+                 (unknown_type, r"^ok-files: settings\.config\.schema\.properties\.apps\.type: "))
+        for edit, message in cases:
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with("ok-files", manifest_edit=edit)
+
     def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
         def edit(m):
             m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}
