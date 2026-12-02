@@ -53,12 +53,12 @@ Conditions the spec implies but states no spike item for. Each has a step in the
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | The owner's Discord user ID and the home-channel ID (spec § 12.1) | Owner supplies, into the private config repo at H2. The spike needs them only on the owner's machine |
-| Q2 | The OpenRouter chat model and the key's credit limit (§ 12.2) | Owner supplies |
+| Q1 | The owner's Discord user ID and the home-channel ID (spec § 12.1) | Due at H2, into the private config repo. The spike uses them only on the owner's machine |
+| Q2 | The OpenRouter chat model and the key's credit limit (§ 12.2) | Due at H2. Any chat model serves the spike; the owner sets the limit on the key |
 | Q3 | Proxmox guest IDs, LAN addresses, storage for `llm` (§ 12.4) | Needed at H1, not for the spike. Hostnames `llm` and `hermes`; `local-zfs` like `db` |
 | Q4 | Are `hermes-data` backups needed (§ 12.5)? | No. A rebuild loses memories and jobs and needs one MCP login. Requirement R12 keeps the option open |
-| Q5 | If Hermes's MCP login needs a loopback redirect (§ 12.7) | The device flow if both sides support it; otherwise accept one declared loopback redirect |
-| Q6 | Who runs the spike, and from what | The owner, by hand on the UM890, from a throwaway kit kept outside the repo, as SSO P0 did. Only results enter the repo |
+| Q5 | If Hermes's MCP login needs a loopback redirect (§ 12.7) | Settled by the spike (Task 3 Step 4). The device flow if both sides support it; otherwise accept one declared loopback redirect |
+| Q6 | Who runs the spike, and from what. **The only question that blocks H0** | The owner, by hand on the UM890, from a throwaway kit kept outside the repo, as SSO P0 did. Only results enter the repo |
 | Q7 | Which of the four deferred tools join `tools.include` (§ 12.6) | Owner decides at H2 |
 
 ## Spike outputs
@@ -84,8 +84,8 @@ H0 produces these named values. The spec's § 9 "H0 record" table (Task 3) holds
 
 ### Task 0: Owner inputs (hard stop)
 
-- [ ] **Step 1:** The owner answers Q1, Q2, Q5 and Q6. Record each answer in the Questions table with its date. Q3, Q4 and
-  Q7 may wait for their phase.
+- [ ] **Step 1:** The owner answers Q6. Record the answer in the Questions table with its date. Every other question waits
+  for its phase or is settled by the spike.
 - [ ] **Step 2:** The owner creates the Discord application and bot (one private server, "Public Bot" off, Message Content
   and Server Members intents on) and a dedicated OpenRouter key with a credit limit, on an account that refuses providers
   that train on prompts.
