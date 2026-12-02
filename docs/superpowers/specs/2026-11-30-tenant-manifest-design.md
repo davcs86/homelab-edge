@@ -230,8 +230,11 @@ second task, since it holds key names only.
 ```yaml
 edge_tenants:
   - name: happybabytracker
+    source: davcs86/happybabytracker   # stage 2: the GitHub repository the images are built from
     manifest: tenants/happybabytracker/manifest.yml
-    images: {api: {pin: happybabytracker_api_image}, ui: {pin: happybabytracker_ui_image}}   # names of pin variables
+    images:                  # names of pin variables; stage 2 adds each image's repository
+      api: {pin: happybabytracker_api_image, repository: ghcr.io/davcs86/happybabytracker-api}
+      ui: {pin: happybabytracker_ui_image, repository: ghcr.io/davcs86/happybabytracker-ui}
     subnet: 172.16.200.32/28
     routes:
       ui: {zone: private, label: happybaby, host_port: 9212}
