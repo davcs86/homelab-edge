@@ -533,6 +533,91 @@ class RetireOrder(unittest.TestCase):
             self.assertEqual(first.get("ansible.builtin.import_tasks"), "edge_root.yml", path)
 
 
+AFTER_PREFLIGHT = "the core would start now"
+
+
+def run_preflight(work: Path, edge_root: Path, model, fixture_values):
+    """site.yml's pre-task on its own, then a marker standing for the roles after it."""
+    work.mkdir(parents=True, exist_ok=True)
+    vars_json = work / "preflight-vars.json"
+    vars_json.unlink(missing_ok=True)
+    with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump({"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": fixture_values,
+                   "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}, f)
+    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    preflight = next(t for t in site["pre_tasks"] if t.get("name") == "Tenants new to this edge have usable secrets")
+    play = [{"name": "Preflight", "hosts": "localhost", "gather_facts": False,
+             "tasks": [preflight, {"name": "After", "ansible.builtin.debug": {"msg": AFTER_PREFLIGHT}}]}]
+    (work / "preflight.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+    env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
+           "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
+           "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+    cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "preflight.yml"),
+                             "-e", f"@{vars_json}"], env)
+    r = run(*cmd, env=full_env, cwd=ROOT, timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+
+class PreflightOrder(unittest.TestCase):
+    def test_site_checks_new_tenants_after_the_model_and_before_anything_changes(self):
+        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        names = [t.get("name") for t in site["pre_tasks"]]
+        at = names.index("Tenants new to this edge have usable secrets")
+        self.assertLess(names.index("Tenant model"), at)
+        self.assertLess(at, names.index("Stop tenants that left the registry"))
+        self.assertEqual(site["pre_tasks"][at]["ansible.builtin.include_role"], {"name": "tenant", "tasks_from": "preflight"})
+        first = yaml.safe_load((ROOT / "roles/tenant/tasks/preflight.yml").read_text())[0]
+        self.assertEqual(first.get("ansible.builtin.import_tasks"), "edge_root.yml")
+
+    def test_the_problems_are_computed_hidden_and_shown_by_key(self):
+        tasks = yaml.safe_load((ROOT / "roles/tenant/tasks/preflight.yml").read_text())
+        computed = next(t for t in tasks if "tenant_secret_problems" in json.dumps(t))
+        self.assertIs(computed.get("no_log"), True)
+        shown = next(t for t in tasks if "ansible.builtin.fail" in t)
+        self.assertNotIn("no_log", shown)
+
+
+@unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
+class Preflight(unittest.TestCase):
+    """A tenant whose directory does not exist yet (its first deploy, e.g. a migration out of the core) must not let the
+    core change with unusable secrets; one already deployed keeps the tenant role's failure isolation."""
+    BAD = "t" * 40 + "'"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(remove_tree, self.dir)
+        self.model = tenant_model.build(mt.VARS, FIXTURES)
+
+    def test_a_new_tenant_with_an_unusable_secret_stops_the_play_before_the_core_changes(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+        self.assertRegex(out, r"Tenants new to this edge have unusable secrets: ok: ok_internal_api_token holds a character")
+        self.assertNotIn("t" * 40, out)
+
+    def test_an_email_app_without_senders_is_named(self):
+        def drop(v):
+            v["edge_tenants"][2]["settings"]["config"]["apps"].append({"id": "b", "key": "${secret.app_key_a}",
+                                                                       "senders": "${secret.senders.b.senders}"})
+        model = mt.build_with(registry_edit=drop)
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ok-files: ok_files_senders has no b.senders", out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+
+    def test_a_deployed_tenant_keeps_failure_isolation(self):
+        (self.dir / "edge/tenants/ok").mkdir(parents=True)
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+        self.assertEqual(rc, 0, out)
+        self.assertIn(AFTER_PREFLIGHT, out)
+
+    def test_usable_secrets_pass(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, FIXTURE_VALUES)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(AFTER_PREFLIGHT, out)
+        self.assertFalse(root_exists(self.dir / "edge"))  # nothing is written
+
+
 @unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
 class RetireDeparted(unittest.TestCase):
     """A fake docker logs its calls and their working directory; `... down` succeeds, except for a project named `stuck`."""

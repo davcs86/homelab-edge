@@ -512,6 +512,16 @@ class ExtraSecrets(FixtureModel):
         missing = {k: v for k, v in secrets.items() if k != "ok_files_app_key_c"}
         self.assertRegex(" ".join(tenant_model.secret_problems(t, missing, VARS)), "ok_files_app_key_c is missing")
 
+    def test_the_declared_pattern_applies_to_each_name(self):
+        m = self.build(["app_key_b"], decl={**self.DECL, "pattern": "^[A-Za-z0-9_-]+$"})
+        t = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        secrets = {**SECRETS, "ok_files_app_key_b": "b" * 32}
+        self.assertEqual(tenant_model.secret_problems(t, secrets, VARS), [])
+        for bad in ("b" * 32 + "!", "b" * 32 + "\n"):
+            with self.subTest(repr(bad)):
+                problems = tenant_model.secret_problems(t, {**secrets, "ok_files_app_key_b": bad}, VARS)
+                self.assertEqual(problems, ["secret ok_files_app_key_b does not match its pattern"])
+
     def test_a_name_needs_the_manifests_declaration_and_must_be_new(self):
         with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets: the manifest declares no extra_secrets"):
             self.build(["app_key_b"], decl=None)
@@ -786,7 +796,8 @@ class Commsgun(RealModel):
                     problems = self.problems(**{key: bad + "x" * 40})
                     self.assertRegex(problems, f"{key} holds a character")
                     self.assertNotIn(bad, problems)
-        # The app keys reach only the JSON value, which escapes ' as ' and \ as \\.
+        # In the tenant the app keys reach only the JSON value, which escapes ' and \; Authelia's own env line for
+        # commsgun_app_key_authelia is checked by the core (sso_smtp.password, authelia-config-test).
         s = self.secrets(commsgun_app_key_ops="k'\\" + "x" * 40)
         self.assertEqual(tenant_model.secret_problems(self.t, s, self.v), [])
         config = tenant_model.render(self.t, s, self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
@@ -816,6 +827,8 @@ class Commsgun(RealModel):
         senders = {k: v for k, v in self.SENDERS.items() if k != "ops"}
         with self.assertRaisesRegex(tenant_model.TenantError, r"^commsgun: commsgun_senders has no ops\.senders$"):
             tenant_model.render(self.t, self.secrets(commsgun_senders=senders), self.v)
+        # Reported before any file is written, as "Secrets are usable" shows it: the key and the path, never a value.
+        self.assertEqual(self.problems(commsgun_senders=senders), "commsgun_senders has no ops.senders")
 
     def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):  # EDGE-01
         sys.path.insert(0, str(ROOT / "scripts"))

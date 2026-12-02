@@ -608,10 +608,13 @@ def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
     r = _Resolver(tenant, secrets, vars)
     for s in tenant["services"]:
         for v in s["env"].values():
-            if isinstance(v, Mapping) and ("json" in v or tenant["settings"][v["when"].split(".", 1)[1]] is not True):
+            if isinstance(v, Mapping) and "when" in v and tenant["settings"][v["when"].split(".", 1)[1]] is not True:
                 continue
             try:
-                r.interpolate(v if isinstance(v, str) else v["value"], True, 0)
+                if isinstance(v, Mapping) and "json" in v:
+                    r.value(v["json"], False)  # a path into an object secret that is not there names its key and path
+                else:
+                    r.interpolate(v if isinstance(v, str) else v["value"], True, 0)
             except TenantError as e:
                 if e.message not in problems:
                     problems.append(e.message)

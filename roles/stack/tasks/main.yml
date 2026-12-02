@@ -169,6 +169,19 @@
         fail_msg: "sso_smtp.sender is missing or holds a quote, backslash or line break"
         quiet: true
 
+    - name: Authelia's SMTP password fits a single-quoted env line
+      ansible.builtin.assert:
+        that:
+          - sso_smtp.password is defined
+          - sso_smtp.password is string
+          - sso_smtp.password | length > 0
+          - "\"'\" not in sso_smtp.password"
+          - "'\\\\' not in sso_smtp.password"
+          - "'\\r' not in sso_smtp.password"
+          - "'\\n' not in sso_smtp.password"
+        fail_msg: "sso_smtp.password is missing, empty, or holds a quote, backslash or line break"
+        quiet: true
+
     # 4.39.28 reads only the X_AUTHELIA_CONFIG_FILTERS name; with any other every env template stays literal.
     - name: Authelia environment
       ansible.builtin.copy:

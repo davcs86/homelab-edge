@@ -470,6 +470,13 @@ class StackAssertions(unittest.TestCase):
         for senders in ({}, {"authelia": {}}):
             self.assertEqual(first_failure(stack_secrets(commsgun_senders=senders)), sender_msg, senders)
 
+    def test_the_smtp_password_fits_its_env_line(self):  # EDGE_SMTP_PASSWORD='…' in authelia.env
+        msg = "sso_smtp.password is missing, empty, or holds a quote, backslash or line break"
+        good = stack_secrets()["commsgun_app_key_authelia"]
+        for bad in (None, "", 7, good[:2] + "'" + good[2:], good + "\\", good + "\r", good + "\n", "a\nb" + good):
+            with self.subTest(repr(bad)):
+                self.assertEqual(first_failure(stack_secrets(commsgun_app_key_authelia=bad)), msg)
+
     def test_the_jwks_key_must_be_a_pkcs8_pem(self):
         key = "authelia_oidc_jwks_key"
         for bad in (None, 7, "", "fake-key", "-----BEGIN RSA PRIVATE KEY-----\nZmFrZQ==\n-----END RSA PRIVATE KEY-----\n"):
