@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - run: scripts/install-collections.sh
       - name: yamllint
         run: yamllint -s .
       - name: ansible-lint
@@ -110,7 +110,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - run: scripts/install-collections.sh
       - name: Build Caddy with pinned plugins
         run: |
           v=inventories/prod/group_vars/all/versions.yml
@@ -140,7 +140,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - run: scripts/install-collections.sh
       - name: Pinned Authelia validates the rendered config and the generated client hashes
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
