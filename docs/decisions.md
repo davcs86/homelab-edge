@@ -120,8 +120,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   variable warns on every run), and the model resolves the registry's `manifest` paths against the instance directory,
   so the registry and manifests moved unchanged. Every playbook imports `instance-check.yml` first, which fails unless
   the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`); it targets
-  `all:localhost` with `run_once` and the tag `always`, so no `--limit` or `--tags` skips it, and `any_errors_fatal` stops
-  the whole run. Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+  `all:localhost` with a `run_once` assert delegated to localhost (no host's connection settings are evaluated) and the
+  tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
+  `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
+  Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 
 ## Known traps
 
