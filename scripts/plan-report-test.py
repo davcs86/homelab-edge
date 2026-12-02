@@ -9,15 +9,25 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from child_env import child_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "scripts/plan-report.py"
 ALLOW = ROOT / "plan-allow.txt"
 SECRET = "s3cr3t-" + "x" * 33
 HOST, PLAY = "edge-sfo3-01", "Configure the edge"
+ANSIBLE_ENV = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
+               "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_NOCOLOR": "1"}
+
+
+def child(args, extra=None, **kw):
+    return subprocess.run(args, capture_output=True, text=True, timeout=300, env=child_env(extra), **kw)
 
 
 def result(changed=False, **kw):
@@ -53,7 +63,7 @@ def report(data, allow=None, raw=None):
         if allow is not None:
             (Path(d) / "allow.txt").write_text(allow)
             args[2:2] = ["--allow", str(Path(d) / "allow.txt")]
-        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        r = child(args)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -146,13 +156,11 @@ class Report(unittest.TestCase):
     def test_a_missing_allow_list_file_exits_2(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "plan.json").write_text(json.dumps(callback([UNCHANGED])))
-            r = subprocess.run([sys.executable, str(REPORT), "--allow", str(Path(d) / "nope.txt"), str(Path(d) / "plan.json")],
-                               capture_output=True, text=True, timeout=60)
+            r = child([sys.executable, str(REPORT), "--allow", str(Path(d) / "nope.txt"), str(Path(d) / "plan.json")])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
     def test_reads_standard_input(self):
-        r = subprocess.run([sys.executable, str(REPORT)], input=json.dumps(callback([CADDYFILE])), capture_output=True, text=True,
-                           timeout=60)
+        r = child([sys.executable, str(REPORT)], input=json.dumps(callback([CADDYFILE])))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("stack : Caddyfile", r.stdout)
 
@@ -179,15 +187,13 @@ class RealCallback(unittest.TestCase):
             (d / "out/same.txt").write_text("same\n")
             (d / "play.yml").write_text(yaml.safe_dump([{"name": "Demo", "hosts": "localhost", "gather_facts": False,
                                                           "roles": ["demo"]}]))
-            env = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"),
-                   "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_ROLES_PATH": str(d / "roles"),
-                   "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_NOCOLOR": "1"}
-            play = subprocess.run([ansible_playbook(), "-i", "localhost,", "-c", "local", "-e",
-                                   f"ansible_python_interpreter={sys.executable}", "--check", "--diff", str(d / "play.yml")],
-                                  capture_output=True, text=True, env=env, cwd=d, timeout=300)
+            play = child([ansible_playbook(), "-i", "localhost,", "-c", "local", "-e",
+                          f"ansible_python_interpreter={sys.executable}", "--check", "--diff", str(d / "play.yml")],
+                         extra={**ANSIBLE_ENV, "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "ANSIBLE_ROLES_PATH": str(d / "roles")},
+                         cwd=d)
             self.assertEqual(play.returncode, 0, play.stderr)
             self.assertIn(SECRET, play.stdout)  # the diff is in the callback output, so the report must not print it
-            r = subprocess.run([sys.executable, str(REPORT)], input=play.stdout, capture_output=True, text=True, timeout=60)
+            r = child([sys.executable, str(REPORT)], input=play.stdout)
             self.assertFalse((d / "out/p.txt").exists())
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         lines = [re.sub(r":\d+$", "", s) for s in re.findall(r"^CHANGED .*$", r.stdout, re.M)]
@@ -195,6 +201,33 @@ class RealCallback(unittest.TestCase):
                                  "CHANGED localhost | Demo | demo : Plain file | roles/demo/tasks/main.yml"], r.stdout)
         self.assertNotIn(SECRET, r.stdout + r.stderr)
 
+
+CANARY = "canary-" + "c4n4ry" * 6
+
+
+class ChildEnvironment(unittest.TestCase):
+    """A credential in the caller's environment reaches neither the report nor Ansible."""
+
+    def setUp(self):
+        patcher = unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_script_under_test(self):
+        r = child([sys.executable, "-c", "import os; print(repr(os.environ.get('DIGITALOCEAN_TOKEN')), 'CANARY_SECRET' in os.environ)"])
+        self.assertEqual(r.stdout.strip(), "'' False")
+
+    @unittest.skipUnless(ansible_playbook(), "ansible-playbook is required")
+    def test_ansible_playbook(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+                {"ansible.builtin.debug": {"msg": "<{{ lookup('ansible.builtin.env', 'DIGITALOCEAN_TOKEN') }}|"
+                                                  "{{ lookup('ansible.builtin.env', 'CANARY_SECRET') }}>"}}]}]))
+            r = child([ansible_playbook(), "-i", "localhost,", "-c", "local", "-e", f"ansible_python_interpreter={sys.executable}",
+                       str(Path(d) / "play.yml")], extra=ANSIBLE_ENV, cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r'"?msg"?: "?<\|>"?\n')
+        self.assertNotIn(CANARY, r.stdout + r.stderr)
 
 class AllowList(unittest.TestCase):
     """The committed list: every entry has a reason and names a task that exists, as `<role> : <task name>`."""

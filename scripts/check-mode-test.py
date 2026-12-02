@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import jinja2
@@ -773,6 +774,44 @@ class ClassificationBites(unittest.TestCase):
                 self.setUp()
                 edit()
                 self.assertProblem(r"ansible_check_mode|cannot be judged statically")
+
+
+CANARY = "canary-" + "c4n4ry" * 6
+SHOW_ENV = "import os; print(repr(os.environ.get('DIGITALOCEAN_TOKEN')), 'CANARY_SECRET' in os.environ)"
+
+
+@unittest.skipUnless(ts.REQUIRE or (ts.ansible_playbook() and ts.can_be_root()), "ansible-playbook and root (or sudo -n) are required")
+class ChildEnvironment(unittest.TestCase):
+    """A credential in the caller's environment reaches no child: not a command, not one run as root, not Ansible."""
+
+    def setUp(self):
+        patcher = unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_command(self):
+        r = ts.run(sys.executable, "-c", SHOW_ENV)
+        self.assertEqual(r.stdout.strip(), "'' False")
+
+    def test_a_command_run_as_root(self):
+        cmd, env = ts.as_root([sys.executable, "-c", SHOW_ENV], {"X": "1"})
+        self.assertEqual(ts.run(*cmd, env=env).stdout.strip(), "'' False")
+
+    def test_ansible_playbook_as_the_role_runners_start_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            play = Path(d) / "play.yml"
+            play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [{"ansible.builtin.debug": {
+                "msg": "<{{ lookup('ansible.builtin.env', 'DIGITALOCEAN_TOKEN') }}|{{ lookup('ansible.builtin.env', 'CANARY_SECRET') }}>"}}]}]))
+            cmd, env = ts.as_root([ts.ansible_playbook(), "-i", "localhost,", "-c", "local", "-e",
+                                   f"ansible_python_interpreter={sys.executable}", str(play)], {"ANSIBLE_NOCOLOR": "1"})
+            r = ts.run(*cmd, env=env, cwd=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r'"?msg"?: "?<\|>"?\n')
+        self.assertNotIn(CANARY, r.stdout + r.stderr)
+
+    def test_the_report_and_the_tree_helpers(self):
+        r = ts.run(sys.executable, "-c", SHOW_ENV)  # report() and tree() call ts.run and ts.as_root without an env of their own
+        self.assertEqual(r.stdout.strip(), "'' False")
 
 # ---------- the tenant role, retirement and pre-flight under --check, with a fake docker ----------
 

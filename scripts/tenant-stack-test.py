@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
 import tenant_model  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 
 def _load(name, path):
@@ -53,8 +54,8 @@ MISSING_DIGEST = STANDIN.split("@")[0] + "@sha256:" + "0" * 64
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
 
 
-def run(*args, check=False, timeout=300, **kw):
-    return subprocess.run(list(args), capture_output=True, text=True, check=check, timeout=timeout, **kw)
+def run(*args, check=False, timeout=300, env=None, **kw):
+    return subprocess.run(list(args), capture_output=True, text=True, check=check, timeout=timeout, env=env or child_env(), **kw)
 
 
 def compose_cli():
@@ -76,8 +77,8 @@ def can_be_root():
 
 def as_root(cmd, env):
     if os.geteuid() == 0:
-        return cmd, {**os.environ, **env}
-    return ["sudo", "-n", "env", f"PATH={os.environ['PATH']}", *(f"{k}={v}" for k, v in env.items()), *cmd], None
+        return cmd, child_env(env)
+    return ["sudo", "-n", "env", "-i", *(f"{k}={v}" for k, v in child_env(env).items()), *cmd], None
 
 
 def remove_tree(path):
