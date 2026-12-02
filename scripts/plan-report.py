@@ -5,8 +5,8 @@ change something: one line per changed task (host, play, task name, task file). 
 usage: plan-report.py [--allow FILE] [CALLBACK_JSON]   (standard input without CALLBACK_JSON)
 
 Allow-list lines are `<role> : <task name>  # <reason>`, matched exactly against the task name Ansible prints; a line
-without a reason is refused, and an entry that matched no changed task is reported as stale.
-Exit 0: nothing changed, or only allowed tasks. 1: a task not allowed changed, or an entry is stale.
+without a reason is refused, and an entry that matched no changed task is printed as stale (the exit is unaffected).
+Exit 0: nothing changed, or only allowed tasks. 1: a task not allowed changed.
 2: the input or the allow-list is unusable, or a host failed or was unreachable, so the plan is incomplete."""
 import argparse
 import json
@@ -105,7 +105,7 @@ def main(argv=None):
     not_allowed = [c for c in changes if c[2] not in allowed]
     print(f"plan: {len(changes)} changed, {len(changes) - len(not_allowed)} allowed, {len(not_allowed)} not allowed, "
           f"{len(stale)} stale allow-list entries")
-    return 1 if not_allowed or stale else 0
+    return 1 if not_allowed else 0
 
 
 if __name__ == "__main__":

@@ -107,10 +107,12 @@ class Report(unittest.TestCase):
         rc, out = report(callback([CADDYFILE]), allow="# header comment\n\n   \nstack : Caddyfile  # r\n")
         self.assertEqual(rc, 0, out)
 
-    def test_a_stale_entry_is_reported_and_exits_1(self):
-        rc, out = report(callback([UNCHANGED]), allow="stack : Gone  # was always changed\n")
-        self.assertEqual(rc, 1, out)
-        self.assertIn("STALE stack : Gone (allow-list line 1)", out)
+    def test_a_stale_entry_is_reported_and_does_not_change_the_exit(self):
+        for tasks, want in (([UNCHANGED], 0), ([CADDYFILE], 1)):
+            with self.subTest(want=want):
+                rc, out = report(callback(tasks), allow="stack : Gone  # was always changed\n")
+                self.assertEqual(rc, want, out)
+                self.assertIn("STALE stack : Gone (allow-list line 1)", out)
 
     def test_failed_or_unreachable_hosts_exit_2(self):
         for key in ("failures", "unreachable"):
@@ -207,7 +209,7 @@ class AllowList(unittest.TestCase):
 
     def test_the_committed_list_parses(self):
         rc, out = report(callback([UNCHANGED]), allow=ALLOW.read_text())
-        self.assertIn(rc, (0, 1), out)  # 1 only for stale entries: this fixture changes nothing
+        self.assertEqual(rc, 0, out)
         self.assertNotRegex(out, r"allow-list line \d+:")  # a refused line; stale ones read "(allow-list line N)"
 
     def test_every_entry_names_an_existing_task(self):
