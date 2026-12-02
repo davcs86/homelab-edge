@@ -99,6 +99,12 @@ class Paths(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("/nonexistent/instance", r.stderr)
 
+    def test_a_failed_resolution_leaves_the_callers_values_untouched(self):
+        env = {**os.environ, "EDGE_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"}
+        r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
+
 
 if __name__ == "__main__":
     unittest.main()
