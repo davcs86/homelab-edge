@@ -26,6 +26,7 @@
   ansible.builtin.command: age-keygen -y /etc/edge-backup/restore-test.agekey
   register: _restore_pub
   changed_when: false
+  check_mode: false
 
 - name: Recipients
   ansible.builtin.copy:
@@ -52,6 +53,7 @@
   ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
   register: _backup_hs_nodes
   changed_when: false
+  check_mode: false
 
 - name: Tailnet address of the backup host
   ansible.builtin.set_fact:
