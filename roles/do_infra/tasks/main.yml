@@ -162,7 +162,7 @@
 
 - name: Pin the reserved IP in inventory (the workflow commits this file)
   ansible.builtin.copy:
-    dest: "{{ playbook_dir }}/../inventories/prod/group_vars/all/generated.yml"
+    dest: "{{ instance_vars_dir }}/generated.yml"
     mode: "0644"
     content: |
       ---

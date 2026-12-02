@@ -2,10 +2,12 @@
 - name: Configure the edge
   hosts: edge
   become: true
+  vars_files:
+    - "{{ instance_tenants_dir }}/registry.yml"
   pre_tasks:
     - name: Load secrets
       community.sops.load_vars:
-        file: ../secrets/edge.sops.yaml
+        file: "{{ instance_secrets_dir }}/edge.sops.yaml"
         name: edge_secrets
       delegate_to: localhost
       become: false
@@ -13,7 +15,7 @@
     # Only the inputs the model reads: no secret reaches the filter, so the fact needs no no_log.
     - name: Tenant model
       ansible.builtin.set_fact:
-        edge_tenant_model: "{{ _tenant_inputs | tenant_model(playbook_dir ~ '/..') }}"
+        edge_tenant_model: "{{ _tenant_inputs | tenant_model(instance_dir) }}"
       vars:
         _pins: "{{ edge_tenants | map(attribute='images') | map('dict2items') | flatten | map(attribute='value.pin') | unique }}"
         _tenant_inputs: >-

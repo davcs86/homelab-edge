@@ -30,7 +30,7 @@
 
     - name: Load secrets
       community.sops.load_vars:
-        file: ../secrets/edge.sops.yaml
+        file: "{{ instance_secrets_dir }}/edge.sops.yaml"
         name: edge_secrets
       delegate_to: localhost
       become: false

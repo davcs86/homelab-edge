@@ -4,6 +4,8 @@
   hosts: edge
   become: true
   gather_facts: false
+  vars_files:
+    - "{{ instance_tenants_dir }}/registry.yml"
   vars:
     _compose: docker compose -f {{ edge_root }}/compose.yml
     # Each tenant project too; the registry names them, so this play builds no tenant model and never fails on one.
