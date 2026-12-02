@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Validates and builds the fixture tenants with scripts/tenant_model.py: schema, forbidden fields, names, subnets,
+ports, references, and the env values render() writes."""
+import copy
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tenant_model  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "tenant-fixtures"
+PLATFORM = {
+    "public_zone": "public.example.com",
+    "private_zone": "private.example.com",
+    "authelia_public_hostname": "auth.public.example.com",
+    "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
+                  "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
+}
+VARS = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
+M = tenant_model.build(VARS, FIXTURES)
+PEM = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
+SECRETS = {
+    "ok_admin_login": "owner.name", "ok_internal_api_token": "t" * 40, "authelia_client_secret_ok": "c" * 40,
+    "ok_files_app_key_a": "key-a", "ok_files_senders": {"a": {"senders": ["A <a@example.com>", "it's \\ me"]}},
+    **{f"ok_files_smtp_tls_{n}_{k}": PEM for n in ("ca", "server") for k in ("crt", "key")},
+}
+
+
+def tenant(name, model=M):
+    return next(t for t in model["tenants"] if t["name"] == name)
+
+
+def route(t, name):
+    return next(r for r in M["routes"] if r["tenant"] == t and r["name"] == name)
+
+
+def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None):
+    """Builds from a temporary copy of the fixtures after editing one manifest and/or the registry."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(FIXTURES, d, dirs_exist_ok=True)
+        path = d / tenant_name / "manifest.yml"
+        manifest = yaml.safe_load(path.read_text())
+        if service_extra:
+            next(iter(manifest["services"].values())).update(service_extra)
+        if manifest_edit:
+            manifest_edit(manifest)
+        path.write_text(yaml.safe_dump(manifest))
+        v = copy.deepcopy(VARS)
+        if registry_edit:
+            registry_edit(v)
+        return tenant_model.build(v, d)
+    finally:
+        shutil.rmtree(d)
+
+
+def render_with(name="ok", **overrides):
+    return tenant_model.render(tenant(name), {**SECRETS, **overrides}, VARS)
+
+
+class Model(unittest.TestCase):
+    def test_builds_the_fixture_model(self):
+        m = tenant_model.build(VARS, FIXTURES)
+        self.assertEqual([t["name"] for t in m["tenants"]], ["ok", "ok-mcp", "ok-files"])
+        self.assertEqual(m["tenants"][0]["services"][0]["name"], "ok-api")
+        self.assertEqual(m["tenants"][0]["ip_range"], "172.16.201.0/29")
+
+    def test_ports_images_and_volumes(self):
+        ui = tenant("ok")["services"][1]
+        self.assertEqual(ui["ports"], [{"host_port": 9312, "container_port": 9212}])
+        self.assertEqual(ui["image"], VARS["ok_ui_image"])
+        self.assertEqual(ui["depends_on"], ["ok-api"])
+        self.assertEqual(tenant("ok")["volumes"], [{"key": "data", "name": "edge_ok-data", "external": True}])
+        self.assertEqual(tenant("ok-mcp")["volumes"], [{"key": "data", "name": "ok-mcp_data", "external": False}])
+        self.assertEqual(M["backups"], [{"tenant": "ok", "volume": "edge_ok-data", "file": "ok.db", "uid": 10001},
+                                        {"tenant": "ok-files", "volume": "ok-files_data", "file": "ok-files.db", "uid": 10001}])
+
+    def test_zone_names_carry_the_tenant(self):  # EDGE-12
+        self.assertEqual([z["zone"] for z in route("ok", "ui")["rate_limits"]], ["ok_login", "ok_login_hourly"])
+        self.assertEqual(route("ok-mcp", "mcp")["rate_limits"], [{"zone": "ok-mcp_mcp", "like": "mcp", "methods": [], "paths": []}])
+
+    def test_routes(self):
+        r = route("ok-mcp", "mcp")
+        self.assertEqual((r["hostname"], r["kind"], r["path"], r["body_limit"], r["flush"], r["staging_vm"]),
+                         ("ok-mcp.public.example.com", "mcp", "/mcp", "1MB", True, "deny"))
+        self.assertEqual(route("ok-mcp", "ingest")["staging_vm"], "allow")
+        self.assertTrue(route("ok", "ui")["strip_sso_cookie"])
+        self.assertEqual(M["private_names"], ["hooks.private.example.com", "files.private.example.com"])
+
+    def test_probe_and_client_names(self):
+        self.assertIn("ok-ui-public", {p["name"] for p in M["probes"]})
+        self.assertEqual({c["id"] for c in M["oidc_clients"]}, {"ok", "ok-mcp-claude"})
+
+    def test_probes(self):
+        p = {x["name"]: x for x in M["probes"]}
+        self.assertEqual(p["ok-ui-public"], {"name": "ok-ui-public", "group": "public", "kind": "http", "method": "GET",
+                                             "url": "https://ok.public.example.com/healthz", "interval": "1m",
+                                             "status": 200, "certificate_hours": 336})
+        self.assertEqual((p["ok-mcp-portal-requires-auth"]["method"], p["ok-mcp-portal-requires-auth"]["status"]), ("POST", 401))
+        self.assertEqual(p["ok-mcp-ingest-private"]["group"], "edge")
+        self.assertEqual(p["ok-files-smtp"], {"name": "ok-files-smtp", "group": "edge", "kind": "starttls", "method": None,
+                                              "url": "starttls://172.16.201.58:9203", "interval": "1m", "status": None,
+                                              "certificate_hours": 720})
+
+    def test_oidc_clients_groups_and_lifespans(self):
+        c = {x["id"]: x for x in M["oidc_clients"]}
+        self.assertEqual(c["ok"], {"id": "ok", "kind": "web", "group": "ok", "redirect_uri": "https://ok.public.example.com/auth/callback",
+                                   "key": "authelia_client_secret_ok_pbkdf2"})
+        self.assertEqual(c["ok-mcp-claude"], {"id": "ok-mcp-claude", "kind": "mcp", "group": "ok-mcp",
+                                              "audience": "https://ok-mcp.public.example.com/mcp",
+                                              "scopes": ["ok-mcp", "offline_access"], "lifespan": "ok-mcp-claude"})
+        self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])
+        self.assertEqual(M["lifespans"], {"ok-mcp-claude": {"access_token": "5m"}})
+
+    def test_secret_key_defaults_and_overrides(self):
+        self.assertEqual(tenant("ok")["secret_keys"]["internal_api_token"], "ok_internal_api_token")
+        self.assertEqual(tenant("ok")["secret_keys"]["admin_username"], "ok_admin_login")
+        self.assertEqual(tenant("ok-files")["secret_keys"]["smtp_tls.server_key"], "ok_files_smtp_tls_server_key")
+        self.assertEqual(M["owner_secrets"], ["ok_admin_login", "ok_files_senders"])
+        self.assertEqual(M["oidc_pairs"], ["authelia_client_secret_ok"])
+        self.assertIn({"key": "ok_files_smtp_tls", "kind": "tls_set", "params": {"server_name": "smtp.ok-files.invalid"}},
+                      M["generated_secrets"])
+        self.assertIn({"key": "ok_internal_api_token", "kind": "token", "params": {"length": 48}}, M["generated_secrets"])
+        keys = tenant_model.secret_keys(FIXTURES, VARS)
+        for k in ("ok_internal_api_token", "ok_admin_login", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2",
+                  "ok_files_smtp_tls_ca_key", "ok_files_senders"):
+            self.assertIn(k, keys)
+        self.assertNotIn("ok_admin_username", keys)
+
+    def test_links(self):
+        self.assertEqual(M["links"], [{"name": "core-smtp", "network": "edge_core-smtp", "subnet": "172.16.201.48/28",
+                                       "ip_range": "172.16.201.48/29", "core_service": "authelia", "tenant": "ok-files",
+                                       "service": "ok-files-api", "address": "172.16.201.58"}])
+        api = tenant("ok-files")["services"][0]
+        self.assertEqual(api["links"], [{"name": "core-smtp", "network": "edge_core-smtp", "address": "172.16.201.58"}])
+        self.assertEqual(api["addresses"], {"default": "172.16.201.42", "smtp": "172.16.201.58"})
+        self.assertEqual(api["gw_priority"], 1)
+        self.assertIsNone(tenant("ok")["services"][0]["gw_priority"])
+
+    def test_files_and_profile(self):
+        api, admin = tenant("ok-files")["services"]
+        self.assertEqual(api["files"][0], {"path": "/smtp-tls/server.crt", "source": "files/api/server.crt",
+                                           "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"})
+        self.assertEqual((admin["name"], admin["profile"], admin["ports"]), ("ok-files-admin", "admin", []))
+
+
+class Refusals(unittest.TestCase):
+    def test_forbidden_fields_are_refused(self):
+        for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),
+                             ("devices", ["/dev/sda"]), ("pid", "host"), ("ipc", "host")):
+            with self.subTest(field), self.assertRaisesRegex(tenant_model.TenantError, field):
+                build_with(service_extra={field: value})
+        with self.assertRaisesRegex(tenant_model.TenantError, "user"):
+            build_with(service_extra={"user": "0:0"})
+
+    def test_overlapping_subnets_and_duplicate_ports_are_refused(self):
+        def overlap(v):
+            v["edge_tenants"][1]["subnet"] = "172.16.201.0/28"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: .*overlaps.* ok\b"):
+            build_with(registry_edit=overlap)
+
+        def link_overlap(v):
+            v["edge_links"][0]["subnet"] = "172.16.201.32/28"
+            v["edge_links"][0]["address"] = "172.16.201.42"
+        with self.assertRaisesRegex(tenant_model.TenantError, "core-smtp.*overlaps.*ok-files"):
+            build_with(registry_edit=link_overlap)
+
+        def port(v):
+            v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = 9312
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: host port 9312 .* ok\b"):
+            build_with(registry_edit=port)
+
+    def test_subnet_outside_the_range_is_refused(self):
+        def outside(v):
+            v["edge_tenants"][0]["subnet"] = "172.17.0.0/28"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"172\.16\.200\.0/22"):
+            build_with(registry_edit=outside)
+
+        def wide(v):
+            v["edge_tenants"][0]["subnet"] = "172.16.201.0/27"
+        with self.assertRaisesRegex(tenant_model.TenantError, "/28"):
+            build_with(registry_edit=wide)
+
+    def test_unknown_and_foreign_references_are_refused(self):
+        for ref in ("${secret.nope}", "${route.nope.origin}", "${tenant.other.secret}", "${route.mcp.origin}",
+                    "${service.nope.host}", "${oidc.claude.id}", "${setting.nope}"):
+            def edit(m, ref=ref):
+                m["services"]["api"]["env"]["X"] = f"pre-{ref}"
+            with self.subTest(ref), self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*" + ref.replace("$", r"\$").replace(".", r"\.")):
+                build_with(manifest_edit=edit)
+
+    def test_fixed_address_must_be_in_the_upper_half(self):
+        def low(m):
+            m["services"]["api"]["addresses"]["default"] = "172.16.201.34"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.34.*upper half"):
+            build_with("ok-files", manifest_edit=low)
+
+        def link_low(v):
+            v["edge_links"][0]["address"] = "172.16.201.50"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"172\.16\.201\.50.*upper half"):
+            build_with(registry_edit=link_low)
+
+    def test_unpinned_or_foreign_image_is_refused(self):
+        for value in ("ghcr.io/example/ok-api:latest", "ghcr.io/example/other@sha256:" + "1" * 64):
+            with self.subTest(value), self.assertRaisesRegex(tenant_model.TenantError, "^ok: image api"):
+                build_with(registry_edit=lambda v, value=value: v.update(ok_api_image=value))
+
+    def test_registry_and_manifest_must_agree(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*name"):
+            build_with(manifest_edit=lambda m: m.update(name="other"))
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*route ui"):
+            build_with(registry_edit=lambda v: v["edge_tenants"][0].update(routes={}))
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*ratelimit"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
+
+
+class Render(unittest.TestCase):
+    def test_env_values(self):
+        env = render_with()["env"]
+        self.assertEqual(env["ok-api"], {"ADMIN_USERNAME": "owner.name", "INTERNAL_API_TOKEN": "t" * 40,
+                                         "PUBLIC_ORIGIN": "https://ok.public.example.com", "NPI_SEARCH": "1"})
+        self.assertEqual(env["ok-ui"]["API_BASE_URL"], "http://ok-api:9210")
+        self.assertEqual(env["ok-ui"]["OIDC_ISSUER"], "https://auth.public.example.com")
+        self.assertEqual((env["ok-ui"]["OIDC_CLIENT_ID"], env["ok-ui"]["OIDC_CLIENT_SECRET"]), ("ok", "c" * 40))
+        files = render_with("ok-files")["env"]["ok-files-api"]
+        self.assertEqual((files["ENQUEUE_ADDR"], files["SMTP_ADDR"]), ("172.16.201.42:9200", "172.16.201.58:9203"))
+
+    def test_when_false_omits_the_variable(self):
+        t = copy.deepcopy(tenant("ok"))
+        t["settings"]["npi_search"] = False
+        self.assertNotIn("NPI_SEARCH", tenant_model.render(t, SECRETS, VARS)["env"]["ok-api"])
+
+    def test_render_single_quote_safe(self):
+        for bad in ("a'b", "a\\b", "a\nb", "a\rb"):
+            with self.subTest(repr(bad)), self.assertRaisesRegex(tenant_model.TenantError, "ok_internal_api_token") as e:
+                render_with(ok_internal_api_token=bad + "x" * 40)
+            self.assertNotIn(bad, str(e.exception))
+
+    def test_json_env_matches_ansible_tojson(self):
+        t = copy.deepcopy(tenant("ok-mcp"))
+        t["services"][0]["env"]["X"] = {"json": {"a": "x'y"}}
+        env = tenant_model.render(t, SECRETS, VARS)["env"]["ok-mcp-app"]
+        self.assertEqual(env["X"], '{"a":"x\\u0027y"}')
+        self.assertEqual(env["INGEST_BASE_URLS"], '{"default":"https://hooks.private.example.com"}')
+        config = render_with("ok-files")["env"]["ok-files-api"]["CONFIG"]
+        self.assertNotIn("'", config)
+        self.assertEqual(json.loads(config), {"apps": [{"id": "a", "key": "key-a", "senders": ["A <a@example.com>", "it's \\ me"]}],
+                                              "providers": {"email": {"name": "example", "per_minute": 60}}})
+        self.assertTrue(config.startswith('{"apps":[{"id":"a","key":"key-a","senders":["A <a@example.com>","it\\u0027s \\\\ me"]}]'))
+
+    def test_secret_shape_checks(self):
+        cases = (({"ok_admin_login": "Bad Name!"}, "ok_admin_login.*pattern"),
+                 ({"ok_internal_api_token": "short"}, "ok_internal_api_token.*32"),
+                 ({"ok_files_senders": {"a": {"senders": "Bad Value!"}}}, "ok_files_senders.*schema"))
+        for override, pattern in cases:
+            name = "ok-files" if "ok_files_senders" in override else "ok"
+            with self.subTest(pattern), self.assertRaisesRegex(tenant_model.TenantError, pattern) as e:
+                render_with(name, **override)
+            self.assertNotIn("Bad", str(e.exception))
+        missing = {k: v for k, v in SECRETS.items() if k != "authelia_client_secret_ok"}
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*authelia_client_secret_ok.*missing"):
+            tenant_model.render(tenant("ok"), missing, VARS)
+
+    def test_secret_files(self):
+        files = render_with("ok-files")["files"]
+        self.assertEqual(files[1], {"path": "files/api/server.key", "content": PEM, "uid": 10001, "mode": "0400",
+                                    "service": "ok-files-api"})
+
+
+class LoadVars(unittest.TestCase):
+    def test_resolves_cross_references(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            (d / "a.yml").write_text('domain: example.com\nzone: "public.{{ domain }}"\n')
+            (d / "b.yml").write_text('host: "x.{{ zone }}"\nn: 3\n')
+            self.assertEqual(tenant_model.load_vars(d), {"domain": "example.com", "zone": "public.example.com",
+                                                         "host": "x.public.example.com", "n": 3})
+        finally:
+            shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    unittest.main()
