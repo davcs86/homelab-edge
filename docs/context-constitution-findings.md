@@ -15,7 +15,9 @@ _None open._
 
 ## Dead / orphaned code
 
-_None open._
+- `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
+  with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
+  in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Status: **open** (owner).
 
 ## Open questions (unresolved *why* — needs a maintainer)
 

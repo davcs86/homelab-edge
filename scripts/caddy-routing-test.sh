@@ -27,7 +27,7 @@ python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json" --besi
   -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" -e "@$work/model.json" >/dev/null)
 
 printf '%s
-' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host=happybaby.{{ private_zone }}' 'hbpub_host=happybaby.{{ public_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}' >"$work/hosts.j2"
+' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host=webhooks-mcp.{{ public_zone }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host=webhooks.{{ private_zone }}' 'hbpriv_host=happybaby.{{ private_zone }}' 'hbpub_host=happybaby.{{ public_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}' >"$work/hosts.j2"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template -a "src=$work/hosts.j2 dest=$work/hosts.env" >/dev/null)
 app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" hbpub_host="" llpriv_host="" auth_host="" ok_host=""
 # shellcheck disable=SC1091
@@ -466,7 +466,7 @@ done
 python3 - "$repo_root/inventories/prod/group_vars/all/main.yml" >"$work/twin.json" <<'EOF'
 import json, sys, yaml
 sites = yaml.safe_load(open(sys.argv[1]))["edge_sites"]
-twin = next(s for s in sites if s["kind"] == "bearer_mcp")
+twin = next(s for s in sites if s["kind"] == "app")
 sites.append({**twin, "name": twin["name"] + "-twin", "hostname": "twin-" + twin["hostname"]})
 print(json.dumps({"edge_sites": sites}))
 EOF

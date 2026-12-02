@@ -11,7 +11,6 @@
     - {path: "{{ edge_root }}/caddyfile", mode: "0755"}
     - {path: "{{ edge_root }}/ntfy", mode: "0750"}
     - {path: "{{ edge_root }}/gatus", mode: "0750"}
-    - {path: "{{ edge_root }}/webhooks-mcp", mode: "0750"}
     - {path: "{{ edge_root }}/commsgun", mode: "0750"}
     - {path: "{{ edge_root }}/commsgun/smtp-tls", mode: "0555"}
     - {path: "{{ edge_root }}/authelia", mode: "0750"}
@@ -98,23 +97,6 @@
     mode: "0600"
   no_log: true
   notify: Restart gatus
-
-# ---------- webhooks-mcp ----------
-# Compose recreates the container when this env file's content changes.
-# Contract C4: AUTH_MODE and the OAUTH_* variables go together; oauth takes no MCP_AUTH_KEY (the app refuses even an empty one).
-- name: Webhooks-mcp secrets
-  ansible.builtin.copy:
-    dest: "{{ edge_root }}/webhooks-mcp/webhooks-mcp.env"
-    content: |
-      AUTH_MODE=oauth
-      OAUTH_ISSUER=https://{{ authelia_public_hostname }}
-      OAUTH_RESOURCE=https://{{ webhooks_mcp_public_hostname }}/mcp
-      INGEST_BASE_URLS={{ _ingest_base_urls | to_json }}
-    mode: "0600"
-  vars:
-    _ingest_base_urls:
-      default: "https://{{ webhooks_ingest_private_hostname }}"
-  no_log: true
 
 # ---------- commsgun ----------
 # fail_msg is printed even under no_log: it may name a key or an app id, never a value.

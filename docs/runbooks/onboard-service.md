@@ -60,9 +60,10 @@ name proves DNS, certificate, routing and health only, and login or OAuth move w
 
 Every public hostname on 443 is an entry in `edge_sites` (`inventories/prod/group_vars/all/main.yml`): its Caddy site, `tls-check`
 and the tailscale split-horizon records are generated from it. `kind: app` is an xstockstrat-style app (MCP and OAuth
-routes; `ui_public` also serves the whole UI; no tailnet bypass), `kind: bearer_mcp` is one path (and its RFC 9728 metadata) to a local container behind the app's own auth. Gatus probes
-are still written per service. The webhooks ingest is `webhooks.private.<domain>` (`webhooks_ingest_private_hostname`) on 443, one URL for every
-environment: it is the one `*.private` name the staging VM may reach (see `docs/decisions.md`).
+routes; `ui_public` also serves the whole UI; no tailnet bypass). An edge tenant's routes (`tenants/<name>/manifest.yml` and its
+registry entry) are generated the same way, with their Gatus probes; a route of `kind: mcp` is one path (and its RFC 9728 metadata) to the
+tenant's container behind the app's own auth. Other Gatus probes are still written per service. The webhooks ingest is
+`webhooks.private.<domain>` (the webhooks-mcp tenant's route `ingest`) on 443, one URL for every environment: it is the one `*.private` name the staging VM may reach (see `docs/decisions.md`).
 A workload that must send email or SMS needs no route of its own: it POSTs to commsgun's tailnet-only enqueue name
 (`commsgun_enqueue_private_hostname`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
 register the app as in `docs/runbooks/commsgun.md` § 2.

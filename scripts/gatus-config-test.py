@@ -58,7 +58,7 @@ class Gatus(unittest.TestCase):
         for name, url, like in (("ok-ui-public", f"https://ok.{pz}/healthz", "happybabytracker-ui-public"),
                                 ("ok-api-public", f"https://ok.{pz}/healthz/api", "happybabytracker-api-public"),
                                 ("ok-mcp-portal-requires-auth", f"https://ok-mcp.{pz}/mcp", "webhooks-mcp-portal-requires-auth"),
-                                ("ok-mcp-ingest-private", f"https://hooks.{vz}/healthz", "webhooks-ingest-private"),
+                                ("ok-mcp-ingest-private", f"https://hooks.{vz}/healthz", "webhooks-mcp-ingest-private"),
                                 ("ok-files-backlog", f"https://files.{vz}/healthz/backlog", "commsgun-backlog"),
                                 ("ok-files-smtp", "starttls://172.16.201.58:9203", "commsgun-smtp")):
             with self.subTest(name):
@@ -203,7 +203,7 @@ class Gatus(unittest.TestCase):
 
     def test_the_webhooks_mcp_public_zone_name_is_probed_for_401(self):
         e = ENDPOINTS["webhooks-mcp-portal-requires-auth"]
-        self.assertEqual((e["group"], e["method"], e["url"]), ("public", "POST", f"https://{V['webhooks_mcp_public_hostname']}/mcp"))
+        self.assertEqual((e["group"], e["method"], e["url"]), ("public", "POST", f"https://webhooks-mcp.{V['public_zone']}/mcp"))
         self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53")
         self.assertEqual(e["conditions"], ["[STATUS] == 401"])
 
@@ -238,11 +238,11 @@ class Gatus(unittest.TestCase):
             self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://xstockstrat.public.{V['domain']}/"), name)
 
     def test_the_private_ingest_name_is_probed_on_443_only(self):
-        e = ENDPOINTS["webhooks-ingest-private"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://{V['webhooks_ingest_private_hostname']}/healthz", "1m"))
+        e = ENDPOINTS["webhooks-mcp-ingest-private"]  # was webhooks-ingest-private: a new history
+        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://webhooks.{V['private_zone']}/healthz", "1m"))
         self.assertEqual(e["conditions"], ["[STATUS] == 200"])
         self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
-        self.assertNotIn("webhooks-ingest-staging-private", ENDPOINTS)
+        self.assertFalse({"webhooks-ingest-private", "webhooks-ingest-staging-private"} & set(ENDPOINTS))
 
     def test_staging_is_probed_once_per_check_on_its_public_zone_name(self):
         self.assertNotIn("xstockstrat-staging-portal-ui-public", ENDPOINTS)

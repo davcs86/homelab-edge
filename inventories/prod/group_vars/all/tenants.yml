@@ -10,4 +10,13 @@ edge_tenants:
     adopt_volumes: {data: edge_happybabytracker-data}
     retire_networks: [edge_happybabytracker]
     retire_paths: [happybabytracker]
+  - name: webhooks-mcp
+    manifest: tenants/webhooks-mcp/manifest.yml
+    images: {app: {pin: webhooks_mcp_image}}
+    subnet: 172.16.200.48/28
+    routes:
+      mcp: {zone: public, label: webhooks-mcp, host_port: 9100}
+      ingest: {zone: private, label: webhooks, host_port: 9101}
+    adopt_volumes: {data: edge_webhooks-data}
+    retire_paths: [webhooks-mcp]
 edge_links: []

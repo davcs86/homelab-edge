@@ -67,7 +67,7 @@ Read only the row that matches the task.
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `docs/runbooks/db-host.md`, `playbooks/db.yml` |
 | Add a workload (tag, grants, shared Postgres, staging route) | `docs/runbooks/onboard-service.md` |
 | Bumping or adding a pin, including the bot-opened webhooks-mcp, commsgun and happybabytracker digest bumps | `docs/versions.md` |
-| Changing a webhooks-mcp port, body cap, `X-Forwarded-For` handling or hostname (cross-repo contracts C1–C9) | `davcs86/webhooks-mcp` `docs/contracts.md`, then `docs/decisions.md` § Known traps |
+| Changing a webhooks-mcp port, body cap, `X-Forwarded-For` handling or hostname (cross-repo contracts C1–C9) | `davcs86/webhooks-mcp` `docs/contracts.md`, then `tenants/webhooks-mcp/manifest.yml` and its registry entry, then `docs/decisions.md` § Known traps |
 | Deploy, configure or operate commsgun (email/SMS hub) | `docs/runbooks/commsgun.md` |
 | Deploy, configure or operate happybabytracker (family tracker): admin and parents, secret rotation, restore | `docs/runbooks/happybabytracker.md` |
 | SSO (Authelia, lldap): people, groups, linking app accounts, recovery; the full design | `docs/runbooks/sso.md`, `docs/decisions.md` § SSO, `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md` |
@@ -76,7 +76,7 @@ Read only the row that matches the task.
 | Changing grants / tags | `policy/policy.hujson`; test with `scripts/policy-test.sh` |
 | Deploy a Compose app (xstockstrat or other) to the homelab; build or change an app VM | `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
 | Set up the local Proxmox host by hand | `docs/runbooks/proxmox-setup.md`, `tools/pve-setup.py` |
-| Changing public routes or limits | `roles/stack/templates/Caddyfile.j2`; test with `scripts/caddy-routing-test.sh` |
+| Changing public routes or limits | `roles/stack/templates/Caddyfile.j2`; a tenant's routes and limits: `tenants/<name>/manifest.yml` and `inventories/prod/group_vars/all/tenants.yml`; test with `scripts/caddy-routing-test.sh` |
 | What each secret file holds | `secrets/README.md` |
 | A workflow fails to push to `main` (GH013); the commit-back token and ruleset bypass | `docs/runbooks/github-push-token.md` |
 

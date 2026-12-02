@@ -180,14 +180,14 @@ class Portal(unittest.TestCase):
 
     def test_lifespans(self):
         self.assertEqual(OIDC["lifespans"], {"access_token": "1h", "refresh_token": "720h",
-                                             "custom": {"webhooks-mcp": {"access_token": "5m", "refresh_token": "720h"}}})
-        self.assertEqual({i: c["lifespan"] for i, c in CLIENTS.items() if "lifespan" in c}, {"webhooks-mcp-claude": "webhooks-mcp"})
+                                             "custom": {"webhooks-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}}})
+        self.assertEqual({i: c["lifespan"] for i, c in CLIENTS.items() if "lifespan" in c}, {"webhooks-mcp-claude": "webhooks-mcp-claude"})
 
 
 class Clients(unittest.TestCase):
     def test_clients_match_the_spec_table(self):
-        app, staging, hooks, zone = (V["public_app_hostname"], V["staging_public_hostname"], V["webhooks_mcp_public_hostname"],
-                                     V["public_zone"])
+        app, staging, zone = V["public_app_hostname"], V["staging_public_hostname"], V["public_zone"]
+        hooks = f"webhooks-mcp.{zone}"
         rw = ["xstockstrat.read", "xstockstrat.write", "xstockstrat.admin", "xstockstrat.trade", "offline_access"]
         web = {"xstockstrat-web": ("xstockstrat", f"https://{app}/api/auth/sso/callback"),
                "xstockstrat-staging-web": ("xstockstrat-staging", f"https://{staging}/api/auth/sso/callback"),
@@ -210,7 +210,7 @@ class Clients(unittest.TestCase):
                                             "redirect_uris": [redirect], "scopes": ["openid", "profile", "email"],
                                             "grant_types": ["authorization_code"], "claims_policy": "web"}, cid)
         for cid, (group, scopes, audience) in mcp.items():
-            extra = {"lifespan": "webhooks-mcp"} if cid == "webhooks-mcp-claude" else {}
+            extra = {"lifespan": "webhooks-mcp-claude"} if cid == "webhooks-mcp-claude" else {}
             self.assertEqual(CLIENTS[cid], {"client_id": cid, "authorization_policy": group, **common, "public": True,
                                             "token_endpoint_auth_method": "none", "redirect_uris": CLAUDE_CALLBACKS,
                                             "scopes": scopes, "audience": [audience], "requested_audience_mode": "implicit",
@@ -222,7 +222,7 @@ class Clients(unittest.TestCase):
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "webhooks-mcp", "commsgun", "happybabytracker"])
+        self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "commsgun", "happybabytracker", "webhooks-mcp"])
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
@@ -749,13 +749,19 @@ class TenantModel(unittest.TestCase):
         self.assertEqual(clients["ok-mcp-claude"], {**CLIENTS["webhooks-mcp-claude"], "client_id": "ok-mcp-claude",
                                                     "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
                                                     "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
-        self.assertEqual(oidc["lifespans"]["custom"], {**OIDC["lifespans"]["custom"], "ok-mcp-claude": {"access_token": "5m"}})
+        core_lifespans = {k: v for k, v in OIDC["lifespans"]["custom"].items() if k not in V["edge_tenant_model"]["lifespans"]}
+        self.assertEqual(oidc["lifespans"]["custom"], {**core_lifespans, "ok-mcp-claude": {"access_token": "5m"}})
         core_policies = {k: v for k, v in OIDC["authorization_policies"].items() if k not in V["edge_tenant_model"]["sso_groups"]}
         self.assertEqual(oidc["authorization_policies"], {**core_policies, **{
             g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
         argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
         self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
+
+    def test_no_tenant_lifespan_renders_no_custom_key(self):  # Authelia's `custom` is an optional map, never null
+        empty = tenant_test_vars.with_model({**load_vars(), "edge_tenants": [], "edge_links": []})
+        lifespans = parse(render(vars=empty))["identity_providers"]["oidc"]["lifespans"]
+        self.assertEqual(lifespans, {"access_token": "1h", "refresh_token": "720h"})
 
     def test_the_hash_assert_covers_the_models_web_clients(self):
         key = "authelia_client_secret_ok_pbkdf2"

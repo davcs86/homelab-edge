@@ -290,33 +290,6 @@
 	}
 {% endif %}
 {% endmacro %}
-{% macro bearer_mcp_body(site) %}
-	import deny_staging_vm
-
-	# Only {{ site.path }} and its RFC 9728 metadata are public; any other listener on the container is tailnet-only.
-	@mcp path {{ site.path }} /.well-known/oauth-protected-resource{{ site.path }}
-	handle @mcp {
-		rate_limit {
-			zone {{ site.name }}_{{ site.limits }} {
-				key {remote_host}
-				window {{ ratelimit[site.limits].window }}
-				events {{ ratelimit[site.limits].events }}
-				ipv6_prefix 64
-			}
-		}
-		request_body {
-			max_size {{ body_limits[site.limits] }}
-		}
-		reverse_proxy 127.0.0.1:{{ site.port }} {
-			header_up Cookie "^(\s*authelia_session=[^;]*(;\s*|$))+|;\s*authelia_session=[^;]*" ""
-			flush_interval -1
-		}
-	}
-
-	handle {
-		respond "Not Found" 404
-	}
-{% endmacro %}
 {% macro tenant_upstream(r) %}
 {% if r.general_zone or r.rate_limits %}
 	rate_limit {
@@ -481,7 +454,7 @@
 {% for site in edge_sites if site.zone | default('') == 'public' %}
 	@site_{{ site.name | replace('-', '_') }} host {{ site.hostname }}
 	handle @site_{{ site.name | replace('-', '_') }} {
-{{ (app_body(site) if site.kind == 'app' else bearer_mcp_body(site)) | indent(width='\t', first=true) }}	}
+{{ app_body(site) | indent(width='\t', first=true) }}	}
 
 {% endfor %}
 	handle {
@@ -494,15 +467,7 @@
 	import acme private.{{ acme_zone }}
 	import tailnet_only
 
-	# Must stay between tailnet_only and deny_staging_vm: the ingest is the one name here the staging VM may reach.
-	@webhooks_ingest host {{ webhooks_ingest_private_hostname }}
-	handle @webhooks_ingest {
-		request_body {
-			max_size {{ body_limits.webhooks_ingest }}
-		}
-		reverse_proxy 127.0.0.1:{{ webhooks_ingest_port }}
-	}
-
+	# Must stay between tailnet_only and deny_staging_vm: these routes are the only names here the staging VM may reach.
 {% for r in edge_tenant_model.routes if r.zone == 'private' and r.staging_vm == 'allow' %}
 {{ tenant_route(r) }}{% endfor %}
 	import deny_staging_vm

@@ -291,6 +291,10 @@ class RoleTasks(unittest.TestCase):
         for t in touching:
             self.assertIs(t.get("no_log"), True, t["name"])
 
+    def test_env_files_have_no_handler(self):  # EDGE-04: compose recreates the container on env_file content
+        self.assertNotIn("notify", task("Env files"))
+        self.assertFalse([t["name"] for t in role_tasks() if "notify" in t])
+
     def test_secret_problems_are_computed_hidden_and_shown_by_key(self):
         computed = task("Secret problems")
         self.assertIs(computed.get("no_log"), True)
@@ -936,6 +940,58 @@ class Happybabytracker(unittest.TestCase):
                 finally:
                     run(*compose, "down", "-v", "--remove-orphans")
                     shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------- the real webhooks-mcp tenant ----------
+
+WMCP = "webhooks-mcp-app"
+
+
+class WebhooksMcp(unittest.TestCase):
+    """The tenant as the real registry and manifest render it through roles/tenant (webhooks-mcp contracts C1, C2, C4)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "webhooks-mcp")
+
+    def files(self):
+        text, _ = snapshot.environments({})
+        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
+        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, {}, self.v))
+
+    def test_the_compose_file_adopts_the_volume_and_publishes_both_listeners(self):
+        c = yaml.safe_load(self.files()["compose.yml"])
+        self.assertEqual((c["name"], list(c["services"])), ("webhooks-mcp", [WMCP]))
+        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_webhooks-data"}})
+        self.assertEqual(c["networks"], {"webhooks-mcp": {"ipam": {"config": [{"subnet": "172.16.200.48/28",
+                                                                                 "ip_range": "172.16.200.48/29"}]}}})
+        app = c["services"][WMCP]
+        self.assertEqual((app["volumes"], app["networks"]), (["data:/data"], ["webhooks-mcp"]))
+        self.assertEqual(app["ports"], ["127.0.0.1:9100:9100", "127.0.0.1:9101:9101"])
+        self.assertEqual(app["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])
+        self.assertEqual((app["read_only"], app["mem_limit"], app["env_file"]), (True, "192m", [f"./{WMCP}.env"]))
+        for absent in ("healthcheck", "depends_on", "stop_grace_period", "environment"):  # distroless: no shell to probe with
+            self.assertNotIn(absent, app)
+
+    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
+    def test_docker_compose_reads_back_env_ports_and_volume(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            write_files(d, {"webhooks-mcp": self.files()})
+            r = run("docker", "compose", "-f", str(d / "webhooks-mcp/compose.yml"), "config", "--format", "json", check=True)
+            cfg = json.loads(r.stdout)
+            svc = cfg["services"][WMCP]
+            origin = f"https://webhooks-mcp.{self.v['public_zone']}"
+            self.assertEqual(svc["environment"], {
+                "AUTH_MODE": "oauth", "OAUTH_ISSUER": f"https://{self.v['authelia_public_hostname']}",
+                "OAUTH_RESOURCE": f"{origin}/mcp", "INGEST_BASE_URLS": f'{{"default":"https://webhooks.{self.v["private_zone"]}"}}'})
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc["ports"]],
+                             [("127.0.0.1", "9100", 9100), ("127.0.0.1", "9101", 9101)])
+            self.assertEqual([(v["source"], v["target"]) for v in svc["volumes"]], [("data", "/data")])
+            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_webhooks-data", "external": True})
+        finally:
+            shutil.rmtree(d)
 
 
 if __name__ == "__main__":
