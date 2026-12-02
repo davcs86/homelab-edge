@@ -181,8 +181,12 @@ refuses a username that already has a row.
 
 ### 9.2 The file notifier (fallback)
 
-Since P5 Authelia mails through commsgun. The file notifier is the fallback while commsgun stays down: a PR replaces
-the `notifier.smtp` block in `roles/stack/templates/authelia-config.yml.j2` with `filesystem: {filename: /data/notification.txt}`,
+Since P5 Authelia mails through commsgun. Its template and tasks read the server, login, sender, TLS name and CA only
+from the inventory's `sso_smtp`, which takes them from commsgun's variables and the SOPS keys `commsgun_app_key_authelia`,
+`commsgun_senders.authelia.default_sender` and `commsgun_smtp_tls_ca_crt`.
+
+The file notifier is the fallback while commsgun stays down: a PR replaces the `notifier.smtp` block in
+`roles/stack/templates/authelia-config.yml.j2` with `filesystem: {filename: /data/notification.txt}`,
 then deploy; revert the PR once commsgun is back. With it, Authelia writes reset links and one-time codes to `/data/notification.txt` in its volume. After the person presses the
 button, read it and pass on only the link or the code, over a channel you trust:
 

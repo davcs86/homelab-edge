@@ -1,0 +1,359 @@
+# Tenant manifest and per-tenant Compose projects (platform split, stage 1)
+
+Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-11-30.
+
+## 1. Intent
+
+Turn this repo into an opinionated edge platform that anyone can reuse with their own values, and make a service that
+only runs on the edge attachable by configuration alone. Today a new edge service costs a block in
+`roles/stack/tasks/main.yml`, a compose service, Caddy handles, Gatus probes, an `init_secrets.py` entry, a config-test
+script and a bump workflow, and its personal values sit in a public repo.
+
+This document designs **stage 1** only. The whole programme, agreed with the owner:
+
+| Stage | Outcome | Where |
+|---|---|---|
+| 1 | Tenant manifest, schema, generic `tenant` role; happybabytracker, webhooks-mcp and commsgun migrated | this repo |
+| 2 | One matrix bump workflow driven by the tenant registry replaces the three `bump-*` workflows | this repo |
+| 3 | Config boundary: every personal value in inventory, policy and SOPS (split per owner); the edge's home-facing features switchable; CI runs on a fixture inventory | this repo |
+| 4 | Fresh public platform repo (clean history), private config repo calling reusable workflows at a pinned ref, cutover, this repo archived | new repos |
+| 5 | Tenant template repo, edge kind; then phase 2: database choice (local to the tenant, or a workload on the home Postgres) and the home-VM app kind | new repo |
+| 6 | Home side (Proxmox, DB host, app VMs) in its own repo, reading the same private config repo; the config template gains an optional home section | new repo |
+
+Each later stage gets its own design and plan. Stage 1 must not make any of them harder.
+
+## 2. Decisions the owner made
+
+- Goal: a reusable platform plus a tenant template repo. The platform repo stays public.
+- The platform lands in a new repo with clean history (stage 4); work is done in place first, then extracted.
+- Fixed stack: DigitalOcean, deSEC, headscale, Caddy, Ansible. No pluggable providers.
+- Platform core is headscale, Caddy, Gatus, ntfy, backups, the pgBackRest repo, lldap and Authelia.
+- commsgun is a tenant. Authelia gets a generic SMTP setting instead of knowing about commsgun.
+- One Compose project per tenant, the core as its own project (approach B below).
+- Tenant networks get explicit subnets; Docker's default address pools are not used for them.
+- Bump PRs stay reviewed digest pins; merging deploys nothing.
+
+## 3. Goals, non-goals, anti-goals
+
+Goals
+
+- A tenant is described by one manifest plus one registry entry; adding one touches no role, template or test script.
+- A tenant that fails to start cannot stop the core from converging.
+- Each migration is behaviour-preserving and proven against the live edge before the next starts.
+
+Non-goals (later stages)
+
+- Moving manifests into tenant repos and fetching them by commit SHA (stage 4).
+- Splitting `secrets/edge.sops.yaml` or renaming its keys (stage 3).
+- Changing the bump workflows (stage 2).
+- Home-VM apps (`edge_sites` entries of kind `app`, `db_workloads`, `app_host`): untouched.
+
+Anti-goals
+
+- Executing tenant-authored Jinja or shell on the controller. The manifest is data.
+- A tenant able to claim a host port, a host path, a capability or a name outside the two portal zones.
+- Data loss or a changed volume during migration.
+- A generic layer that is a second templating language in disguise. If a need does not fit, the manifest grows a
+  narrow, named field.
+
+## 4. Constraints
+
+- CLAUDE.md rules 1-8 and the `EDGE-*` seams hold. Directly affected: EDGE-01 (pin lines keep their exact form),
+  EDGE-02 (no `trusted_proxies`, no `header_up X-Forwarded-*` in front of webhooks-mcp or commsgun), EDGE-03 (compose
+  verbs, not container modules), EDGE-04 (`env_file` needs no handler), EDGE-05 (hardening anchor, loopback publish,
+  named volumes), EDGE-07 (the four-place `*.private` wiring becomes generated), EDGE-08 (secret-read shapes seen by
+  `scripts/secret_keys.py`), EDGE-11 (owner-app wiring), EDGE-12 (rate-limit zone names prefixed per site).
+- Caddy and Gatus run with host networking. Caddy reaches a tenant at `127.0.0.1:<host port>`; it joins no tenant network.
+- The droplet is `s-1vcpu-2gb`. Every tenant service declares `mem_limit`.
+- `roles/backup` reads volumes by path (`/var/lib/docker/volumes/edge_<volume>/_data`), so volume names must survive.
+- Container ports 9100/9101/9200/9201/9202/9203/9210/9212 are cross-repo contracts and stay literal.
+
+## 5. Approaches
+
+**A. One Compose project rendered from core plus every manifest.** Smallest change, but one bad tenant can fail the
+`up` for the whole edge.
+
+**B. One Compose project per tenant; core is its own project (chosen).** `docker compose up` for a tenant touches only
+that project, so the core converges regardless, and a tenant can be removed or rolled back alone. Costs a one-time
+adoption of existing volumes by explicit name.
+
+**C. Tenant ships its own compose file.** Most freedom for the author; validating arbitrary Compose as untrusted input
+is far harder than validating a narrow manifest, and routes, probes, secrets and OIDC still need a manifest.
+
+The owner picked B, built in order X: abstract in place and migrate against the live edge, then extract to new repos.
+
+Within B, Caddy and Gatus configuration stay **single files rendered by the platform** from the core plus all validated
+manifests, not per-tenant include fragments. Manifests are validated before anything is written, the Caddyfile is
+already validated before reload, and this keeps `caddy-routing-test.sh` and `gatus-config-test.py` as they are.
+(Author's call.)
+
+## 6. Design
+
+### 6.1 Layout on the edge
+
+```
+/opt/edge/compose.yml                 project "edge": headscale, caddy, gatus, ntfy, lldap, authelia   (path unchanged)
+/opt/edge/tenants/<name>/compose.yml  project "<name>"
+/opt/edge/tenants/<name>/<svc>.env    0600, one per service
+/opt/edge/tenants/<name>/files/...    secret files mounted read-only
+```
+
+The core project keeps its name and path, so every core handler and runbook command is unchanged.
+
+### 6.2 Two inputs per tenant
+
+**Manifest** (`tenants/<name>/manifest.yml` in this repo during stage 1; the tenant's repo from stage 4). Written by the
+tenant author. Says what the app is and needs.
+
+**Registry entry** (`edge_tenants` in inventory). Written by the instance owner. Says where and how it runs here:
+image pins, host ports, subnet, zone and hostname label per route, settings values, volume adoption.
+
+The split rule: anything a second user of the platform would choose differently goes in the registry.
+
+### 6.3 Manifest (schema version 1)
+
+Sketch for happybabytracker; the JSON Schema in `schemas/tenant-manifest.schema.json` is normative.
+
+```yaml
+schema: 1
+name: happybabytracker
+images:
+  api: {repository: ghcr.io/davcs86/happybabytracker-api}
+  ui:  {repository: ghcr.io/davcs86/happybabytracker-ui}
+secrets:
+  admin_username:     {source: owner, pattern: '^[a-z0-9._-]{3,32}$'}
+  admin_password:     {source: generated, kind: token, length: 48, min_length: 16}
+  internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+  session_seal_key:   {source: generated, kind: token, length: 48}
+  vapid_private_key:  {source: generated, kind: p256_scalar}
+settings:
+  npi_search: {type: boolean, default: false}
+routes:
+  ui: {service: ui, port: 9212, default_label: happybaby}
+oidc:
+  - {client: web, route: ui, redirect_path: /auth/callback}
+services:
+  api:
+    image: api
+    env:
+      ADMIN_USERNAME:     "${secret.admin_username}"
+      ADMIN_PASSWORD:     "${secret.admin_password}"
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      PUBLIC_ORIGIN:      "${route.ui.origin}"
+      VAPID_PRIVATE_KEY:  "${secret.vapid_private_key}"
+      VAPID_SUBJECT:      "${route.ui.origin}"
+      NPI_SEARCH:         {value: "1", when: settings.npi_search}
+    volumes: {data: /data}
+    mem_limit: 96m
+    stop_grace_period: 30s
+  ui:
+    image: ui
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      API_BASE_URL:       "http://${service.api.host}:9210"
+      ORIGIN:             "${route.ui.origin}"
+    depends_on: [api]
+    mem_limit: 192m
+    healthcheck: {http: {port: 9212, path: /healthz, runtime: node}}
+probes:
+  - {name: ui-private,  route: ui, path: /healthz,     status: 200, certificate: true}
+  - {name: api-private, route: ui, path: /healthz/api, status: 200}
+backup:
+  - {volume: data, sqlite: happybabytracker.db, uid: 10001}
+```
+
+Fields, and what the platform does with each:
+
+| Field | Meaning | Platform output |
+|---|---|---|
+| `images` | Logical image names and repositories | Digest comes from the registry entry; an unpinned image is refused |
+| `secrets` | `source: generated` (kinds: `token`, `p256_scalar`, `tls_set`) or `source: owner`, with optional `pattern`, `min_length` | `init_secrets.py` generates the generated ones; the role asserts presence and shape before rendering |
+| `settings` | Typed, instance-supplied values; a setting may be `type: object` with a JSON Schema | Validated; usable in interpolation and `when` |
+| `routes` | A service port that Caddy fronts; optional `path`, `body_limit`, `rate_limits` (name, methods, paths), `strip_sso_cookie`, `staging_vm: allow` | A `host` handle in the zone's site block, a split-horizon record for private names, a `tls-check` entry |
+| `oidc` | Clients the tenant needs: `web` (redirect path on a route) or `mcp` (audience path, scopes) | An Authelia client and SSO group; the client secret pair is generated |
+| `services` | `image`, `env`, `files` (secret to a mounted file with uid and mode), `volumes`, `depends_on`, `mem_limit`, `healthcheck`, `stop_grace_period`, `needs_sso_issuer`, `profile` (a never-started CLI service), `addresses` (fixed IPs on the tenant network or a link) | A service in the tenant's compose file under the hardening anchor |
+| `probes` | HTTP probes against a route, or `starttls` against a service address | Gatus endpoints, named `<tenant>-<probe name>`, alerting to ntfy |
+| `backup` | SQLite databases to snapshot from a volume, with the app uid | Lines in the backup and restore-drill scripts |
+| `provides` | Named endpoints the core may consume (see 6.7) | A link network |
+
+Not expressible, by design: host ports, host networking, host or bind mounts other than rendered secret files,
+`privileged`, `cap_add`, `devices`, `pid`/`ipc` modes, a `user` of 0, a network outside the tenant's own and declared
+links, and any name not under `*.private` / `*.public`.
+
+### 6.4 Interpolation
+
+Values are plain strings with `${...}` references resolved by a small Python filter plugin, never by Jinja:
+
+| Reference | Resolves to |
+|---|---|
+| `${secret.<name>}` | The secret's value |
+| `${setting.<name>}` | The instance's value or the manifest default |
+| `${route.<name>.origin}` / `.hostname` | `https://<label>.<zone>` / the bare name |
+| `${service.<name>.host}` | The service's DNS name on the tenant network |
+| `${service.<name>.address.<net>}` | A fixed address declared in `addresses` |
+| `${platform.sso_issuer}` | `https://<authelia public hostname>` |
+| `${oidc.<client>.id}` / `.secret` | The generated client id and plain secret |
+
+An env value may also be `{json: <structure>}`: references inside are resolved, then the structure is serialised with
+the same `tojson` escaping `commsgun-config.json.j2` relies on today. An unknown reference, or a reference to another
+tenant, fails validation.
+
+Three rules settle how commsgun's configuration fits without a loop (author's calls):
+
+- An owner secret may be `type: object` with a JSON Schema (commsgun's sender map). A reference may carry a path,
+  `${secret.senders.xstockstrat.senders}`, and inside `{json: ...}` a value that is exactly one reference keeps its
+  type (a list stays a list).
+- Registry setting values may contain references; they are resolved recursively with the same rules.
+- There is no iteration. The instance writes commsgun's `apps` list explicitly in the registry, one entry per app,
+  each naming its key and senders by reference. The result equals today's value as parsed JSON.
+
+Env files keep today's single-quoted form, so the existing rule stands: a secret used in an env value may not contain
+`'`, `\`, CR or LF, and the role asserts it.
+
+### 6.5 Registry entry
+
+```yaml
+edge_tenants:
+  - name: happybabytracker
+    manifest: tenants/happybabytracker/manifest.yml
+    images: {api: {pin: happybabytracker_api_image}, ui: {pin: happybabytracker_ui_image}}   # names of pin variables
+    subnet: 172.16.200.32/28
+    routes:
+      ui: {zone: private, label: happybaby, host_port: 9212}
+    settings: {npi_search: true}
+    adopt_volumes: {data: edge_happybabytracker-data}
+    secret_keys: {}          # logical name -> existing SOPS key, only where the default does not match
+```
+
+- Image pins stay as the existing lines in `versions.yml`, untouched (EDGE-01); the registry references them.
+- A secret's SOPS key defaults to `<tenant>_<name>` with `-` as `_`, which already matches most current keys.
+  `secret_keys` maps the exceptions (`resend_api_key`, `authelia_client_secret_commsgun`), so no key is renamed in stage 1.
+- `secret_keys` and the default mapping must stay visible to `scripts/secret_keys.py` (EDGE-08): the script learns the
+  registry-plus-manifest shape, so a missing key still fails on the pull request.
+- `extra_secrets` lets the instance declare more generated secrets for a tenant, for values its settings reference
+  (commsgun's per-app bearer keys).
+
+### 6.6 Networks and address plan
+
+- Each tenant gets one bridge network, created by its own compose project with the registry's explicit subnet.
+- Tenant and link subnets are `/28`s carved from `172.16.200.0/22`, which is outside Docker's default pools. Existing
+  assignments are kept: `172.16.200.0/28` (commsgun) and `172.16.200.16/28` (the Authelia SMTP link).
+- A CI check fails on an overlapping or out-of-range subnet and on a duplicate host port.
+- Services with `needs_sso_issuer` get the `extra_hosts` entry that points the SSO hostname at `host-gateway`, as
+  webhooks-mcp and commsgun-ui have today.
+
+### 6.7 Core-to-tenant links and the generic SMTP setting
+
+Authelia's notifier must reach an SMTP listener, and with commsgun as a tenant that listener is in another project.
+
+- The core gains instance settings `sso_smtp_*`: address, port, TLS server name, CA (a secret), username, password
+  (a secret), sender. Authelia's template reads only these. A user without commsgun points them at any SMTP server.
+- A tenant may declare `provides: {smtp: {service: api, port: 9203}}`. The registry may bind a core service to it:
+  `links: [{name: authelia-smtp, subnet: 172.16.200.16/28, core_service: authelia, provides: smtp, address: 172.16.200.26}]`.
+- A link is a Docker network that Ansible creates before either project starts and both declare as `external`. Only the
+  named core service and the providing tenant service join it, which preserves today's isolation of the notifier path.
+- On this instance the `sso_smtp_*` values point at commsgun's link address, its private CA and Authelia's app key,
+  exactly as now.
+
+### 6.8 The `tenant` role and deploy order
+
+1. Load and validate every manifest and registry entry (schema, references, forbidden fields, subnets, ports, names).
+   Any failure stops the play here, before a file is written.
+2. Render the core: compose file, Caddyfile, Gatus config, Authelia clients, split-horizon records, backup scripts.
+   Tenant-derived parts come from loops over the validated tenants.
+3. Create link networks. Bring the core up (unchanged "Start the stack", plus `--remove-orphans` during migration).
+4. For each tenant: assert secrets, write env files and secret files, render its compose file, `docker compose up -d`.
+   A tenant failure is recorded and the loop continues; the play fails at the end naming the tenants that failed.
+5. Existing verification tasks run as now.
+
+Restart shape: env-file changes need no handler (EDGE-04). A service with `files` gets the hash-compare restart that
+commsgun's SMTP TLS files use today, generated per service, with `docker compose -f <tenant compose> restart <svc>`
+(EDGE-03).
+
+### 6.9 Migration and cutover
+
+Order: happybabytracker (no cross-service contracts), then webhooks-mcp (two routes, one the staging VM may reach, an
+`mcp` OIDC client), then commsgun (fixed addresses, secret files, the admin CLI profile, the link, object settings).
+One PR and one deploy per tenant.
+
+Per tenant, the cutover deploy:
+
+- The tenant's services, network and volume leave the core compose file; `--remove-orphans` removes the old containers.
+- The tenant project adopts the existing volume through `adopt_volumes` (`external: true`, `name: edge_<volume>`), so
+  no data moves and the backup paths stay valid.
+- Expected downtime is the seconds between the old container stopping and the new one passing its health check.
+- Rollback is reverting the PR and deploying: the service returns to the core project on the same volume.
+
+commsgun's deploy also moves the `authelia-smtp` network from the core project to a pre-created link with the same
+subnet, which needs the old network gone first; its plan must order this explicitly and Authelia restarts once.
+
+### 6.10 Tests
+
+- New: `scripts/tenant-manifest-test.py` covers the schema, the forbidden fields, interpolation, subnet and port
+  collisions, using fixture manifests on `example.com` values.
+- Kept as they are: `caddy-routing-test.sh`, `gatus-config-test.py`, `portal-zones-test.py`, `edge-backup-test.py`,
+  `authelia-config-test.py`, `secrets-keys-test.py`, `sso-stack-test.py`.
+- "Kept" means their assertions survive, not that the files are untouched: these tests render templates with plain
+  Jinja or ad-hoc `ansible -m template` from raw group_vars, so each gains a shared helper that computes the tenant
+  model first. Harness edits ride in the migration PRs. (Author's call.)
+- The per-tenant `*-config-test.py` scripts are retired only when the generic test covers the same assertion; each
+  retirement is listed in that tenant's PR.
+- App-specific cross-field checks that a schema cannot express (commsgun: `default_sender` is one of `senders`, senders
+  only for registered email apps) are dropped: see section 10.
+
+## 7. Pass conditions
+
+For each tenant migration, shown with output from that session:
+
+1. Before the change, the rendered env files, the tenant's Caddy handles and its Gatus endpoints are captured. After it,
+   env files are identical except for the documented service-name substitutions. Caddy is compared on behaviour (the
+   adapted JSON: same hosts, paths, limits, upstreams, handle order); matcher and rate-limit zone names may change and
+   each PR lists its renames. Gatus endpoints keep their names where the `<tenant>-<probe name>` rule yields them; the
+   one known exception is `webhooks-ingest-private`, which becomes `webhooks-mcp-ingest-private` and starts a new
+   history. No `external-endpoints` key changes (EDGE-10). (Author's call.)
+2. `ci` is green on the PR.
+3. `deploy` (tailnet) succeeds; `verify` is green.
+4. The tenant's Gatus endpoints are healthy, and the next scheduled backup and restore drill pass.
+5. A deliberately broken fixture tenant (bad image digest) in the stack test leaves the core healthy and fails the play
+   only at the end.
+
+## 8. Docs to update in the same PRs
+
+`docs/runbooks/onboard-service.md` (the new path for an edge tenant), `docs/context-constitution.md` (EDGE-05, EDGE-07,
+EDGE-11 change; a new seam for the manifest boundary), the commsgun and happybabytracker runbooks where they name
+compose commands or paths, `secrets/README.md`, `CLAUDE.md` context guide, and one `docs/decisions.md` entry for the
+per-tenant project decision.
+
+## 8a. Tenant repositories
+
+Stage 1 changes no tenant repository. Manifests are written in this repo, images and container ports stay as they are,
+and every value a tenant reads still arrives through its env file.
+
+Two things to check there, neither a code change by default:
+
+- commsgun must itself refuse a config whose `default_sender` is not among `senders`, or whose senders name an
+  unregistered app, since the platform stops asserting both (section 10). This is unverified; if it does not, that is
+  a change in the commsgun repo and it lands before commsgun's migration.
+- Tenant docs that quote edge wiring (webhooks-mcp `docs/contracts.md`, the commsgun spec) may name compose services
+  or paths that change, such as `commsgun-api` becoming service `api` of project `commsgun`. Those are doc updates.
+
+Tenant repos change in later stages: stage 4 moves each manifest into its tenant's repo with a contract test, and
+stage 5 makes the template produce that layout.
+
+## 9. Left to the builder
+
+- Exact JSON Schema layout and field spellings beyond the sketch.
+- How `init_secrets.py` reads manifests (it must keep `fill_missing` semantics and whole-set creation for `tls_set`
+  and OIDC pairs).
+- The filter plugin's internals and the shape of the per-tenant compose template.
+- Whether the tenant loop is `include_tasks` per tenant or a block with `rescue`.
+
+## 10. Settled with the owner after review
+
+1. **SSO P6 lands first.** No tenant migration starts until P6 PR B (happybabytracker on `happybaby.public`, its login
+   zones and OIDC env) is deployed. The happybabytracker manifest then captures that final public shape, and the
+   equivalence baseline of section 7 is taken after P6. The sketches in 6.3 and 6.5 show the pre-P6 shape and are
+   illustrative only.
+2. **App-specific cross-field checks are dropped from the platform.** The platform keeps what a schema expresses
+   (patterns, enums, lengths, required keys); anything beyond that is the app's own start-up refusal, confined to its
+   project. The goal is a lean, reusable platform that carries no single app's rules.

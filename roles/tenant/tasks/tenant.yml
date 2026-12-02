@@ -1,0 +1,137 @@
+---
+# Every task that reads rendered values sets no_log: a failure may name a tenant or a key, never a value.
+- name: Deploy the tenant
+  vars:
+    _dir: "{{ edge_root }}/tenants/{{ tenant.name }}"
+  block:
+    - name: Secret problems
+      ansible.builtin.set_fact:
+        _tenant_secret_problems: "{{ tenant | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+      no_log: true
+
+    # The list names keys only, so it is shown.
+    - name: Secrets are usable
+      ansible.builtin.fail:
+        msg: "{{ _tenant_secret_problems | join(', ') }}"
+      when: _tenant_secret_problems | length > 0
+
+    - name: Tenant directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0750"
+      loop: "{{ [edge_root ~ '/tenants', _dir, _dir ~ '/files'] + _file_dirs }}"
+      vars:
+        _file_dirs: "{{ tenant.services | selectattr('files') | map(attribute='key') | map('regex_replace', '^', _dir ~ '/files/') | list }}"
+
+    - name: Networks this tenant retires
+      ansible.builtin.command: docker network inspect {{ item }}
+      loop: "{{ tenant.retire_networks }}"
+      register: _retire_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: Retire networks this tenant replaces
+      ansible.builtin.command: docker network rm {{ item.item }}
+      loop: "{{ _retire_inspect.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc == 0
+      changed_when: true
+
+    - name: Render env values and secret files
+      ansible.builtin.set_fact:
+        _tenant_rendered: "{{ tenant | tenant_render(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+      no_log: true
+
+    # Compose recreates the container when its env file's content changes (EDGE-04); single quotes, as render() requires.
+    # The header line keeps a service without variables from writing empty content, which copy refuses.
+    - name: Env files
+      ansible.builtin.copy:
+        dest: "{{ _dir }}/{{ item.name }}.env"
+        content: "# {{ item.name }}\n{% for k, v in _tenant_rendered.env[item.name].items() %}{{ k }}='{{ v }}'\n{% endfor %}"
+        mode: "0600"
+      loop: "{{ tenant.services }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+
+    # Read once at start: the hash-compare restart below applies a change, never a handler.
+    - name: Secret files
+      ansible.builtin.copy:
+        dest: "{{ _dir }}/{{ item.path }}"
+        content: "{{ item.content }}"
+        owner: "{{ item.uid }}"
+        group: "{{ item.uid }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ _tenant_rendered.files }}"
+      no_log: true
+
+    - name: Compose file
+      ansible.builtin.template:
+        src: compose.yml.j2
+        dest: "{{ _dir }}/compose.yml"
+        mode: "0644"
+
+    - name: Start the tenant
+      community.docker.docker_compose_v2:
+        project_src: "{{ _dir }}"
+        build: never
+        pull: missing
+        remove_orphans: true
+        wait: true
+        wait_timeout: 300
+
+    # A first deploy (no applied hash) only records: the container was just created with these files.
+    - name: Secret files, on disk and as applied
+      ansible.builtin.shell: |
+        set -o pipefail
+        cat {{ item.files | map(attribute='source') | join(' ') }} | sha256sum | cut -d' ' -f1
+        cat {{ item.name }}.files.applied.sha256 2>/dev/null || echo none
+      args:
+        executable: /bin/bash
+        chdir: "{{ _dir }}"
+      loop: "{{ tenant.services | selectattr('files') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _tenant_file_hashes
+      changed_when: false
+
+    - name: Restart a service whose secret files changed
+      ansible.builtin.command: docker compose -f {{ _dir }}/compose.yml restart {{ item.item.name }}
+      loop: "{{ _tenant_file_hashes.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
+      changed_when: true
+
+    - name: The restarted service is up and healthy
+      ansible.builtin.command: >-
+        docker compose -f {{ _dir }}/compose.yml ps --format {% raw %}'{{.State}} {{.Health}}'{% endraw %} {{ item.item.name }}
+      loop: "{{ _tenant_file_hashes.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
+      register: _tenant_health
+      until: _tenant_health.stdout.split() in [['running'], ['running', 'healthy']]
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    - name: Record the applied secret files
+      ansible.builtin.copy:
+        dest: "{{ _dir }}/{{ item.item.name }}.files.applied.sha256"
+        content: "{{ item.stdout_lines[0] }}\n"
+        mode: "0644"
+      loop: "{{ _tenant_file_hashes.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.stdout_lines[0] != item.stdout_lines[1]
+
+  rescue:
+    - name: Record the failed tenant
+      ansible.builtin.set_fact:
+        _tenant_failures: "{{ (_tenant_failures | default([])) + [tenant.name ~ _reason] }}"
+        _tenant_secret_problems: []
+      vars:
+        _reason: "{{ (': ' ~ _tenant_secret_problems | join(', ')) if _tenant_secret_problems | default([]) else '' }}"

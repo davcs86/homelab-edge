@@ -284,6 +284,38 @@ endpoints:
     conditions:
       - "[CONNECTED] == true"
     alerts: [{type: ntfy}]
+{% for p in edge_tenant_model.probes %}
+
+  - name: {{ p.name }}
+    group: {{ p.group }}
+    url: {{ p.url }}
+{% if p.method not in (none, 'GET') %}
+    method: {{ p.method }}
+{% endif %}
+    interval: {{ p.interval }}
+    client:
+{% if p.kind == 'starttls' %}
+      insecure: true
+      timeout: 10s
+{% elif p.group == 'public' %}
+      dns-resolver: tcp://1.1.1.1:53
+      timeout: 10s
+{% else %}
+      dns-resolver: udp://100.100.100.100:53
+      timeout: 10s
+      ignore-redirect: true
+{% endif %}
+    conditions:
+{% if p.kind == 'starttls' %}
+      - "[CONNECTED] == true"
+{% else %}
+      - "[STATUS] == {{ p.status }}"
+{% endif %}
+{% if p.certificate_hours %}
+      - "[CERTIFICATE_EXPIRATION] > {{ p.certificate_hours }}h"
+{% endif %}
+    alerts: [{type: ntfy}]
+{% endfor %}
 
 # Pushed, not polled. Silence longer than the interval is itself the alert (dead-man switch).
 external-endpoints:

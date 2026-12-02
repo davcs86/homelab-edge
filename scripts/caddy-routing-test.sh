@@ -19,15 +19,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The fixture registry's tenants render beside the hand-wired ones.
+python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json" "$repo_root/scripts/tenant-fixtures/registry.yml"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
   -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile" \
   -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \
-  -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" >/dev/null)
+  -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" -e "@$work/model.json" >/dev/null)
 
 printf '%s
-' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host=happybaby.{{ private_zone }}' 'hbpub_host=happybaby.{{ public_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' >"$work/hosts.j2"
+' 'app_host={{ public_app_hostname }}' 'hs_host={{ headscale_hostname }}' 'staging_host={{ staging_public_hostname }}' 'wmcp_host={{ webhooks_mcp_public_hostname }}' 'cgpriv_host=commsgun.{{ private_zone }}' 'cgpub_host={{ commsgun_ui_public_hostname }}' 'cmpriv_host={{ commsgun_enqueue_private_hostname }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'whpriv_host={{ webhooks_ingest_private_hostname }}' 'hbpriv_host=happybaby.{{ private_zone }}' 'hbpub_host=happybaby.{{ public_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}' >"$work/hosts.j2"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template -a "src=$work/hosts.j2 dest=$work/hosts.env" >/dev/null)
-app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" hbpub_host="" llpriv_host="" auth_host=""
+app_host="" hs_host="" staging_host="" wmcp_host="" cgpriv_host="" cgpub_host="" cmpriv_host="" stpriv_host="" ntpriv_host="" whpriv_host="" hbpriv_host="" hbpub_host="" llpriv_host="" auth_host="" ok_host=""
 # shellcheck disable=SC1091
 . "$work/hosts.env"
 
@@ -60,7 +62,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 EOF
-for spec in ui:3000 agent:9000 headscale:8080 wmcp:9100 ingest:9101 commsgun-api:9200 commsgun-ui:9202 happybabytracker-ui:9212 lldap:17170 authelia:9091 gatus:8081 ntfy:2586; do
+for spec in ui:3000 agent:9000 headscale:8080 wmcp:9100 ingest:9101 commsgun-api:9200 commsgun-ui:9202 happybabytracker-ui:9212 lldap:17170 authelia:9091 gatus:8081 ntfy:2586 ok-ui:9312; do
   python3 "$work/mock.py" "${spec%%:*}" "${spec##*:}" & pids+=($!)
   if [[ "$spec" == commsgun-ui:* ]]; then cgui_pid=$!; fi
   if [[ "$spec" == authelia:* ]]; then auth_pid=$!; fi
@@ -273,6 +275,12 @@ done
 expect "happybaby's other POSTs are outside the login zone" "200 200 200 200 200 200" "$codes"
 expect "happybaby's login zone is independent of commsgun's" "200 happybabytracker-ui POST /login" \
   "$(req "$hbpub_host" --interface 127.0.0.17 -X POST -d 'password=x' "$hb/login")"
+# A public route from the tenant model (fixture tenant ok): its upstream, and its login zone at the limit.
+o="https://$ok_host"
+expect "fixture public route reaches its upstream" "200 ok-ui GET /healthz"        "$(req "$ok_host" "$o/healthz")"
+codes=""
+for _ in 1 2 3 4 5 6; do codes+="$(req "$ok_host" --interface 127.0.0.20 -X POST -d 'password=x' "$o/login" | cut -c1-3) "; done
+expect "fixture login limit (5/min) 429"       "200 200 200 200 200 429"          "$codes"
 # lldap's web UI: a tailnet-only *.private name; LDAP itself is never behind Caddy.
 ll="https://$llpriv_host"
 expect "lldap UI aborts publicly"              "000"                              "$(req "$llpriv_host" "$ll/health")"
@@ -464,7 +472,8 @@ print(json.dumps({"edge_sites": sites}))
 EOF
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
   -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile.twin" \
-  -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 -e "@$work/twin.json" >/dev/null)
+  -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 -e "@$work/twin.json" \
+  -e "@$work/model.json" >/dev/null)
 for f in Caddyfile Caddyfile.twin; do
   zones="$(docker run --rm --network none -v "$work/$f:/etc/caddy/Caddyfile:ro" "$image" caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null \
     | python3 -c 'import json, sys

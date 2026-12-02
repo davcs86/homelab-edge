@@ -62,12 +62,12 @@ certificates_directory: /config/certs
 notifier:
   disable_startup_check: true
   smtp:
-    address: 'submission://{{ commsgun_smtp_address }}:9203'
-    username: authelia
+    address: 'submission://{{ sso_smtp.address }}:{{ sso_smtp.port }}'
+    username: {{ sso_smtp.username }}
     password: '{% raw %}{{ env "EDGE_SMTP_PASSWORD" }}{% endraw %}'
-    sender: '{{ edge_secrets.commsgun_senders.authelia.default_sender }}'
+    sender: '{{ sso_smtp.sender }}'
     tls:
-      server_name: '{{ commsgun_smtp_tls_server_name }}'
+      server_name: '{{ sso_smtp.tls_server_name }}'
       minimum_version: TLS1.2
 
 identity_providers:
@@ -83,11 +83,17 @@ identity_providers:
         webhooks-mcp:
           access_token: 5m
           refresh_token: 720h
+{% for name, lifespan in edge_tenant_model.lifespans.items() %}
+        {{ name }}:
+{% for key, value in lifespan.items() %}
+          {{ key }}: {{ value }}
+{% endfor %}
+{% endfor %}
     claims_policies:
       web:
         id_token: [email, preferred_username]
     authorization_policies:
-{% for group in sso_groups if group != 'sso_people' %}
+{% for group in sso_groups + edge_tenant_model.sso_groups if group != 'sso_people' %}
       {{ group }}:
         default_policy: deny
         rules:
@@ -95,7 +101,7 @@ identity_providers:
             subject: 'group:{{ group }}'
 {% endfor %}
     clients:
-{% for client in authelia_oidc_clients %}
+{% macro oidc_client(client) %}
       - client_id: '{{ client.id }}'
         authorization_policy: '{{ client.group }}'
         consent_mode: explicit
@@ -123,4 +129,8 @@ identity_providers:
         lifespan: '{{ client.lifespan }}'
 {% endif %}
 {% endif %}
-{% endfor %}
+{% endmacro %}
+{% for client in authelia_oidc_clients %}
+{{ oidc_client(client) }}{% endfor %}
+{% for client in edge_tenant_model.oidc_clients %}
+{{ oidc_client(client) }}{% endfor %}

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import secret_keys  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
@@ -30,31 +31,63 @@ JWKS_TEMPLATE = '{{ env "EDGE_OIDC_JWKS_KEY_B64" | b64dec | mindent 10 "|" | msq
 CLAUDE_CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
 
 
-def load_vars():
+VARS_ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
+
+
+def resolve(v, ctx):  # nested too: the client registry's items reference hostnames
+    if isinstance(v, str):
+        return VARS_ENV.from_string(v).render(**ctx)
+    if isinstance(v, list):
+        return [resolve(x, ctx) for x in v]
+    if isinstance(v, dict):
+        return {k: resolve(x, ctx) for k, x in v.items()}
+    return v
+
+
+class Lazy(dict):
+    """An inventory value that reads edge_secrets, templated on each read as Ansible does (sso_smtp)."""
+
+    def __init__(self, raw, ctx):
+        super().__init__(raw)
+        self.ctx = ctx
+
+    def __getitem__(self, key):
+        raw = super().__getitem__(key)
+        expr = re.fullmatch(r"\{\{\s*(.*?)\s*\}\}", raw) if isinstance(raw, str) else None
+        try:  # a lone expression keeps its type; a missing secret is undefined, so `is defined` fails the assert
+            return VARS_ENV.compile_expression(expr.group(1), undefined_to_none=False)(**self.ctx) if expr else resolve(raw, self.ctx)
+        except jinja2.UndefinedError:
+            return jinja2.StrictUndefined(name=f"sso_smtp.{key}")
+
+
+def load_raw():
     raw = {}
     for f in sorted(VARS_DIR.glob("*.yml")):
         raw.update(yaml.safe_load(f.read_text()) or {})
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    return raw
 
-    def resolve(v, ctx):  # nested too: the client registry's items reference hostnames
-        if isinstance(v, str):
-            return env.from_string(v).render(**ctx)
-        if isinstance(v, list):
-            return [resolve(x, ctx) for x in v]
-        if isinstance(v, dict):
-            return {k: resolve(x, ctx) for k, x in v.items()}
-        return v
 
+def load_vars():
+    raw = load_raw()
     resolved = dict(raw)
     for _ in range(10):
-        nxt = {k: resolve(v, resolved) for k, v in resolved.items()}
+        nxt = {k: v if k in LAZY_KEYS else resolve(v, resolved) for k, v in resolved.items()}
         if nxt == resolved:
             break
         resolved = nxt
     return resolved
 
 
-V = load_vars()
+def with_secrets(vars, s):
+    assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading edge_secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
+    ctx = {**vars, "edge_secrets": s}
+    ctx["sso_smtp"] = Lazy(vars["sso_smtp"], ctx)
+    return ctx
+
+
+LAZY_KEYS = {k for k, v in load_raw().items() if "edge_secrets" in json.dumps(v)}  # load_vars leaves them to with_secrets
+V = tenant_test_vars.with_model(load_vars())
+FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 # trim_blocks as Ansible's template module; b64encode as Ansible's filter.
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
 ENV.filters["b64encode"] = lambda s: base64.b64encode(s.encode()).decode()
@@ -74,9 +107,9 @@ def fake_secrets():
     return s
 
 
-def render(s=None):
+def render(s=None, vars=None):
     secrets_ = {**SMTP_FAKE, **(fake_secrets() if s is None else s)}
-    return ENV.from_string(TEMPLATE.read_text()).render(**V, ansible_managed="test", edge_secrets=secrets_)
+    return ENV.from_string(TEMPLATE.read_text()).render(**with_secrets(V if vars is None else vars, secrets_), ansible_managed="test")
 
 
 def parse(text):
@@ -205,8 +238,7 @@ class Clients(unittest.TestCase):
             self.assertEqual(TEXT.count(value), 1, value)
         source = TEMPLATE.read_text()
         self.assertIn("{% for client in authelia_oidc_clients %}", source)
-        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source),
-                         ["edge_secrets.commsgun_senders.authelia.default_sender", "edge_secrets[client.key]"])  # EDGE-08
+        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source), ["edge_secrets[client.key]"])  # EDGE-08
         self.assertTrue(set(CLIENT_KEYS) <= secret_keys.used_keys())
 
 
@@ -232,6 +264,21 @@ class Secrets(unittest.TestCase):
             "tls": {"server_name": V["commsgun_smtp_tls_server_name"], "minimum_version": "TLS1.2"}}})
         self.assertNotIn("filesystem", C["notifier"])
 
+    def test_notifier_reads_only_sso_smtp(self):
+        source = TEMPLATE.read_text()
+        # The one rendered comment that stays until commsgun migrates (byte-identical config, no restart).
+        trust = "# Trusts the edge-local CA of commsgun's SMTP listener (SSO spec § 9)."
+        self.assertEqual(source.splitlines().count(trust), 1)
+        self.assertEqual([line for line in source.splitlines() if "commsgun" in line.lower() and line != trust], [])
+        other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
+        self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
+        for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
+            self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
+        # The CA's file name stays until commsgun migrates: renaming it moves a deployed file.
+        block = yaml.safe_dump(BLOCK).replace("/authelia/config/certs/commsgun-smtp-ca.crt", "/authelia/config/certs/CA")
+        self.assertNotIn("commsgun", block.lower())
+        self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
+
     def test_the_sender_is_commsguns_default_sender_for_authelia(self):
         other = "Auth <other@example.com>"
         text = render({**fake_secrets(), "commsgun_senders": {"authelia": {"senders": [other], "default_sender": other}}})
@@ -239,10 +286,10 @@ class Secrets(unittest.TestCase):
 
     def test_the_ca_is_trusted_from_the_config_mount(self):
         self.assertEqual(C["certificates_directory"], "/config/certs")
-        task = find_task(TASKS, "Commsgun SMTP CA for Authelia")
+        task = find_task(TASKS, CA_TASK)
         self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
                          {"dest": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
-                          "content": "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}", "mode": "0644"})
+                          "content": "{{ sso_smtp.ca_crt }}", "mode": "0644"})
         self.assertIn(task, BLOCK["block"])
         self.assertNotIn("notify", task)
         self.assertIn({"path": "{{ edge_root }}/authelia/config/certs", "mode": "0755"}, find_task(TASKS, "Stack directories")["loop"])
@@ -256,6 +303,7 @@ PLAIN_KEYS = ["authelia_session_secret", "authelia_storage_encryption_key", "aut
 FAKE_PEM = "-----BEGIN PRIVATE KEY-----\nZmFrZS1qd2tzLWtleQ==\n-----END PRIVATE KEY-----\n"
 BLOCK_NAME = "SSO secrets and configuration"
 AUTHELIA_ENV_TASK, LLDAP_ENV_TASK, CONFIG_TASK = "Authelia environment", "Lldap environment", "Authelia configuration"
+CA_TASK = "SMTP CA for Authelia"
 CREATE_TASK, OWNER_TASK = "Create the SSO containers and their volumes", "SSO volumes belong to uid 10001"
 PINS = {"authelia_image": "authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54",
         "lldap_image": "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"}
@@ -290,7 +338,7 @@ S = COMPOSE["services"]
 
 
 def render_env(task_name, s):
-    return ENV.from_string(find_task(TASKS, task_name)["ansible.builtin.copy"]["content"]).render(**V, edge_secrets=s)
+    return ENV.from_string(find_task(TASKS, task_name)["ansible.builtin.copy"]["content"]).render(**with_secrets(V, s))
 
 
 def parse_env(text):
@@ -307,7 +355,7 @@ def parse_env(text):
 def first_failure(s):
     """Evaluates the block's assert tasks the way Ansible does: per loop item, conditions in order.
     Returns the rendered fail_msg of the first failing assertion, or None."""
-    ctx = {**V, "edge_secrets": s}
+    ctx = with_secrets(V, s)
     for t in BLOCK["block"]:
         a = t.get("ansible.builtin.assert")
         if a is None:
@@ -410,12 +458,14 @@ class StackAssertions(unittest.TestCase):
 
     def test_the_smtp_ca_must_be_a_pem_and_the_sender_fit_its_line(self):
         for bad in (None, 7, "", "not a pem"):
-            self.assertIsNotNone(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)), repr(bad))
-        for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>"):
+            self.assertEqual(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)),
+                             "sso_smtp.ca_crt is missing or not a PEM certificate", repr(bad))
+        sender_msg = "sso_smtp.sender is missing or holds a quote, backslash or line break"
+        for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>", 7):
             msg = first_failure(stack_secrets(commsgun_senders={"authelia": {"senders": [bad], "default_sender": bad}}))
-            self.assertIsNotNone(msg, repr(bad))
-            self.assertNotIn("example.com", msg)
-        self.assertIsNotNone(first_failure(stack_secrets(commsgun_senders={})))
+            self.assertEqual(msg, sender_msg, repr(bad))
+        for senders in ({}, {"authelia": {}}):
+            self.assertEqual(first_failure(stack_secrets(commsgun_senders=senders)), sender_msg, senders)
 
     def test_the_jwks_key_must_be_a_pkcs8_pem(self):
         key = "authelia_oidc_jwks_key"
@@ -681,6 +731,37 @@ class DeployOrder(unittest.TestCase):
             self.assertTrue(fw(**V, _authelia_discovery={"rc": 0, "stdout": json.dumps({"issuer": bad})}), bad)
         self.assertTrue(fw(**V, _authelia_discovery={"rc": 22, "stdout": ""}))
         self.assertTrue(before(START, "The portal answers on its public name"))
+
+
+class TenantModel(unittest.TestCase):
+    """Clients, groups, lifespans and links from the tenant model, rendered with the fixture registry."""
+
+    def test_fixture_client_and_group_are_rendered(self):
+        s = fake_secrets() | {"authelia_client_secret_ok_pbkdf2": "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}
+        oidc = parse(render(s, FV))["identity_providers"]["oidc"]
+        clients = {c["client_id"]: c for c in oidc["clients"]}
+        self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, CLIENTS)
+        self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude"})
+        origin = f"https://ok.{FV['public_zone']}"
+        self.assertEqual(clients["ok"], {**CLIENTS["commsgun"], "client_id": "ok", "authorization_policy": "ok",
+                                         "client_secret": s["authelia_client_secret_ok_pbkdf2"], "redirect_uris": [f"{origin}/auth/callback"]})
+        self.assertEqual(clients["ok-mcp-claude"], {**CLIENTS["webhooks-mcp-claude"], "client_id": "ok-mcp-claude",
+                                                    "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
+                                                    "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
+        self.assertEqual(oidc["lifespans"]["custom"], {**OIDC["lifespans"]["custom"], "ok-mcp-claude": {"access_token": "5m"}})
+        self.assertEqual(oidc["authorization_policies"], {**OIDC["authorization_policies"], **{
+            g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
+        argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
+        argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
+        self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
+
+    def test_fixture_link_network_is_joined_by_its_core_service(self):
+        compose = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**FV, ansible_managed="test"))
+        self.assertEqual(compose["services"]["authelia"]["networks"], ["authelia", "authelia-smtp", "core-smtp"])
+        self.assertEqual({k: v for k, v in compose["services"].items() if k != "authelia"}, {k: v for k, v in S.items() if k != "authelia"})
+        # The core project owns it, so Docker names it edge_core-smtp, the name the tenant declares external.
+        self.assertEqual(compose["networks"], {**COMPOSE["networks"], "core-smtp": {
+            "ipam": {"config": [{"subnet": "172.16.201.48/28", "ip_range": "172.16.201.48/29"}]}}})
 
 
 if __name__ == "__main__":

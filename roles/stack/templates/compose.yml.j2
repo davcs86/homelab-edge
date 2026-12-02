@@ -204,7 +204,7 @@ services:
     volumes:
       - ./authelia/config:/config:ro
       - authelia-data:/data
-    networks: [authelia, authelia-smtp]
+    networks: [authelia, authelia-smtp{% for link in edge_tenant_model.links if link.core_service == 'authelia' %}, {{ link.name }}{% endfor %}]
     depends_on:
       lldap: {condition: service_healthy}
     mem_limit: 128m
@@ -225,6 +225,11 @@ networks:
   authelia-smtp:
     ipam:
       config: [{subnet: 172.16.200.16/28, ip_range: 172.16.200.16/29}]
+{% for link in edge_tenant_model.links %}
+  {{ link.name }}:
+    ipam:
+      config: [{subnet: {{ link.subnet }}, ip_range: {{ link.ip_range }}}]
+{% endfor %}
 
 volumes:
   headscale-data:

@@ -1,0 +1,96 @@
+# {{ ansible_managed }}
+name: {{ tenant.name }}
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+{% for s in tenant.services %}
+  {{ s.name }}:
+    <<: *hardening
+{% if s.profile %}
+    restart: "no"
+    profiles: [{{ s.profile }}]
+{% endif %}
+    image: {{ s.image }}
+    read_only: true
+{% if s.ports %}
+    ports:
+{% for p in s.ports %}
+      - "127.0.0.1:{{ p.host_port }}:{{ p.container_port }}"
+{% endfor %}
+{% endif %}
+    env_file: [./{{ s.name }}.env]
+{% if s.volumes or s.files %}
+    volumes:
+{% for v in s.volumes %}
+      - {{ v.key }}:{{ v.target }}
+{% endfor %}
+{% for f in s.files %}
+      - ./{{ f.source }}:{{ f.path }}:ro
+{% endfor %}
+{% endif %}
+{% if s.profile %}
+    network_mode: none
+{% elif 'default' in s.addresses or s.links %}
+    networks:
+{% if 'default' in s.addresses %}
+      {{ tenant.network }}:
+        ipv4_address: "{{ s.addresses.default }}"
+{% if s.gw_priority %}
+        gw_priority: {{ s.gw_priority }}
+{% endif %}
+{% else %}
+      {{ tenant.network }}: {gw_priority: {{ s.gw_priority }}}
+{% endif %}
+{% for link in s.links %}
+      {{ link.name }}: {ipv4_address: "{{ link.address }}"}
+{% endfor %}
+{% else %}
+    networks: [{{ tenant.network }}]
+{% endif %}
+{% if s.needs_sso_issuer %}
+    extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]
+{% endif %}
+{% if s.depends_on %}
+    depends_on: [{{ s.depends_on | join(', ') }}]
+{% endif %}
+    mem_limit: {{ s.mem_limit }}
+{% if s.stop_grace_period %}
+    stop_grace_period: {{ s.stop_grace_period }}
+{% endif %}
+{% if s.healthcheck %}
+    healthcheck:
+{% set _url = 'http://127.0.0.1:' ~ s.healthcheck.http.port ~ s.healthcheck.http.path %}
+      test: {{ ['CMD', 'node', '-e', 'fetch(' ~ (_url | to_json) ~ ').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'] | to_json }}
+      interval: 30s
+      timeout: 5s
+      retries: 3
+{% endif %}
+
+{% endfor %}
+networks:
+  {{ tenant.network }}:
+    ipam:
+      config: [{subnet: {{ tenant.subnet }}, ip_range: {{ tenant.ip_range }}}]
+{% for link in tenant.services | map(attribute='links') | sum(start=[]) | map(attribute='name') | unique %}
+  {{ link }}:
+    external: true
+    name: edge_{{ link }}
+{% endfor %}
+{% if tenant.volumes %}
+
+volumes:
+{% for v in tenant.volumes %}
+  {{ v.key }}:
+{% if v.external %}
+    external: true
+{% endif %}
+    name: {{ v.name }}
+{% endfor %}
+{% endif %}
