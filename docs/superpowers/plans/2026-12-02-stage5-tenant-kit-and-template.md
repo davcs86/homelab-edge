@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `edgekit new` produces a tenant repository (API, optional UI and MCP) with working user management and access control, green CI and a manifest the platform accepts; shared code lives in the kit and reaches tenants as one version bump.
+**Goal:** `nodekit new` produces a tenant repository (API, optional UI and MCP) with working user management and access control, green CI and a manifest the platform accepts; shared code lives in the kit and reaches tenants as one version bump.
 
-**Architecture:** One repo, `davcs86/homelab-node-kit`, publishes a Go module (`/go`), two npm packages, the kit's protobuf options, a pinned codegen image, the `edgekit` scaffolder and the agent skills, all under one version. Contracts are protobuf over Connect; one interceptor chain authenticates, validates and authorizes every call, and MCP tools dispatch through that same chain. `davcs86/homelab-node-tenant` is a thin template that refreshes itself from kit releases.
+**Architecture:** One repo, `davcs86/homelab-node-kit`, publishes a Go module (`/go`), two npm packages, the kit's protobuf options, a pinned codegen image, the `nodekit` scaffolder and the agent skills, all under one version. Contracts are protobuf over Connect; one interceptor chain authenticates, validates and authorizes every call, and MCP tools dispatch through that same chain. `davcs86/homelab-node-tenant` is a thin template that refreshes itself from kit releases.
 
 **Tech Stack:** Go 1.27 (standard library HTTP, Connect, protovalidate, `modernc.org/sqlite`, pgx), buf, SvelteKit with Svelte 5, shadcn-svelte on Tailwind 4, pnpm, Playwright, GitHub Actions, npm trusted publishing.
 
@@ -12,12 +12,12 @@
 
 ## Global Constraints
 
-- Go module path `github.com/davcs86/homelab-node-kit/go`; npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`; scaffolder binary `edgekit`.
+- Go module path `github.com/davcs86/homelab-node-kit/go`; npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`; scaffolder binary `nodekit`.
 - One version for every artifact; a release creates tags `vX.Y.Z` and `go/vX.Y.Z` on the same commit.
 - No username, email or password literal in the kit, a generated repo, a migration or an image, outside tests. Migrations create roles, never people.
 - Images run as uid 10001 on a read-only root filesystem, carry `org.opencontainers.image.revision`, and are tagged by commit. Reference memory budget: 96 MB API, 192 MB UI.
 - Logic is written once, in Go. TypeScript holds UI-server concerns only. No layer exists only to adapt one transport to another.
-- The scaffolder generates; it never deletes a file the tenant owns. Kit-owned files carry the header `# edgekit: generated, do not edit` (or the comment form of their language).
+- The scaffolder generates; it never deletes a file the tenant owns. Kit-owned files carry the header `# nodekit: generated, do not edit` (or the comment form of their language).
 - Every dependency is pinned (Go by `go.sum`, npm by lockfile, images by digest, buf plugins in the one codegen image). Before pinning any of these, confirm the current API from its documentation: the Go MCP SDK, Connect for Go and for ES, protovalidate, the protobuf-to-JSON-Schema generator.
 - Passwords: argon2id. Sessions: opaque tokens stored as SHA-256 hashes, held by the API.
 - Tasks 6-10 each need one platform change (spec 6.13), made in whichever platform repo is live: `homelab-edge` before stage 4's cutover, `davcs86/homelab-node-edge` after.
@@ -27,24 +27,24 @@
 1. An RPC with no permission option: code generation fails naming the method; nothing is public by omission. (Task 1)
 2. A valid session or token for a user who lost their role: the next call is denied, on every transport. (Tasks 2, 4, 7, 8)
 3. A list RPC called by a user with grants on some resources only: the result contains those resources and no others. (Task 4)
-4. `edgekit add mcp` on a repo where the tenant edited a kit-owned file: the scaffolder stops and names the file; it overwrites nothing silently. (Task 5)
+4. `nodekit add mcp` on a repo where the tenant edited a kit-owned file: the scaffolder stops and names the file; it overwrites nothing silently. (Task 5)
 5. An MCP access token with the right audience but from a different issuer, an expired one, and one missing the required scope: 401, 401 and 403 with the documented `WWW-Authenticate` values. (Task 7)
 
 ## File Structure (kit repo)
 
 ```
-proto/edgekit/auth/v1/options.proto     method and field options
+proto/nodekit/auth/v1/options.proto     method and field options
 codegen/Dockerfile                      buf and every plugin, pinned once
 go/                                     the Go module
-  cmd/edgekit/                          scaffolder
-  cmd/protoc-gen-edgekit/               permission constants (Go, TS) and MCP tool schemas
+  cmd/nodekit/                          scaffolder
+  cmd/protoc-gen-nodekit/               permission constants (Go, TS) and MCP tool schemas
   app/ config/ store/ migrate/ identity/ session/ acl/ principal/ rpc/ mcp/ health/ admincli/
   internal/refsvc/                      reference service used by the kit's own tests
-  scaffold/templates/                   what `edgekit` writes
+  scaffold/templates/                   what `nodekit` writes
 ui/packages/node-kit-ui/                design system
 ui/packages/node-kit-server/            SvelteKit server kit
 skills/                                 agent skills
-testdata/configs/                       the covering set of `edgekit.yaml` files
+testdata/configs/                       the covering set of `nodekit.yaml` files
 .github/workflows/{ci,release}.yml
 ```
 
@@ -52,19 +52,19 @@ testdata/configs/                       the covering set of `edgekit.yaml` files
 
 ### Task 1: Contracts and code generation
 
-**Files:** `proto/edgekit/auth/v1/options.proto`, `codegen/Dockerfile`, `go/cmd/protoc-gen-edgekit/`, `go/internal/refsvc/proto/ref/v1/ref.proto`, `buf.yaml`, `buf.gen.yaml`, `.github/workflows/ci.yml`
+**Files:** `proto/nodekit/auth/v1/options.proto`, `codegen/Dockerfile`, `go/cmd/protoc-gen-nodekit/`, `go/internal/refsvc/proto/ref/v1/ref.proto`, `buf.yaml`, `buf.gen.yaml`, `.github/workflows/ci.yml`
 
 **Interfaces:**
 - Produces, in `options.proto`:
   - Method option `access` with exactly one of: `permission: "<resource>:<action>"`, `public: true`, `service: true`.
   - Method option `mcp_tool { string description = 1; }`.
   - Field option `resource { string type = 1; }` marking the request field that carries a resource id.
-- `protoc-gen-edgekit` outputs per package: `permissions.gen.go` (`const PermReportRead = "report:read"`, `var Methods map[string]MethodAccess`), `permissions.gen.ts`, and `mcp_tools.gen.json` (`[{name, description, method, input_schema}]`).
+- `protoc-gen-nodekit` outputs per package: `permissions.gen.go` (`const PermReportRead = "report:read"`, `var Methods map[string]MethodAccess`), `permissions.gen.ts`, and `mcp_tools.gen.json` (`[{name, description, method, input_schema}]`).
 - `MethodAccess{Permission string; Public, Service bool; ResourceType, ResourceField string; MCPTool bool}`.
 - CI job `contracts`: `buf lint`, `buf breaking` against the base, regenerate and `git diff --exit-code gen/`.
 
-- [ ] **Step 1: Write failing tests** `go/cmd/protoc-gen-edgekit/plugin_test.go`: `TestMethodWithoutAccessFails` (error names the method), `TestPermissionConstantsGenerated`, `TestMCPToolSchemaFromMessage` (required fields and types of a sample message), `TestResourceFieldRecorded`.
-- [ ] **Step 2: Run** `go test ./cmd/protoc-gen-edgekit/...`. Expected: FAIL.
+- [ ] **Step 1: Write failing tests** `go/cmd/protoc-gen-nodekit/plugin_test.go`: `TestMethodWithoutAccessFails` (error names the method), `TestPermissionConstantsGenerated`, `TestMCPToolSchemaFromMessage` (required fields and types of a sample message), `TestResourceFieldRecorded`.
+- [ ] **Step 2: Run** `go test ./cmd/protoc-gen-nodekit/...`. Expected: FAIL.
 - [ ] **Step 3: Implement** the options, the plugin and the codegen image.
 - [ ] **Step 4: Run** the tests and the `contracts` job. Expected: pass.
 - [ ] **Step 5: Commit** `feat(contracts): access, MCP tool and resource options with code generation`.
@@ -118,19 +118,19 @@ testdata/configs/                       the covering set of `edgekit.yaml` files
 
 ### Task 5: The scaffolder, part API
 
-**Files:** `go/cmd/edgekit/`, `go/scaffold/`, `testdata/configs/*.yaml`, `.github/workflows/ci.yml` (job `generate`, a matrix over the covering set)
+**Files:** `go/cmd/nodekit/`, `go/scaffold/`, `testdata/configs/*.yaml`, `.github/workflows/ci.yml` (job `generate`, a matrix over the covering set)
 
 **Interfaces:**
-- `edgekit.yaml` as in spec 6.2. Commands: `edgekit new`, `edgekit add <ui|mcp>`, `edgekit check`, `edgekit upgrade`.
+- `nodekit.yaml` as in spec 6.2. Commands: `nodekit new`, `nodekit add <ui|mcp>`, `nodekit check`, `nodekit upgrade`.
 - Generated tree as in spec 6.3, including `edge-tenant.yml`, `scripts/smoke.sh`, `scripts/edge-manifest-test.sh`, `.github/workflows/ci.yml`, `AGENTS.md` with `CLAUDE.md` as a symlink.
 - Refusals: `mcp` without `sso` is allowed (it uses access tokens); `service_auth: mtls` is refused unless the manifest kind is the home-VM kind; an unknown part, store or identity source is refused naming the value.
-- `edgekit check` exits non-zero when a kit-owned file differs from what the current `edgekit.yaml` and kit version would generate.
+- `nodekit check` exits non-zero when a kit-owned file differs from what the current `nodekit.yaml` and kit version would generate.
 - The covering set: every value of `parts`, `store`, `identity`, `acl.resource_grants` appears in at least one file; SQLite-only until Task 10.
 
 - [ ] **Step 1: Write failing tests** `go/scaffold/scaffold_test.go`: `TestNewIsDeterministic` (two runs, identical trees), `TestGeneratedRepoBuildsAndTests` (runs `go build` and `go test` in the output), `TestNoIdentityLiteral` (regex for emails and for `admin` as a username outside tests), `TestCheckDetectsEditedKitFile`, `TestAddNeverTouchesTenantFiles`, `TestRefusesUnknownChoice`.
 - [ ] **Step 2: Run.** FAIL. **Step 3: Implement.**
 - [ ] **Step 4: Run** the tests and the `generate` matrix: each generated repo passes its own CI steps and `scripts/smoke.sh` under `--read-only --cap-drop ALL --memory 96m`.
-- [ ] **Step 5: Commit** `feat(edgekit): scaffolder with the API part`.
+- [ ] **Step 5: Commit** `feat(nodekit): scaffolder with the API part`.
 
 ### Task 6: UI packages and part UI
 
@@ -208,16 +208,16 @@ testdata/configs/                       the covering set of `edgekit.yaml` files
 ### Task 12: Skills, release and the template repo
 
 **Files (kit):** `skills/{setup-tenant,add-rpc,add-role-or-permission,add-migration,add-mcp-tool,add-screen,add-part,configure-identity,edge-manifest,release}/SKILL.md`, `.github/workflows/release.yml`
-**Files (`davcs86/homelab-node-tenant`):** `AGENTS.md`, `CLAUDE.md` (symlink), `edgekit.yaml`, `.agents/skills/` with `.claude/skills` linking to it, `.github/workflows/refresh.yml`, `README.md`
+**Files (`davcs86/homelab-node-tenant`):** `AGENTS.md`, `CLAUDE.md` (symlink), `nodekit.yaml`, `.agents/skills/` with `.claude/skills` linking to it, `.github/workflows/refresh.yml`, `README.md`
 
 **Interfaces:**
-- `release.yml`: on a manual run with a version, after green CI and the full cross product of `edgekit.yaml` choices: tag `vX.Y.Z` and `go/vX.Y.Z`, publish both npm packages with trusted publishing (no stored token), push the codegen image by digest.
-- `refresh.yml` in the template: weekly; sets the kit version in `edgekit.yaml` and replaces the vendored skills from the newest kit release, committing with its own workflow token.
+- `release.yml`: on a manual run with a version, after green CI and the full cross product of `nodekit.yaml` choices: tag `vX.Y.Z` and `go/vX.Y.Z`, publish both npm packages with trusted publishing (no stored token), push the codegen image by digest.
+- `refresh.yml` in the template: weekly; sets the kit version in `nodekit.yaml` and replaces the vendored skills from the newest kit release, committing with its own workflow token.
 - Each skill states when to use it, the commands to run and the check that proves it worked.
 
-- [ ] **Step 1: Write the skills and a test** `skills_test.go` that every skill named in spec 6.11 exists, has the required sections, and every command it cites exists in `edgekit` or the generated repo.
+- [ ] **Step 1: Write the skills and a test** `skills_test.go` that every skill named in spec 6.11 exists, has the required sections, and every command it cites exists in `nodekit` or the generated repo.
 - [ ] **Step 2: Dry-run the release** on a pre-release version; confirm the Go module resolves through the proxy and both packages install with no token.
-- [ ] **Step 3: Populate the template repo;** the owner ticks "Template repository". Create a repo from it, run `edgekit new` with the defaults, and confirm its CI is green and its `edge-tenant.yml` passes the platform schema.
+- [ ] **Step 3: Populate the template repo;** the owner ticks "Template repository". Create a repo from it, run `nodekit new` with the defaults, and confirm its CI is green and its `edge-tenant.yml` passes the platform schema.
 - [ ] **Step 4: Release `v1.0.0`.**
 
 ## Pass conditions (spec section 7)
@@ -226,7 +226,7 @@ testdata/configs/                       the covering set of `edgekit.yaml` files
 2. `TestToolCallHitsTheSameMethodAsConnect` and its denial twin prove one method and one decision across UI, service and MCP.
 3. `TestNoIdentityLiteral` and `TestNoUserInAnyMigration` pass.
 4. For each identity source, the first administrator exists only through the documented bootstrap, and a person with no role is refused.
-5. `edgekit add mcp` on an API-and-UI repo equals generating all three at once (a tree comparison in the `generate` job).
+5. `nodekit add mcp` on an API-and-UI repo equals generating all three at once (a tree comparison in the `generate` job).
 6. The generated `edge-tenant.yml` passes the platform's schema test.
 7. A kit bump in a generated repo is one pull request changing the pin and only kit-owned files.
 

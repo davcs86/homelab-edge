@@ -41,9 +41,9 @@ Evidence for the second point, from the owner's own repos (surveyed 2026-12-01):
 
 Goals
 
-- `edgekit new` produces a repository whose CI is green, whose images pass the smoke test and whose manifest the
+- `nodekit new` produces a repository whose CI is green, whose images pass the smoke test and whose manifest the
   platform schema accepts, for every supported combination of choices.
-- A part can be added after setup (`edgekit add mcp`) without hand-copying.
+- A part can be added after setup (`nodekit add mcp`) without hand-copying.
 - A business operation is written once and is reachable from the UI, from other services and from MCP.
 - One authorization decision point serves every transport.
 
@@ -92,23 +92,23 @@ The owner picked X.
 
 | Repo | Publishes |
 |---|---|
-| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
+| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`, the kit's protobuf module, a pinned codegen image, the `nodekit` scaffolder, the skills |
 | `davcs86/homelab-node-tenant` (public template) | Nothing; it is the starting point |
 
 One kit version covers all artifacts, so a tenant pins one number. A release creates the tag pair `vX.Y.Z` and
 `go/vX.Y.Z`, which Go requires for a module in a subdirectory.
 
 Where artifacts are fetched from (author's calls): npm packages on the public npm registry, so installs need no token;
-the Go module through the public module proxy; the kit's protobuf files vendored into the tenant by `edgekit`, so
+the Go module through the public module proxy; the kit's protobuf files vendored into the tenant by `nodekit`, so
 codegen needs no registry.
 
-The template repo contains only: `AGENTS.md`, `edgekit.yaml` with defaults, the pinned kit version, the skills, and a
+The template repo contains only: `AGENTS.md`, `nodekit.yaml` with defaults, the pinned kit version, the skills, and a
 README. A scheduled workflow in the template repo refreshes its pin and skills from the newest kit release with its
-own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `edgekit new` in an empty
-repository gives the same result. Setup is `go run github.com/davcs86/homelab-node-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
+own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `nodekit new` in an empty
+repository gives the same result. Setup is `go run github.com/davcs86/homelab-node-kit/go/cmd/nodekit@<version> new`, run by a person or by an agent
 following the `setup-tenant` skill.
 
-### 6.2 Choices (`edgekit.yaml`)
+### 6.2 Choices (`nodekit.yaml`)
 
 ```yaml
 kit: v1.4.0
@@ -121,8 +121,8 @@ service_auth: token            # token; mtls only with the home-VM kind (6.9)
 exposure: private              # default zone suggested in the manifest: private | public
 ```
 
-`edgekit check` fails CI when generated wiring no longer matches this file. `edgekit add <part>` and
-`edgekit upgrade` rewrite only files the kit owns.
+`nodekit check` fails CI when generated wiring no longer matches this file. `nodekit add <part>` and
+`nodekit upgrade` rewrite only files the kit owns.
 
 File ownership is explicit. Kit-owned files carry a header and are regenerated (entry-point wiring, Dockerfiles, CI
 workflow, codegen config, manifest skeleton, vendored skills). Everything else is written once and belongs to the
@@ -152,7 +152,7 @@ scripts/smoke.sh               hardened container smoke test
   is implemented twice.
 - The kit's protobuf module adds three things used on every RPC:
   - validation rules on messages (protovalidate);
-  - a method option naming the required permission, for example `(edgekit.auth.v1.permission) = "report:read"`, or
+  - a method option naming the required permission, for example `(nodekit.auth.v1.permission) = "report:read"`, or
     marking the method public or service-only;
   - a method option exposing the RPC as an MCP tool, with its description.
 - Code generation produces Go and TypeScript stubs, permission constants for both languages, and JSON Schemas for MCP
@@ -315,17 +315,17 @@ home-VM kind, where services reach each other directly over the tailnet. No adap
 
 - `AGENTS.md` is canonical; `CLAUDE.md` is a symlink to it. Skills live in `.agents/skills/`, with `.claude/skills`
   linking to them, the layout xstockstrat already uses for vendored skills.
-- Skills ship with the kit, are vendored at the pinned version and updated by `edgekit upgrade`:
+- Skills ship with the kit, are vendored at the pinned version and updated by `nodekit upgrade`:
 
 | Skill | Guides an agent to |
 |---|---|
-| `setup-tenant` | Fill `edgekit.yaml`, run the scaffolder, set names, make the first commit |
+| `setup-tenant` | Fill `nodekit.yaml`, run the scaffolder, set names, make the first commit |
 | `add-rpc` | Add a contract method with validation and a permission, implement it once, test it |
 | `add-role-or-permission` | Change `roles.yaml`, generate the migration, update the manifest's role list |
 | `add-migration` | Write a tenant migration in the chosen dialect |
 | `add-mcp-tool` | Mark an RPC as a tool, write its description, test it through MCP |
 | `add-screen` | Build a screen from design-system components within the design rules |
-| `add-part` | Add UI or MCP to an existing tenant with `edgekit add` |
+| `add-part` | Add UI or MCP to an existing tenant with `nodekit add` |
 | `configure-identity` | Add or change identity sources and the matching manifest blocks |
 | `edge-manifest` | Edit `edge-tenant.yml` and run its contract test |
 | `release` | What merging publishes, and how the edge picks it up |
@@ -334,9 +334,9 @@ home-VM kind, where services reach each other directly over the tailnet. No adap
 
 Generated tenant CI: contracts (lint, breaking, freshness), API (format, vet, static analysis, race tests), UI (check,
 lint, unit, end-to-end with accessibility checks, visual baselines), images (build with the revision label, smoke
-test, push by commit on `main`), the manifest contract test, and `edgekit check`.
+test, push by commit on `main`), the manifest contract test, and `nodekit check`.
 
-Kit CI generates tenants from a covering set of `edgekit.yaml` files and runs each one's full CI and smoke test. Every
+Kit CI generates tenants from a covering set of `nodekit.yaml` files and runs each one's full CI and smoke test. Every
 value of every choice is covered on each pull request; the full cross product runs before a release.
 
 ### 6.13 What this asks of the platform (amendments to the stage 1 manifest)
@@ -355,14 +355,14 @@ These are recorded in the stage 1 document when this design is approved.
 
 Shown with output, for the kit's first release:
 
-1. `edgekit new` for each configuration in the covering set yields a repository whose generated CI passes and whose
+1. `nodekit new` for each configuration in the covering set yields a repository whose generated CI passes and whose
    images pass the smoke test under the edge's hardening (read-only, no capabilities, memory limit).
 2. For one reference tenant with parts API, UI and MCP: one RPC is called from the UI, from a service client and as an
    MCP tool, and a test proves all three hit the same method and the same authorization decision, including a denial.
 3. A search of a generated repository and its images finds no username, email or password literal outside tests.
 4. With each identity source: the first administrator is created by the documented bootstrap only, and a person with
    no role is refused.
-5. `edgekit add mcp` on an API-and-UI tenant produces the same tree as generating all three parts at once.
+5. `nodekit add mcp` on an API-and-UI tenant produces the same tree as generating all three parts at once.
 6. The generated `edge-tenant.yml` passes the platform's schema test.
 7. A kit version bump in a tenant is one pull request that changes the pin and regenerates only kit-owned files.
 
@@ -370,7 +370,7 @@ Shown with output, for the kit's first release:
 
 Dependencies on the platform: steps 1 to 5 need nothing from it and can run in parallel with stage 1. Pass condition 6
 and step 9 need stage 1's manifest schema to exist; the kit vendors that schema at a pinned platform ref and
-`edgekit upgrade` refreshes it. Steps 6 to 8 each need one amendment of 6.13, made in whichever platform repository
+`nodekit upgrade` refreshes it. Steps 6 to 8 each need one amendment of 6.13, made in whichever platform repository
 is live at that time.
 
 1. Kit protobuf module, codegen image and the `rpc` chain with a reference service.
@@ -389,7 +389,7 @@ Each step is usable alone and leaves the kit's CI green.
 
 - Package internals, exact option names in the kit's protobuf module, and the generator implementation.
 - The covering set of configurations for kit CI.
-- How `edgekit` marks and regenerates kit-owned files.
+- How `nodekit` marks and regenerates kit-owned files.
 - The exact component list of `@hom3lab/node-kit-ui` beyond the user-management screens.
 
 To confirm when planning, because they decide effort and not shape: the Go MCP SDK's support for registering tools
