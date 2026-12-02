@@ -182,10 +182,17 @@
   ansible.builtin.command: swapon --show=NAME --noheadings
   register: _swap
   changed_when: false
+  check_mode: false
 
 - name: Activate swap
   ansible.builtin.command: swapon /swapfile
-  when: "'/swapfile' not in _swap.stdout"
+  when: "'/swapfile' not in _swap.stdout and not ansible_check_mode"
+  changed_when: true
+
+- name: "Would run: Activate swap"
+  ansible.builtin.debug:
+    msg: "would run: swapon /swapfile"
+  when: "'/swapfile' not in _swap.stdout and ansible_check_mode"
   changed_when: true
 
 - name: Kernel parameters
