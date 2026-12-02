@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT = "instance"  # the instance directory when EDGE_INSTANCE_DIR is unset or empty
 
 
 def instance_dir() -> Path:
-    return (ROOT / (os.environ.get("EDGE_INSTANCE_DIR") or "instance")).resolve()
+    return (ROOT / (os.environ.get("EDGE_INSTANCE_DIR") or DEFAULT)).resolve()
 
 
 def inventory_dir(inst: Path | None = None) -> Path:

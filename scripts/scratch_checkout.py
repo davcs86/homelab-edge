@@ -28,7 +28,7 @@ class Checkout:
         if (ROOT / "collections").exists():
             (self.root / "collections").symlink_to((ROOT / "collections").resolve())
         self.outside = outside
-        self.inst = base / "elsewhere" / "inst" if outside else self.root / "instance"
+        self.inst = base / "elsewhere" / "inst" if outside else self.root / instance.DEFAULT
         real = instance.instance_dir()
         for part in (instance.inventory_dir, instance.tenants_dir):
             shutil.copytree(part(real), part(self.inst))
