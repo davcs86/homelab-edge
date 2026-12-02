@@ -80,9 +80,6 @@ identity_providers:
       access_token: 1h
       refresh_token: 720h
       custom:
-        webhooks-mcp:
-          access_token: 5m
-          refresh_token: 720h
 {% for name, lifespan in edge_tenant_model.lifespans.items() %}
         {{ name }}:
 {% for key, value in lifespan.items() %}

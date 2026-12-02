@@ -270,7 +270,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(literals, {8080, 9090, 2586})
         self.assertLessEqual(literals | {2019}, set(tenant_model.CORE_HOST_PORTS))
         by_var = set(re.findall(r'"127\.0\.0\.1:\{\{ (\w+) \}\}:', text))
-        hand_wired = {v for v in by_var if v.startswith(("webhooks_", "commsgun_"))}  # freed as each migrates
+        hand_wired = {v for v in by_var if v.startswith("commsgun_")}  # freed as each migrates
         self.assertLessEqual(by_var - hand_wired, set(tenant_model.CORE_PORT_VARS))
         self.assertNotIn("app_ui_port", tenant_model.CORE_PORT_VARS)  # upstreams on other machines
         self.assertNotIn("app_agent_port", tenant_model.CORE_PORT_VARS)
@@ -489,8 +489,69 @@ class RealModel(unittest.TestCase):
 
 class Inventory(RealModel):
     def test_tenants_and_links(self):
-        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker"])
+        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker", "webhooks-mcp"])
         self.assertEqual(self.m["links"], [])
+
+
+class WebhooksMcp(RealModel):
+    """What the tenant kept from its hand-wired days (webhooks-mcp contracts C1, C2, C4, C6, C7, C8)."""
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "webhooks-mcp")
+        self.mcp_origin = f"https://webhooks-mcp.{self.v['public_zone']}"
+        self.ingest_origin = f"https://webhooks.{self.v['private_zone']}"
+
+    def test_service_image_ports_and_network(self):
+        [app] = self.t["services"]
+        self.assertEqual((app["name"], app["image"]), ("webhooks-mcp-app", self.v["webhooks_mcp_image"]))
+        self.assertEqual(app["ports"], [{"host_port": 9100, "container_port": 9100}, {"host_port": 9101, "container_port": 9101}])
+        self.assertEqual((self.t["subnet"], self.t["retire_networks"]), ("172.16.200.48/28", []))  # it was on the core's default network
+        self.assertEqual(self.t["retire_paths"], ["webhooks-mcp"])  # the hand-wired env file's directory
+        self.assertEqual((app["mem_limit"], app["stop_grace_period"], app["depends_on"]), ("192m", None, []))
+        self.assertIsNone(app["healthcheck"])  # distroless: no shell, no node
+        self.assertIs(app["needs_sso_issuer"], True)
+        self.assertEqual((app["files"], app["profile"], app["addresses"]), ([], None, {}))
+
+    def test_the_existing_volume_is_adopted_and_not_backed_up(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_webhooks-data", "external": True}])
+        self.assertEqual(self.t["services"][0]["volumes"], [{"key": "data", "name": "edge_webhooks-data", "target": "/data"}])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "webhooks-mcp"], [])  # transient by decision
+
+    def test_routes_probes_client_and_group(self):
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "webhooks-mcp"], [
+            {"tenant": "webhooks-mcp", "name": "mcp", "zone": "public", "hostname": f"webhooks-mcp.{self.v['public_zone']}",
+             "host_port": 9100, "kind": "mcp", "path": "/mcp", "body_limit": "1MB", "strip_sso_cookie": False, "staging_vm": "deny",
+             "flush": True, "general_zone": None, "rate_limits": [{"zone": "webhooks-mcp_mcp", "like": "mcp", "methods": [], "paths": []}]},
+            {"tenant": "webhooks-mcp", "name": "ingest", "zone": "private", "hostname": f"webhooks.{self.v['private_zone']}",
+             "host_port": 9101, "kind": "proxy", "path": None, "body_limit": 262144, "strip_sso_cookie": False, "staging_vm": "allow",
+             "flush": False, "general_zone": None, "rate_limits": []}])
+        self.assertEqual({p["name"]: (p["group"], p["method"], p["url"], p["status"], p["interval"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("webhooks-mcp-")},
+                         {"webhooks-mcp-portal-requires-auth": ("public", "POST", f"{self.mcp_origin}/mcp", 401, "2m", None),
+                          "webhooks-mcp-ingest-private": ("edge", "GET", f"{self.ingest_origin}/healthz", 200, "1m", None)})
+        self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "webhooks-mcp"], [
+            {"id": "webhooks-mcp-claude", "kind": "mcp", "group": "webhooks-mcp", "audience": f"{self.mcp_origin}/mcp",
+             "scopes": ["webhooks-mcp", "offline_access"], "lifespan": "webhooks-mcp-claude"}])
+        self.assertEqual(self.m["lifespans"]["webhooks-mcp-claude"], {"access_token": "5m", "refresh_token": "720h"})
+        self.assertIn("webhooks-mcp", self.m["sso_groups"])
+        self.assertNotIn("webhooks-mcp", self.v["sso_groups"])  # the model adds it, once
+        self.assertEqual((self.t["secret_keys"], [k for k in self.m["oidc_pairs"] if "webhooks" in k]), ({}, []))
+
+    def test_the_env_file_is_oauth_only_and_reads_no_secret(self):
+        env = tenant_model.render(self.t, {}, self.v)["env"]["webhooks-mcp-app"]  # any secret read would fail the render
+        self.assertEqual(env, {"AUTH_MODE": "oauth", "OAUTH_ISSUER": f"https://{self.v['authelia_public_hostname']}",
+                               "OAUTH_RESOURCE": f"{self.mcp_origin}/mcp", "INGEST_BASE_URLS": json.dumps({"default": self.ingest_origin},
+                                                                                                         separators=(",", ":"))})
+        self.assertFalse(env["OAUTH_ISSUER"].endswith("/"))  # C4: no trailing slash
+        self.assertEqual(env["OAUTH_RESOURCE"], next(c["audience"] for c in self.m["oidc_clients"] if c["id"] == "webhooks-mcp-claude"))
+
+    def test_no_hand_wiring_remains(self):
+        for gone in ("webhooks_mcp_public_hostname", "webhooks_ingest_private_hostname", "webhooks_mcp_port", "webhooks_ingest_port"):
+            self.assertNotIn(gone, self.v)
+        self.assertNotIn("webhooks_mcp", self.v["ratelimit"])
+        self.assertFalse({"webhooks_mcp", "webhooks_ingest"} & set(self.v["body_limits"]))
+        self.assertNotIn("webhooks-mcp-portal", [s["name"] for s in self.v["edge_sites"]])
+        self.assertNotIn("webhooks-mcp", [c["group"] for c in self.v["authelia_oidc_clients"]])
 
 
 class Happybabytracker(RealModel):
