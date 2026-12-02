@@ -1,17 +1,20 @@
 # homelab-edge — Constitution Findings
 
-Defects and drift surfaced by `/context-constitution` (context-forge) on 2026-11-15; last refreshed 2026-11-15 from branch
-`claude/context-constitution-parity-zggeq3` at commit `45e0b71` while deriving the constitution. These are for triage,
+Defects and drift surfaced by `/context-constitution` (context-forge) on 2026-11-15; last refreshed 2026-12-02 from branch
+`ccr-0ad176f2-oqusnc` at commit `c0a18fd` while deriving the constitution. These are for triage,
 not governance: a defect is not a rule. This log is maintained (**CF-N12**): `/context-constitution refresh` re-verifies
 every open row and retires the rows that no longer reproduce to `## Resolved`.
 
 ## Documentation that lies (docs claim behavior the code lacks)
 
-_None open._
+- `docs/decisions.md` § Known traps — "**The UI health path is the one UI route public on prod** … every other `/trader` path stays 404 there" (found 2026-12-02): both sites have `ui_public: true` (`inventories/prod/group_vars/all/main.yml#edge_sites`) and `roles/stack/templates/Caddyfile.j2` serves the whole UI in that branch; the host is `.public.<domain>`, not `xstockstrat[-staging].<domain>`. Action: correct the trap.
+- `docs/decisions.md` — "**Rate-limit zone names are global across sites** … (`xstockstrat_`, `xstockstrat-staging_`, `webhooks-mcp_`)" (found 2026-12-02; regression of a row resolved 2026-11-15): the real prefixes are `xstockstrat-portal_` and `xstockstrat-staging-portal_` (`main.yml#edge_sites` `name`, passed into `Caddyfile.j2`'s `public_routes`); `webhooks-mcp_` is correct. Action: correct the examples.
+- `docs/decisions.md` — "**Staging is a public name on 443…**" (found 2026-12-02): "Staging is now `xstockstrat-staging.<domain>`" should be `.public.<domain>` (`main.yml#staging_public_hostname`), and "prod's `@tailnet` handler" no longer exists (`scripts/portal-zones-test.py` asserts `@tailnet remote_ip` is absent). Its cross-reference "see 'Staging is `xstockstrat-staging.public.<domain>`' above" names an entry title that no longer exists. Action: correct the trap.
+- `docs/decisions.md` — "**A route name cannot equal a node's MagicDNS name** … The edge-facing name is `xstockstrat-staging-ui`" (found 2026-12-02): no such route or name exists (only the Gatus probe labels `xstockstrat-staging-ui-vm` / `-ui-public`); the edge-facing name is `xstockstrat-staging.public.<domain>`. EDGE-14 cites this trap. Action: correct the trap.
 
 ## Latent bugs (looks broken, not merely non-obvious)
 
-_None open._
+- `playbooks/site.yml#_tenant_inputs` omits `sso_groups`, so on the edge `scripts/tenant_model.py#build` runs `_check_groups(built, [])` and the core-group collision check never fires at deploy (found 2026-12-02). CI still catches a real collision because offline builds use the full inventory (`scripts/tenant-manifest-test.py#test_a_group_two_sources_would_produce_is_refused_naming_both`). Low impact; the instance behind EDGE-16. Action: add `sso_groups` to `_tenant_inputs`.
 
 ## Dead / orphaned code
 
@@ -19,17 +22,18 @@ _None open._
   with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
   in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Kept by stage 1's
   clean-up: dropping it edits the owner's inventory, and stage 3 reshapes `edge_sites`. Status: **open** (owner).
+- `roles/stack/templates/Caddyfile.j2` — the `{% else %}` branch of the app body ("Internet: MCP endpoint + Claude.ai OAuth login only") is unreachable with the current inventory, since both sites are `ui_public: true` (found 2026-12-02). Whether `scripts/caddy-routing-test.sh` renders a non-`ui_public` twin was not confirmed.
+- `scripts/tenant_model.py#bump_matrix`, the `bump-matrix` CLI and the registry fields `source` / `images.*.repository` have no production consumer (found 2026-12-02; scar `1253425`): no workflow calls it, the three hand-written `bump-*.yml` workflows still hard-code the same data, and `scripts/tenant-manifest-test.py#test_the_bump_matrix_is_what_the_three_bump_workflows_hard_code` compares the matrix to a literal in the test, not to the workflow files. The runbook is honest about it; the drift risk is workflow ↔ registry.
 
 ## Open questions (unresolved *why* — needs a maintainer)
 
 - `roles/stack/templates/Caddyfile.j2#log default` excludes logger `http.log.error.private_zone`, tied by name to the
-  `*.private` site's `log private_zone`. Should a rename be guarded beyond the canary in `caddy-routing-test.sh`? Status: **open**.
+  `*.private` site's `log private_zone`. Should a rename be guarded beyond the canary in `caddy-routing-test.sh`? Status: **open**. **Narrowed 2026-12-02:** the coupling is wider: `log default` (`exclude`) and `log redacted_requests` (`include`) each carry the same three names — `http.log.error.private_zone`, `http.log.error.public_zone`, `http.handlers.reverse_proxy` — tied to the site loggers `log public_zone` / `log private_zone`; editing one list and not the other leaks or drops unredacted lines.
 - Open markers: `TODO(verify)` ×2 (Anthropic egress allowlist: `roles/stack/templates/Caddyfile.j2`,
   `docs/decisions.md`). Status: **open** (owner-only, per `CLAUDE.md`). The `TODO(provide)` on
-  `inventories/prod/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned.
-- verify now requires `GET /trader/api/health` = 200, so the daily run also fails while the prod app is offline (run 46
-  saw 502), whereas `POST /agent` tolerates 502. Is "app down fails verify" intended, or should this path accept "not
-  404" like `/agent`? Status: **open** (owner).
+  `inventories/prod/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned. **Narrowed 2026-12-02:** now five sites / four distinct markers and zero `TODO(provide)`: (1) Anthropic egress allowlist — `roles/stack/templates/Caddyfile.j2` and `docs/decisions.md`; (2) verify fail-closed — `.github/workflows/verify.yml`; (3) `docs/decisions.md` (VAPID subject on a real iPhone); (4) `docs/runbooks/sso.md` (JWKS `kid` refetch at each app's cutover).
+- `.github/workflows/verify.yml` ("Targets") hard-codes the tenant labels (`commsgun`, `happybaby`) and core labels, duplicating the registry `label`s and `main.yml` hostname vars — a label change passes CI and fails only the next verify run (found 2026-12-02); should verify read them from the inventory? — status: **open**
+- pgBackRest edge/DB version equality is documented (`docs/runbooks/db-host.md`, the task name in `roles/pgbackrest_repo/tasks/main.yml`) but asserted nowhere; the values currently agree (found 2026-12-02) — add an assert? — status: **open**
 
 ## Dismissed (won't fix)
 
@@ -65,6 +69,8 @@ Fixed on branch `sdd/stage1-docs` (stage 1 clean-up); checks run locally on 2026
 | What the docs say / issue | Evidence (was) | Resolved | How confirmed |
 |---|---|---|---|
 | `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers: every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
+
+- **Resolved 2026-12-02** — `.github/workflows/verify.yml` now emits a non-fatal `::warning … app check is temporarily non-fatal` under a `TODO(verify): restore fail-closed once xstockstrat runs`; the remainder is an open marker (below). *Was:* verify now requires `GET /trader/api/health` = 200, so the daily run also fails while the prod app is offline (run 46 saw 502), whereas `POST /agent` tolerates 502. Is "app down fails verify" intended, or should this path accept "not 404" like `/agent`? Status: **open** (owner).
 
 ---
 _Surfaced by [context-forge](https://github.com/davcs86/agent-plugins). Open items above are defects to
