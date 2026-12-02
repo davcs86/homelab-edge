@@ -175,8 +175,9 @@ modes, which is today's rebuild-from-scratch path.
 
 ### 6.5 Clean history
 
-The platform repo starts from one initial commit made from the stage 3 tree. Before the first push, a scan must find
-nothing: the owner's domain, email addresses, tailnet names, SSH public keys, age recipients and any SOPS ciphertext,
+The platform repo starts from one initial commit made from the stage 3 tree. The example instance's test key and
+its ciphertext under `examples/instance/secrets/` are the one exemption. Before the first push, a scan must find
+nothing else: the owner's domain, email addresses, tailnet names, SSH public keys, age recipients and any SOPS ciphertext,
 plus a secret scanner over the tree. The scan becomes a permanent CI job in the platform repo, with the patterns held
 in the private config repo's knowledge only as far as the public job can be generic (key and ciphertext shapes); the
 owner-specific strings are checked once, at creation, from the config repo.

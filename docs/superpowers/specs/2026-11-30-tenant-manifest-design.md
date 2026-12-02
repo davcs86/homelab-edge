@@ -216,7 +216,7 @@ Env files keep today's single-quoted form, so the existing rule stands: a secret
 edge_tenants:
   - name: happybabytracker
     manifest: tenants/happybabytracker/manifest.yml
-    images: {api: "{{ happybabytracker_api_image }}", ui: "{{ happybabytracker_ui_image }}"}
+    images: {api: {pin: happybabytracker_api_image}, ui: {pin: happybabytracker_ui_image}}   # names of pin variables
     subnet: 172.16.200.32/28
     routes:
       ui: {zone: private, label: happybaby, host_port: 9212}

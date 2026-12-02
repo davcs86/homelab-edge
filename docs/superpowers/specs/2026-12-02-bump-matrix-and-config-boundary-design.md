@@ -58,15 +58,20 @@ Anti-goals
 
 ## 4. Stage 2: one bump workflow
 
-- The registry entry of each tenant gains its source repository and, per image, the pin variable and image
-  repository. This is the data the three workflows hard-code today.
+- The registry entry of each tenant gains its source repository and, per image, the name of its pin variable and its
+  image repository: `images: {api: {pin: commsgun_api_image, repository: ghcr.io/<owner>/commsgun-api}}`. This is the
+  data the three workflows hard-code today. The registry names the pin variable as a plain string, so the matrix job
+  can read it without rendering Jinja; the tenant role looks the variable up. Stage 1's sketch is updated to match.
+- During stages 1 and 2 the registry is in inventory; from stage 3 it is `instance/tenants/registry.yml`.
 - One workflow, `bump-tenants.yml`: a first job reads the registry and emits a matrix; one job per tenant runs the
   existing `scripts/bump_image_pin.py` for each of its images.
 - The same-commit guard becomes general: all of a tenant's images must carry the same source commit. A one-image
   tenant passes trivially, so webhooks-mcp gains the guard for free.
 - Unchanged on purpose: one branch `bump/<tenant>` rebuilt from `main`, the rejected-PR check, the behind-`main`
-  rebuild, starting `ci` on the branch, the pull request title and body, the workflow token only, and the pin-line
-  format (EDGE-01).
+  rebuild, starting `ci` on the branch, the workflow token only, and the pin-line format (EDGE-01).
+- Pull request titles stay byte-identical for the three existing tenants, because the title is the key of the
+  rejected and already-proposed checks: the one-image form for webhooks-mcp, the `api … / ui …` form for the other
+  two. In the body only the line naming the workflow changes.
 - One schedule replaces three. A manual run takes a tenant name and optional digests.
 - `scripts/bump-image-pin-test.py` stops asserting three file names and crons and asserts the matrix against the
   registry instead. `scripts/workflow-push-test.py` needs no change.
@@ -74,7 +79,8 @@ Anti-goals
   bump workflow.
 
 Pass condition: with a newer image published for each tenant, one run opens the same three pull requests the old
-workflows would, with the same titles, bodies and diffs; a mismatched pair is refused with the same message.
+workflows would, with identical titles and diffs and bodies that differ only in the workflow's name; a mismatched
+pair is refused with the same message; a bump the owner already rejected is not proposed again.
 
 ## 5. Stage 3: the config boundary
 
@@ -92,11 +98,22 @@ examples/instance/           a complete example on example.com: becomes the conf
 Every script, playbook, workflow and the setup action takes the instance directory from one variable, defaulting to
 `instance/`. No path into it is written anywhere else.
 
+`versions.yml` is split in this step, along the line stage 4 needs:
+
+| Pins | File | Rationale rows |
+|---|---|---|
+| Core (headscale, Caddy, Gatus, ntfy, Authelia, lldap, Docker, sops, tailscale) | `versions.yml` at the platform root | `docs/versions.md` |
+| Tenant images | `instance/inventory/group_vars/all/tenant-versions.yml` | `instance/docs/tenant-versions.md`, which the bump guard reads |
+| Home-only (PostgreSQL, PgBouncer, TimescaleDB, DB-host pgBackRest) | Beside the home roles | A home section, until stage 6 |
+
+Pin lines keep their exact form in every file (EDGE-01), and CLAUDE.md rule 4 names the three files.
+
 ### 5.2 The example instance and CI
 
 - `examples/instance/` is a full instance: inventory, policy, a tenant registry with fixture tenants, and SOPS files
   encrypted to a throwaway age key that is committed beside them and labelled as a test key. CI can then exercise
-  every decrypt and render path with no secret. (Author's call.)
+  every decrypt and render path with no secret. (Author's call.) Stage 4's clean-history scan exempts exactly that
+  directory, `examples/instance/secrets/`, and nothing else.
 - CI runs in two modes:
   - **Platform tests** run against the example. Every test that today asserts a real value (the domain, the LDAP
     base, xstockstrat host names, the GHCR owner) asserts the example's value instead. There is one copy of each test.
@@ -117,6 +134,8 @@ Every script, playbook, workflow and the setup action takes the instance directo
 | xstockstrat and tenant key names in `init_secrets.py` | Derived from the instance: enabled features, the tenant registry, `db_workloads`, the OIDC clients |
 | GHCR owner in bump workflows and tests | The registry (stage 2) |
 | Owner values in runbooks and the README | Generic text in platform docs; the owner's specifics in `instance/docs/` |
+| Tenant and app names in `CLAUDE.md`, `AGENTS.md`, the context constitution and `docs/decisions.md` | Rewritten in generic terms; entries about one tenant move to `instance/docs/` |
+| `docs/superpowers/` and the commsgun, happybabytracker and SSO runbooks | Move whole to `instance/docs/`; they are the owner's history, not platform docs |
 
 Renaming the ntfy secret is a key rename only, done in the same run as the split of 5.5.
 
@@ -147,7 +166,9 @@ instance/secrets/home.sops.yaml              DB roles and TLS, app VM gate keys,
 instance/secrets/ci-authkey.sops.yaml, deploy-authkey.sops.yaml   unchanged
 ```
 
-- A key lives in the file of the side that owns the feature; the other side may read it.
+- A key lives in the file of the side that owns the feature; the other side may read it. The whole pgBackRest PKI,
+  CA key included, is in the platform file, because the edge's repo feature owns that CA and signs the DB host's
+  certificates with it; `fill_missing` can therefore turn the feature on later. The database's own TLS CA is home.
 - The split is one run of `init-secrets` in a new mode: decrypt in memory, write the new files, re-encrypt to the same
   recipients, commit. No value is generated or changed, and nothing is printed but key counts.
 - Proof without revealing values: the run compares, in memory, a digest of every value before and after under its old
@@ -171,11 +192,25 @@ One pull request per step, each followed by a deploy.
 
 1. Stage 2's condition in section 4.
 2. A search for the owner's domain, email, user names, host names, tenant and app names and GHCR owner finds nothing
-   outside `instance/`.
+   in what the platform repo will carry. Excluded from the search: `instance/`; the home-side code that stays here
+   until stage 6 (`roles/db_host`, `roles/app_host`, their playbooks, `tools/`, `templates/app-deploy`).
 3. CI is green with no repository secret, on the example with all home-facing features off and again with all on.
 4. After each step of 5.6, a deploy from `instance/` reports no difference on the droplet, and `verify` is green.
 5. The split run reports equal key counts and no value difference; a deploy afterwards changes nothing.
-6. A stack test on the example with every feature off shows no failing unit and no firing Gatus alert.
+6. On the example with every feature off, in CI on the runner and with no droplet: the rendered Gatus configuration
+   has no endpoint aimed at a home peer; the backup script runs to success with no remote, in the Docker-like tree
+   `edge-backup-test.py` already uses; the rendered systemd units pass `systemd-analyze verify`; and the core compose
+   project starts healthy.
+
+## 6a. Steps only the owner can do
+
+These are plan steps handed to the owner, in order where it matters:
+
+- Add the ntfy admin password under its new secret name before the pull request that renames it merges.
+- Approve each deploy; there is one after every step of 5.6.
+- Run `init-secrets` in the split mode.
+- Merge the release-note pull requests in the three tenant repos, which an agent can open once those repos are
+  attached with write access.
 
 ## 7. Left to the builder
 
