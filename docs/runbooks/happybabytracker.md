@@ -209,14 +209,14 @@ in the visit form ("Find a US provider"): the app's smoke test never calls the r
 
 ## 8. Image updates
 
-The `bump-tenants` workflow opens one PR (branch `bump/happybabytracker`) that pins both
-`happybabytracker_api_image` and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-tenants → Run
-workflow** with `tenant` `happybabytracker` (optional `digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing when the two images' revision labels
-differ or are missing, so the API and the UI never ship from different commits. Merging deploys nothing: run
-**Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `happybabytracker` also produces a bump PR that
-changes nothing on the edge. Before the deploy that brings the first SSO-capable image (§ 4), take an `edge-backup` archive
-(section 1, Backup): its migration is forward-only, so once it has run never pin an older digest. Pin format and rationale:
-`docs/versions.md`. Check: after the deploy,
+The `bump-tenants` workflow opens one PR (branch `bump/happybabytracker`) that pins both `happybabytracker_api_image`
+and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-tenants → Run workflow** with `tenant`
+`happybabytracker` (optional `digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing
+when the two images' revision labels differ or are missing, so the API and the UI never ship from different commits.
+Merging deploys nothing: run **Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `happybabytracker`
+also produces a bump PR that changes nothing on the edge. Before the deploy that brings the first SSO-capable image
+(§ 4), take an `edge-backup` archive (section 1, Backup): its migration is forward-only, so once it has run never pin an
+older digest. Pin format and rationale: `docs/versions.md`. Check: after the deploy,
 `ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml ps happybabytracker-api happybabytracker-ui'` shows both
 running and the Gatus probes stay green.
 

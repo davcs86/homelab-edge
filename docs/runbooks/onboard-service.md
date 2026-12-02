@@ -126,9 +126,10 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    bound by the core). CI also builds the test fixtures beside the real registry, so the subnet and port must be free in
    both `tenants.yml` and `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
    `extra_secrets`.
-   `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the
-   matrix of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither field is not bumped automatically (its pins are edited by hand); one
-   with some but not all of them, or with another shape, is refused there, naming the tenant and the field.
+   `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the matrix
+   of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither
+   field is not bumped automatically (its pins are edited by hand); one with some but not all of them, or with another
+   shape, is refused there, naming the tenant and the field.
 4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
    for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
    `scripts/init-secrets-test.py`. Then run them (after `pip install -r requirements.txt`): the model builds the real
@@ -194,7 +195,8 @@ field and, for a clash, both sources; nothing on the edge changes:
   holds no data, so restore it from the backup.
 
 **Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
-`docs/versions.md` rows (rule 4; without its registry entry `bump-tenants` no longer bumps it), its runbook and its rows in `CLAUDE.md` and `README.md`, and
+`docs/versions.md` rows (rule 4; without its registry entry `bump-tenants` no longer bumps it), its runbook and its rows
+in `CLAUDE.md` and `README.md`, and
 the step 4 test entries; then deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
 `-f <its compose file>` when there is one; without one, from `/`, after checking `/` holds no compose file or `.env`,
 which Compose would read) for each directory under `/opt/edge/tenants/`

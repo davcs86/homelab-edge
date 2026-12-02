@@ -410,6 +410,12 @@ class Workflow(unittest.TestCase):
                                                 "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
         self.assertEqual([s.get("uses", s.get("run")) for s in bump_job()["steps"]][1:], ["scripts/bump-tenant.sh"])
 
+    def test_every_run_step_sets_shell_bash_so_pipefail_holds(self):
+        steps = [s for job in jobs().values() for s in job["steps"] if "run" in s]
+        self.assertEqual(len(steps), 3)
+        for s in steps:
+            self.assertEqual(s.get("shell"), "bash", s["run"])
+
     def test_no_per_tenant_bump_workflow_remains(self):
         self.assertEqual(sorted(p.name for p in WF.parent.glob("bump-*")), ["bump-tenants.yml"])
 
@@ -706,8 +712,6 @@ def created_pr(run):
     return prs[0] if prs else None
 
 
-# Migration check against the old per-tenant jobs: delete it, and fetch-depth: 0 in ci.yml, once bump-tenants
-# has replaced the three workflows and run green on main.
 class Tenant(unittest.TestCase):
     """scripts/bump-tenant.sh, one matrix item at a time, on the fake registry, git and gh."""
 
@@ -927,6 +931,68 @@ class Tenant(unittest.TestCase):
             for k, i in enumerate(item["images"]):
                 self.assertIn(f'{i["pin"]}: "{i["repository"]}@{NEWS[k]}"\n', run["versions"])
 
+    def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
+        title = title_for(matrix()["webhooks-mcp"], NEWS)
+        for fail, behind in ((("gh", "api"), "0"), (None, ""), (None, "null"), (None, "3\n4")):
+            with self.subTest(fail=fail, behind=behind):
+                run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title)], fail=fail, behind=behind)
+                self.assertNotEqual(run["rc"], 0)
+                self.assert_nothing_written(run)
+                self.assertEqual(dispatches(run["calls"]), [])
+                self.assertIn("::error::could not tell whether https://github.com/owner/repo/pull/7 is behind main; it is left as is.",
+                              run["out"])
+
+    def test_a_closed_or_merged_pr_with_another_title_does_not_block_a_new_pr(self):
+        other = "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…"
+        run = run_bump("webhooks-mcp", prs=[pr_json("MERGED", 8, other), pr_json("CLOSED", 9, other)])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertNotIn("::warning::", run["out"])
+        self.assert_rebuilt(run, "webhooks-mcp")
+        self.assertIsNotNone(created_pr(run))
+
+    def test_pr_lookup_is_for_the_one_bump_branch_in_every_state(self):
+        for tenant in matrix():
+            argv = calls_of(run_bump(tenant), "gh", "list")[0]["argv"]
+            self.assertEqual(argv, ["pr", "list", "--head", f"bump/{tenant}", "--state", "all", "--limit", "200",
+                                    "--json", "state,number,url,title,headRefOid,isCrossRepository"])
+
+    def test_open_pr_for_older_digests_is_updated_not_duplicated(self):
+        for tenant in matrix():
+            run = run_bump(tenant, prs=[pr_json("OPEN", 3, f"Bump {tenant} to older"), pr_json("MERGED", 2, "older")])
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assert_rebuilt(run, tenant)
+            self.assertEqual(calls_of(run, "gh", "create"), [])
+            edits = writes_by_gh_api(run["calls"])
+            self.assertEqual(len(edits), 1)
+            self.assertEqual(edits[0]["argv"][:4], ["api", "-X", "PATCH", "repos/owner/repo/pulls/3"])
+            self.assertIn(f"title={title_for(matrix()[tenant], NEWS)}", edits[0]["argv"])
+            self.assertRegex(edits[0]["body"], rf"(^|\n)(API )?[Nn]ew: `{API_NEW}`\n")
+            self.assertIn("Updated https://github.com/owner/repo/pull/3", run["summary"])
+
+    def test_two_full_revisions_sharing_a_short_prefix_are_refused(self):
+        run = run_bump("commsgun", labels=[COMMIT, COMMIT[:7] + "9" * 33])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertIn("::warning::commsgun images are from different commits or unlabelled", run["out"])
+        self.assert_nothing_written(run)
+
+    def test_only_the_unchanged_image_docs_commit_is_read(self):
+        # The changed ui's own docs row is stale ("unknown") and ignored; the unchanged api's row is what is compared.
+        run = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:7], "unknown"])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assert_rebuilt(run, "commsgun")
+        self.assertIn(f"/commit/{COMMIT}", created_pr(run)["body"])
+        refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=["unknown", COMMIT[:7]])
+        self.assertIn("(api unknown, ui ", refused["out"])
+        self.assert_nothing_written(refused)
+
+    def test_open_pr_for_this_digest_not_behind_main_is_checked_and_left_alone(self):
+        run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title_for(matrix()["webhooks-mcp"], NEWS))],
+                       ci_runs=[{"headSha": HEAD_SHA}], behind="0")
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
+        self.assert_nothing_written(run)
+        self.assertEqual(dispatches(run["calls"]), [])
+
     def test_an_unreachable_comparison_commit_names_the_commit_and_full_history(self):
         missing = "0" * 40
         with self.assertRaisesRegex(AssertionError, f"commit {missing} is not in this checkout.*full history.*fetch-depth: 0"):
@@ -1008,6 +1074,8 @@ class Tenant(unittest.TestCase):
         single = run_bump("webhooks-mcp", newest=[API_OLD], digests_raw=f"app={API_NEW}")
         self.assertEqual(calls_of(single, "bump_image_pin.py")[0]["argv"][-2:], ["--digest", API_NEW])
 
+    # Migration check: once bump-tenants runs green on main, delete this test, OLD_WORKFLOWS, old_steps (and its test), old_step_runs,
+    # old_env_value, run_old_job, run_bump's old=True path, and fetch-depth: 0 in ci.yml's lint job.
     def test_titles_match_the_old_workflows_byte_for_byte(self):
         """Every outcome of the old per-tenant job and the script on the same fakes: only the body's workflow name differs."""
         for tenant, item in matrix().items():

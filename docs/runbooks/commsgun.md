@@ -247,10 +247,11 @@ app's key stops working at the deploy. Check: the dashboard's queued count falls
 
 The `bump-tenants` workflow opens one PR (branch `bump/commsgun`) that pins both `commsgun_api_image` and
 `commsgun_ui_image`: daily, or at once from **Actions → bump-tenants → Run workflow** with `tenant` `commsgun` (optional
-`digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing when the two images' revision labels differ or are missing, so the API and
-dashboard never ship from different commits. Merging deploys nothing: run **Actions → deploy** (`tailnet`) afterwards.
-A docs- or CI-only merge in `commsgun` also produces a bump PR that changes nothing on the edge. From the SSO-capable
-image (§ 3) on, the hub migrates its database forward at start and never back: once it has run, never pin a digest older
+`digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing when the two images' revision
+labels differ or are missing, so the API and dashboard never ship from different commits. Merging deploys nothing: run
+**Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `commsgun` also produces a bump PR that changes
+nothing on the edge. From the SSO-capable image (§ 3) on, the hub migrates its database forward at start and never back:
+once it has run, never pin a digest older
 than commsgun #11. Pin format and rationale: `docs/versions.md`. Check: after the deploy, `ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/commsgun/compose.yml ps commsgun-api commsgun-ui'`
 shows both running and the Gatus probes stay green.
 

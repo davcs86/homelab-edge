@@ -35,11 +35,13 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+        shell: bash
       - name: List the tenants to bump
         id: matrix
         env:
           TENANT: ${{ inputs.tenant }}
           DIGESTS: ${{ inputs.digests }}
+        shell: bash
         run: |
           matrix="$(python3 scripts/tenant_model.py bump-matrix)"
           if [ -n "$DIGESTS" ] && [ -z "$TENANT" ]; then
@@ -90,4 +92,5 @@ jobs:
           TENANT_JSON: ${{ toJSON(matrix) }}
           DIGESTS: ${{ inputs.digests }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: scripts/bump-tenant.sh
