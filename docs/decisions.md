@@ -119,7 +119,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `site.yml` and `diag-boot.yml` load it with an `include_vars` pre-task (a play `vars_files` templated with a group
   variable warns on every run), and the model resolves the registry's `manifest` paths against the instance directory,
   so the registry and manifests moved unchanged. Every playbook imports `instance-check.yml` first, which fails unless
-  the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`). Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+  the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`); it targets
+  `all:localhost` with `run_once` and the tag `always`, so no `--limit` or `--tags` skips it, and `any_errors_fatal` stops
+  the whole run. Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 
 ## Known traps
 

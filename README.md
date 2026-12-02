@@ -89,6 +89,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 
 | Path | What |
 |---|---|
+| `playbooks/instance-check.yml` | imported first by every playbook: fails unless the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`) |
 | `playbooks/provision.yml` | DO droplet, reserved IPv4, Cloud Firewall (API via `uri`) |
 | `playbooks/bootstrap-users.yml` | admin + deploy users (as root on a fresh droplet; every tailnet deploy re-applies them) |
 | `playbooks/site.yml` | everything on the host: hardening, Docker, stack, tailscale, alerts, backups, pgBackRest repo, deploy key |
