@@ -768,6 +768,80 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
         self.assertTrue((self.edge / "tenants/gone/compose.yml").exists())
 
 
+JINJA = "{{ 7*6 }} {% if true %}yes{% endif %} {# c #}"
+PLANT = '''import copy
+
+
+def plant(model):
+    """Returns the model with TEXT where only a filter could put it: the schema refuses braces there."""
+    model = copy.deepcopy(model)
+    for r in model["routes"]:
+        if r["kind"] == "mcp":
+            r["path"] = "/" + TEXT
+    for t in model["tenants"]:
+        for s in t["services"]:
+            s["mem_limit"] = TEXT
+    return model
+
+
+class FilterModule:
+    def filters(self):
+        return {"plant": plant}
+'''
+
+
+@unittest.skipUnless(ansible_playbook(), "ansible-playbook is required")
+class ManifestValuesAreNeverJinja(unittest.TestCase):
+    """EDGE-15 holds because ansible-core writes a value a filter returned as data, never as a template: a manifest's
+    env value reaches the env file literally, and a string planted past the schema reaches the compose file and the
+    Caddyfile literally. A trusted extra var holding the same text is templated, which shows the check can see it."""
+
+    def test_on_the_pinned_ansible_core(self):
+        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.txt").read_text(), re.M).group(1)
+        version = run(ansible_playbook(), "--version").stdout.split("[core ")[1].split("]")[0]
+        self.assertEqual(version, pin, "run this test on the pinned ansible-core")
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        shutil.copytree(FIXTURES, d / "fixtures")
+        path = d / "fixtures/ok/manifest.yml"
+        manifest = yaml.safe_load(path.read_text())
+        manifest["services"]["api"]["env"]["JINJA"] = JINJA
+        path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+        (d / "filters").mkdir()
+        (d / "filters/plant.py").write_text(PLANT.replace("import copy\n", f"import copy\n\nTEXT = {JINJA!r}\n", 1))
+        env_content = task("Env files")["ansible.builtin.copy"]["content"]
+        out = d / "out"
+        play = [{"name": "Values", "hosts": "localhost", "gather_facts": False, "tasks": [
+            {"name": "Model", "ansible.builtin.set_fact": {
+                "edge_tenant_model": "{{ tenant_inputs | tenant_model(fixture_root) | plant }}"}},
+            {"name": "Render", "ansible.builtin.set_fact": {
+                "tenant": "{{ edge_tenant_model.tenants[0] }}",
+                "_tenant_rendered": "{{ edge_tenant_model.tenants[0] | tenant_render(edge_secrets, "
+                                    "{'authelia_public_hostname': authelia_public_hostname}) }}"}},
+            {"name": "Env file", "ansible.builtin.copy": {"dest": f"{out}/ok-api.env", "content": env_content, "mode": "0600"},
+             "vars": {"item": "{{ tenant.services[0] }}"}},
+            {"name": "Compose file", "ansible.builtin.template": {"src": str(ROOT / "roles/tenant/templates/compose.yml.j2"),
+                                                                 "dest": f"{out}/compose.yml", "mode": "0600"}},
+            {"name": "Caddyfile", "ansible.builtin.template": {"src": str(ROOT / "roles/stack/templates/Caddyfile.j2"),
+                                                              "dest": f"{out}/Caddyfile", "mode": "0600"}},
+            {"name": "Control", "ansible.builtin.copy": {"dest": f"{out}/control", "content": "{{ control }}", "mode": "0600"}}]}]
+        out.mkdir()
+        (d / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+        with os.fdopen(os.open(d / "vars.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump({"tenant_inputs": mt.VARS, "fixture_root": str(d / "fixtures"), "control": JINJA,
+                       "edge_secrets": FIXTURE_VALUES, "ansible_python_interpreter": sys.executable}, f)
+        env = {**os.environ, "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
+               "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+        r = run(ansible_playbook(), "-c", "local", str(d / "play.yml"), "-e", f"@{d / 'vars.json'}", env=env, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((out / "control").read_text(), "42 yes ")  # a trusted var is a template
+        self.assertIn(f"JINJA='{JINJA}'\n", (out / "ok-api.env").read_text())
+        self.assertIn(f"    mem_limit: {JINJA}\n", (out / "compose.yml").read_text())
+        self.assertIn(f"@mcp path /{JINJA} /.well-known/oauth-protected-resource/{JINJA}\n", (out / "Caddyfile").read_text())
+        for name in ("ok-api.env", "compose.yml", "Caddyfile"):
+            self.assertNotIn("42", (out / name).read_text().replace(str(d), ""), name)
+
+
 # ---------- with a daemon ----------
 
 ADOPTED, LINK = "edge_ok-data", ("edge_core-smtp", "172.16.201.48/28", "172.16.201.48/29")
