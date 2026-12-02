@@ -485,7 +485,8 @@ def run_retire(work: Path, edge_root, names, env=None, tasks_from="retire", extr
     `names`; `extra` adds vars such as the `tenant` that retire_paths.yml reads."""
     work.mkdir(parents=True, exist_ok=True)
     vars_json = work / "retire-vars.json"
-    model = {"tenants": [{"name": n} for n in names], "tenant_name_pattern": tenant_model.TENANT_NAME_PATTERN}
+    model = {"tenants": [{"name": n} for n in names], "tenant_name_pattern": tenant_model.build(
+        {"edge_tenants": [], "edge_links": []}, ROOT)["tenant_name_pattern"]}  # what the model hands the role
     vars_json.write_text(json.dumps({"edge_root": str(edge_root), "edge_tenant_model": model,
                                      "ansible_python_interpreter": sys.executable, **(extra or {})}))
     play = [{"name": "Retire", "hosts": "localhost", "gather_facts": False, "tasks": [
@@ -588,8 +589,8 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
 
     def test_a_departed_name_that_is_not_a_tenant_name_stops_the_play_before_anything_is_stopped(self):
         """Compose lowercases -p without a compose file, so `OK` would stop tenant ok; `ok.bak` is no project name."""
-        for name, compose in (("OK", False), ("ok.bak", True), ("ok.bak", False)):
-            with self.subTest(f"{name}, compose file {compose}"):
+        for name, compose in (("OK", False), ("ok.bak", True), ("ok.bak", False), ("ok\n", False), ("gone2\n", True)):
+            with self.subTest(f"{name!r}, compose file {compose}"):
                 remove_tree(self.edge)
                 self.log.unlink(missing_ok=True)
                 live, odd, gone = self.tenant_dir("ok"), self.tenant_dir(name, compose=compose), self.tenant_dir("gone")
@@ -597,7 +598,7 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
                     (odd / "compose.yml").write_text("name: ok\n")
                 rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
                 self.assertNotEqual(rc, 0, out)
-                self.assertIn(f"not tenant names, so nothing was stopped or removed; remove them by hand: {name}", out)
+                self.assertIn(f"not tenant names, so nothing was stopped or removed; remove them by hand: {name.strip()}", out)
                 self.assertEqual(self.calls(), [])
                 for d in (live, odd, gone):
                     self.assertTrue(d.exists(), d)

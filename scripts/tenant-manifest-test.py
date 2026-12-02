@@ -198,12 +198,37 @@ class Model(FixtureModel):
                 build_with(registry_edit=lambda v, path=path: v["edge_tenants"][0].update(retire_paths=[path]))
 
     def test_the_tenant_name_pattern_is_the_schemas(self):  # the retire tasks check departed directory names with it
-        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())
-        self.assertEqual(M["tenant_name_pattern"], schema["$defs"]["tenant_name"]["pattern"])
-        self.assertEqual(tenant_model.TENANT_NAME_PATTERN, schema["$defs"]["tenant_name"]["pattern"])
+        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+        self.assertEqual(tenant_model.TENANT_NAME_PATTERN, schema)
+        self.assertEqual(M["tenant_name_pattern"], tenant_model.python_pattern(schema))
+        for name, ok in (("ok", True), ("ok-mcp", True), ("ok\n", False), ("OK", False), ("ok.bak", False), ("ok-", False)):
+            with self.subTest(repr(name)):  # Ansible's `match` test is re.match
+                self.assertEqual(re.match(M["tenant_name_pattern"], name) is not None, ok)
+
+    def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
+        for pattern, text, ok in (("^a$", "a", True), ("^a$", "a\n", False), ("^a\\$$", "a$", True), ("^[$]a$", "$a", True),
+                                  ("^[a$]+$", "a$a", True), ("^[a$]+$", "a$a\n", False), ("a", "xa\n", True)):
+            with self.subTest((pattern, text)):
+                self.assertEqual(re.search(tenant_model.python_pattern(pattern), text) is not None, ok)
 
 
 class Refusals(unittest.TestCase):
+    def test_a_trailing_newline_never_satisfies_a_pattern(self):
+        """The schemas' patterns are ECMA-262, where `$` is the string's end; Python's `$` also matches before a final LF."""
+        def registry_name(v):
+            v["edge_tenants"][0]["name"] = "ok\n"
+        cases = [("registry name", {"registry_edit": registry_name}, r"^registry: .*does not match"),
+                 ("manifest service key", {"manifest_edit": lambda m: m["services"].update({"api\n": m["services"].pop("api")})},
+                  r"does not match"),
+                 ("route label", {"registry_edit": lambda v: v["edge_tenants"][0]["routes"]["ui"].update(label="ok\n")},
+                  r"^registry: .*does not match"),
+                 ("setting pattern", {"manifest_edit": lambda m: m["settings"].update(mode={"type": "string", "pattern": "^[a-z]+$"}),
+                                      "registry_edit": lambda v: v["edge_tenants"][0]["settings"].update(mode="oidc\n")},
+                  r"^ok: setting mode does not match its pattern")]
+        for label, edits, message in cases:
+            with self.subTest(label), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(**edits)
+
     def test_forbidden_fields_are_refused(self):
         for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),
                              ("devices", ["/dev/sda"]), ("pid", "host"), ("ipc", "host")):
@@ -414,6 +439,20 @@ class Render(FixtureModel):
         for empty in ({**SECRETS, "authelia_client_secret_ok": ""}, {**SECRETS, "authelia_client_secret_ok": 7}):
             with self.subTest(repr(empty["authelia_client_secret_ok"])):
                 self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), empty, VARS)), "authelia_client_secret_ok.*missing")
+
+    def test_a_trailing_newline_never_satisfies_a_secret_or_schema_pattern(self):
+        self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "owner.name\n"}, VARS)),
+                         "ok_admin_login does not match its pattern")
+        def object_pattern(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"]["items"]["pattern"] = "^[A-Za-z]+$"
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^[a-z]+$"}
+        m = build_with("ok-files", manifest_edit=object_pattern)
+        files = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        self.assertRegex(" ".join(tenant_model.secret_problems(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann\n"]}}}, VARS)),
+                         "ok_files_senders does not match its schema")
+        files["settings"]["config"] = {"apps": ["abc\n"]}
+        with self.assertRaisesRegex(tenant_model.TenantError, "setting config does not match its schema"):
+            tenant_model.render(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann"]}}}, VARS)
 
     def test_secret_problems_name_the_key_never_the_value(self):
         token = "ok_internal_api_token"
