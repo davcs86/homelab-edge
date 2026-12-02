@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "tenant-fixtures"
@@ -110,7 +111,7 @@ class Model(FixtureModel):
 
     def test_probe_and_client_names(self):
         self.assertIn("ok-ui-public", {p["name"] for p in M["probes"]})
-        self.assertEqual({c["id"] for c in M["oidc_clients"]}, {"ok", "ok-mcp-claude"})
+        self.assertEqual({c["id"] for c in M["oidc_clients"]}, {"ok", "ok-mcp-claude", "ok-mcp-claude-roles"})
 
     def test_probes(self):
         p = {x["name"]: x for x in M["probes"]}
@@ -126,10 +127,13 @@ class Model(FixtureModel):
     def test_oidc_clients_groups_and_lifespans(self):
         c = {x["id"]: x for x in M["oidc_clients"]}
         self.assertEqual(c["ok"], {"id": "ok", "kind": "web", "group": "ok", "redirect_uri": "https://ok.public.example.com/auth/callback",
-                                   "key": "authelia_client_secret_ok_pbkdf2"})
+                                   "key": "authelia_client_secret_ok_pbkdf2", "groups": True})
         self.assertEqual(c["ok-mcp-claude"], {"id": "ok-mcp-claude", "kind": "mcp", "group": "ok-mcp",
-                                              "audience": "https://ok-mcp.public.example.com/mcp",
+                                              "audience": "https://ok-mcp.public.example.com/mcp", "groups": False,
                                               "scopes": ["ok-mcp", "offline_access"], "lifespan": "ok-mcp-claude"})
+        self.assertEqual(c["ok-mcp-claude-roles"], {"id": "ok-mcp-claude-roles", "kind": "mcp", "group": "ok-mcp",
+                                                    "audience": "https://ok-mcp.public.example.com/mcp", "groups": True,
+                                                    "scopes": ["ok-mcp", "offline_access"]})
         self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])
         self.assertEqual(M["lifespans"], {"ok-mcp-claude": {"access_token": "5m"}})
 
@@ -201,6 +205,76 @@ class Model(FixtureModel):
                                   ("^[^]$", "\n", True), ("^[^]$", "", False), ("^[^]a]$", "xa]", True), ("^[^]a]$", "x", False)):
             with self.subTest((pattern, text)):
                 self.assertEqual(re.search(tenant_model.python_pattern(pattern), text) is not None, ok)
+
+
+def without_roles_or_groups(m):
+    m.pop("roles", None)
+    for c in m.get("oidc", []):
+        c.pop("groups", None)
+
+
+class RoleGroups(FixtureModel):
+    """`roles` becomes one directory group per role, `<tenant>-<role>`; `oidc[].groups` asks for the `groups` claim."""
+
+    def test_each_role_is_a_directory_group_of_its_tenant(self):
+        self.assertEqual(M["role_groups"], [{"name": "ok-admin", "tenant": "ok", "role": "admin"},
+                                            {"name": "ok-member", "tenant": "ok", "role": "member"},
+                                            {"name": "ok-mcp-reader", "tenant": "ok-mcp", "role": "reader"}])
+        self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])  # role groups are no access group: no authorization policy
+
+    def test_without_roles_or_groups_there_is_no_role_group_and_no_client_asks(self):
+        m = tenant_test_vars.with_edited_fixtures(VARS, {"ok": without_roles_or_groups, "ok-mcp": without_roles_or_groups})
+        self.assertEqual(m["edge_tenant_model"]["role_groups"], [])
+        self.assertEqual({c["id"]: c["groups"] for c in m["edge_tenant_model"]["oidc_clients"]},
+                         {"ok": False, "ok-mcp-claude": False, "ok-mcp-claude-roles": False})
+
+    def test_the_role_pattern_is_the_tenant_names_and_every_group_fits_lldap(self):
+        schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        self.assertEqual(schema["properties"]["roles"], {"type": "array", "uniqueItems": True, "items": {"$ref": "#/$defs/role"}})
+        self.assertEqual(schema["$defs"]["role"], schema["$defs"]["tenant_name"])  # [a-z0-9-]: no DN escaping, no lldap_* clash
+        longest = schema["$defs"]["tenant_name"]["maxLength"] + 1 + schema["$defs"]["role"]["maxLength"]
+        self.assertEqual(tenant_model.LLDAP_GROUP_NAME_MAX, 255)  # lldap v0.6.3: groups.display_name is a string_len(255)
+        self.assertLessEqual(longest, tenant_model.LLDAP_GROUP_NAME_MAX)
+
+    def test_a_role_group_longer_than_lldap_accepts_is_refused_by_tenant(self):
+        saved = tenant_model.LLDAP_GROUP_NAME_MAX
+        tenant_model.LLDAP_GROUP_NAME_MAX = len("ok-admin")
+        try:
+            with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: role member: group ok-member is longer than lldap's 8"):
+                build_with()
+        finally:
+            tenant_model.LLDAP_GROUP_NAME_MAX = saved
+
+    def test_a_role_outside_the_pattern_is_refused_by_tenant_and_field(self):
+        for roles, field in ((["Admin"], "roles.0"), (["admin", "a_b"], "roles.1"), (["admin-"], "roles.0"), (["admin\n"], "roles.0"),
+                             (["a" * 33], "roles.0"), ([""], "roles.0"), (["admin", "admin"], "roles"), ("admin", "roles")):
+            with self.subTest(roles), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: {re.escape(field)}: "):
+                build_with(manifest_edit=lambda m: m.update(roles=roles))
+
+    def test_groups_is_a_boolean_on_either_client(self):
+        for name, i in (("ok", 0), ("ok-mcp", 1)):
+            with self.subTest(name), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: oidc\.{i}"):
+                build_with(name, manifest_edit=lambda m: m["oidc"][i].update(groups="yes"))
+
+    def test_an_mcp_client_asks_for_groups_only_through_groups(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: oidc\.0"):
+            build_with("ok-mcp", manifest_edit=lambda m: m["oidc"][0]["scopes"].append("groups"))
+
+    def test_a_group_two_sources_would_produce_is_refused_naming_both(self):
+        def ok_roles(*roles):
+            return lambda m: m.update(roles=list(roles))
+        cases = (  # (manifest edit of ok, registry edit, message)
+            (ok_roles("mcp"), None, r"^ok-mcp: group ok-mcp is the access group of tenant ok-mcp and role mcp of tenant ok"),
+            (ok_roles("mcp-reader"), None, r"^ok-mcp: group ok-mcp-reader is role reader of tenant ok-mcp and role mcp-reader of tenant ok"),
+            (None, lambda v: v.update(sso_groups=["sso_people", "ok-member"]),
+             r"^ok: group ok-member is role member of tenant ok and core group ok-member \(sso_groups\)"),
+            (None, lambda v: v.update(sso_groups=["sso_people", "OK-Admin"]),
+             r"^ok: group ok-admin is role admin of tenant ok and core group OK-Admin \(sso_groups\)"),  # lldap: case-insensitive
+            (None, lambda v: v.update(sso_groups=["sso_people", "ok-mcp"]),
+             r"^ok-mcp: group ok-mcp is the access group of tenant ok-mcp and core group ok-mcp \(sso_groups\)"))
+        for edit, registry, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(manifest_edit=edit, registry_edit=registry)
 
 
 class Refusals(unittest.TestCase):
@@ -628,6 +702,8 @@ class Inventory(RealModel):
     def test_tenants_and_links(self):
         self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker", "webhooks-mcp", "commsgun"])
         self.assertEqual([lk["name"] for lk in self.m["links"]], ["authelia-smtp"])
+        self.assertEqual(self.m["role_groups"], [])  # no real tenant declares roles yet
+        self.assertEqual([c["id"] for c in self.m["oidc_clients"] if c["groups"]], [])
 
 
 class WebhooksMcp(RealModel):
@@ -667,7 +743,7 @@ class WebhooksMcp(RealModel):
                           "webhooks-mcp-ingest-private": ("edge", "GET", f"{self.ingest_origin}/healthz", 200, "1m", None)})
         self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "webhooks-mcp"], [
             {"id": "webhooks-mcp-claude", "kind": "mcp", "group": "webhooks-mcp", "audience": f"{self.mcp_origin}/mcp",
-             "scopes": ["webhooks-mcp", "offline_access"], "lifespan": "webhooks-mcp-claude"}])
+             "scopes": ["webhooks-mcp", "offline_access"], "lifespan": "webhooks-mcp-claude", "groups": False}])
         self.assertEqual(self.m["lifespans"]["webhooks-mcp-claude"], {"access_token": "5m", "refresh_token": "720h"})
         self.assertIn("webhooks-mcp", self.m["sso_groups"])
         self.assertNotIn("webhooks-mcp", self.v["sso_groups"])  # the model adds it, once
@@ -794,7 +870,7 @@ class Commsgun(RealModel):
             "commsgun-smtp": ("edge", "starttls", "starttls://172.16.200.26:9203", None, "1m", 720)})
         self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "commsgun"], [
             {"id": "commsgun", "kind": "web", "group": "commsgun", "redirect_uri": f"{self.ui_origin}/auth/callback",
-             "key": "authelia_client_secret_commsgun_pbkdf2"}])
+             "key": "authelia_client_secret_commsgun_pbkdf2", "groups": False}])
         self.assertIn("commsgun", self.m["sso_groups"])
         self.assertNotIn("commsgun", self.v["sso_groups"])  # the model adds it, once
 
@@ -977,7 +1053,7 @@ class Happybabytracker(RealModel):
                          {"happybabytracker-ui-public": ("public", f"{self.origin}/healthz", 200, 336),
                           "happybabytracker-api-public": ("public", f"{self.origin}/healthz/api", 200, None)})
         self.assertIn({"id": "happybabytracker", "kind": "web", "group": "happybabytracker", "redirect_uri": f"{self.origin}/auth/callback",
-                       "key": "authelia_client_secret_happybabytracker_pbkdf2"}, self.m["oidc_clients"])
+                       "key": "authelia_client_secret_happybabytracker_pbkdf2", "groups": False}, self.m["oidc_clients"])
         self.assertIn("happybabytracker", self.m["sso_groups"])
         self.assertNotIn("happybabytracker", self.v["sso_groups"])  # the model adds it, once
 

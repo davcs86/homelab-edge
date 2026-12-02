@@ -337,6 +337,7 @@
     argv: >-
       {{ ['python3', '/usr/local/sbin/edge-sso-sync', 'ensure', '--lldap-url', 'http://127.0.0.1:' ~ lldap_ui_port,
           '--compose', edge_root ~ '/compose.yml', '--groups'] + sso_groups + edge_tenant_model.sso_groups
+         + edge_tenant_model.role_groups | map(attribute='name') | list
          + ['--bind-user', authelia_ldap_bind_user, '--bind-email', authelia_ldap_bind_email] }}
     stdin: "{{ {'admin_password': edge_secrets.lldap_admin_password, 'bind_password': edge_secrets.authelia_ldap_bind_password} | to_json }}"
   register: _sso_ensure

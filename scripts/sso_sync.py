@@ -58,8 +58,8 @@ class ReconcilePlan:
 
 def ensure_plan(state: dict, groups: list, bind_user: str) -> EnsurePlan:
     plan = EnsurePlan()
-    existing = {g["displayName"] for g in state["groups"]}
-    plan.create_groups = [g for g in groups if g not in existing]
+    existing = {g["displayName"].lower() for g in state["groups"]}  # lldap's group names are unique case-insensitively
+    plan.create_groups = [g for g in groups if g.lower() not in existing]
     attrs = {a["name"]: a for a in state["schema"]["userSchema"]["attributes"]}
     attr = attrs.get(SUB_ATTRIBUTE)
     if attr is None:

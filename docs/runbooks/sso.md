@@ -22,6 +22,7 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 | Second factor (passkey / TOTP) | Authelia SQLite | the person | Any TOTP app (e.g. Authy) works. Another device needs an existing one; losing every device needs an admin. |
 | App access | the person's groups | platform admin | One group per app; a person holds any number. |
 | App account, role, link to the `sub` | each app's database | each app's admin | Never in Authelia. xstockstrat roles: `manage-users.py update-roles`. |
+| Role, in a tenant whose manifest lists `roles` | the person's lldap groups `<tenant>-<role>` | platform admin, in lldap's UI | The deploy creates the groups; the app reads them from the `groups` claim. |
 
 | Group | Opens |
 |---|---|
@@ -31,6 +32,17 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 | `webhooks-mcp` | webhooks-mcp `/mcp` (only this group's clients get the `webhooks-mcp` scope the app checks) |
 | `commsgun` | commsgun dashboard |
 | `happybabytracker` | happybabytracker (parent or admin, as the app's own account says) |
+
+**Role groups and the `groups` claim.** A tenant whose manifest lists `roles` gets one lldap group per role, named
+`<tenant>-<role>` (role `admin` of tenant `ok` is `ok-admin`). A role group opens nothing at the portal: the person also
+needs the tenant's own group (the table above), so give both. An OIDC client declared with `groups: true` may ask for
+Authelia's `groups` scope, and no other client can (the request fails with `invalid_scope`). The claim lists **every**
+group the person is in, `sso_people` and other tenants' groups included: Authelia 4.39.28 cannot filter it per client,
+so the app keeps only its own `<tenant>-` groups. A web client gets it in the ID token and from userinfo (the tenant
+kit's sign-in reads the ID token's `groups` and falls back to userinfo); an MCP client only in its JWT access token (it
+has no `openid` scope, and userinfo refuses a token without one). Only a tenant manifest can ask: `groups` on an
+`authelia_oidc_clients` entry is ignored. Authelia reads the
+groups when it issues a token, so a change shows at the next login, or at an MCP client's next token refresh.
 
 Each app runs `AUTH_MODE=oidc`. Switching an app to `both` turns its local login back on (public, behind Caddy's login
 limits) for linking or break-glass; switch it back afterwards. Gatus and Proxmox stay outside SSO (a later phase). headscale
@@ -43,7 +55,7 @@ device login never uses SSO.
 2. **Never rename `auth.public.<domain>`, and never rotate lldap's `key_seed`.** The hostname is every link's issuer and every
    passkey's RP ID; stored passwords depend on the seed.
 3. **Group membership opens the door; the app grants the role.** A person in a group but not linked in that app is refused
-   there until they link (§ 5).
+   there until they link (§ 5). In a tenant that lists `roles`, the role groups are the grant (§ 1).
 4. **Authelia's and lldap's SQLite are backed up twice a day and must stay so.** lldap's is the only copy of people and
    passwords; each `sub`, once a deploy has copied it, survives the loss of either database, not both (§ 8).
 5. **Passwords never go into SOPS or this repo.** lldap is their only writer.
@@ -67,6 +79,7 @@ device login never uses SSO.
 | Change | Steps | Takes effect |
 |---|---|---|
 | Grant an app | add the group in lldap's UI; the person links in that app (§ 5) | after linking |
+| Grant or change a role (tenant with `roles`) | add or remove the person's `<tenant>-<role>` group in lldap's UI; they also need the tenant's group | next login; an MCP client at its next token refresh |
 | Revoke an app | remove the group in lldap's UI; disable the user in that app (webhooks-mcp has none) | new logins at once; app sessions end when disabled in the app; **webhooks-mcp:** a group removal does not end it (refresh survives it, spike S4); remove `david_claude` from `sso_people` instead: access ends within 6 min (SSO spec § 4.11) |
 | Reset a password | the person uses **Forgot password** | at once; login still needs the second factor |
 | Lost every device | `authelia storage user totp delete <user>` / `authelia storage user webauthn delete <user> --all` (§ 9.1), then re-enrol **with the admin present** (with no device left, the emailed code alone would suffice) | next login |
@@ -79,6 +92,8 @@ device login never uses SSO.
 
 Linking is always explicit. No app matches by email or username, and none creates accounts on first login (no app
 implements auto-provisioning; never set `OIDC_AUTO_PROVISION`, which commsgun and happybabytracker refuse even as `false`).
+A tenant that lists `roles` is the exception by design: its app creates the account at the first login of a person in
+one of its role groups, and refuses anyone in none (tenant kit spec § 6.6).
 Where a local login is needed, switch the app to `both` for the window. For xstockstrat a `both` window cuts every
 Authelia-connected MCP connector off until it is back on `oidc` (its MCP uses the built-in OAuth server in `both`);
 reconnect each one afterwards (§ 6).
@@ -217,10 +232,11 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    Authelia (both migrate their databases on start; rollback is a restore). Otherwise Authelia keeps serving throughout.
 2. Create both containers and their volumes, and give each volume's `_data` to uid 10001 (`0700`).
 3. Start lldap. Authelia exits at start until its bind account exists, so it starts only in step 6.
-4. `edge-sso-sync ensure` (`scripts/sso_sync.py`): creates each missing group of `sso_groups`; creates `sso-sub` as a single,
+4. `edge-sso-sync ensure` (`scripts/sso_sync.py`): creates each missing group of `sso_groups`, each tenant's group with
+   an OIDC client and each role group `<tenant>-<role>` (the model's `role_groups`); creates `sso-sub` as a single,
    hidden, not user-editable `STRING`, and refuses (exit 2) if one exists in any other shape; creates the bind account
    `authelia` (`authelia@ldap.invalid`) if missing, adds it to `lldap_password_manager`, refuses if it is in any
-   `sso_groups` group, and sets its password from SOPS (`authelia_ldap_bind_password`) with `lldap_set_password`: the
+   of those groups, and sets its password from SOPS (`authelia_ldap_bind_password`) with `lldap_set_password`: the
    password in that exec's environment, the admin side as the script's session token, which it then revokes by logging out
    (Docker's exec events record argv, not env). The logout ends every lldap UI session of `admin` open at that moment.
 5. `edge-sso-sync reconcile`: `storage migrate up`, an export, then for each `sso_people` member (usernames case-insensitive):
@@ -232,7 +248,10 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    checks `/api/health` and the discovery issuer through Caddy on `auth.public.<domain>`.
 
 It never creates, changes or deletes any other person or membership, never deletes a group, attribute or identifier,
-and the reconcile ignores users outside `sso_people`. Its summaries print usernames and counts only.
+and the reconcile ignores users outside `sso_people`. lldap treats group names that differ only in case as one group,
+and so does the ensure: a group made by hand as `OK-Admin` counts as `ok-admin`, keeps its name and is not created
+again. A role dropped from a manifest leaves its group and its members in
+lldap: remove the group in lldap's UI once the app no longer reads it. Its summaries print usernames and counts only.
 
 ### 9.5 A failed reconcile (exit 2)
 
