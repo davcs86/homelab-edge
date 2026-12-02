@@ -251,6 +251,28 @@ class Refusals(unittest.TestCase):
             with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with("ok-files", manifest_edit=edit)
 
+    def test_a_declared_schema_ref_that_does_not_resolve_is_refused_by_tenant_and_field(self):
+        def dangling(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/nope"}
+        def nested_secret(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"] = {"allOf": [{"$ref": "#/$defs/x"}]}
+        def external(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "https://example.com/apps.json"}
+        cases = ((dangling, r"^ok-files: settings\.config\.schema: \$ref '#/\$defs/nope' does not resolve"),
+                 (nested_secret, r"^ok-files: secrets\.senders\.schema: \$ref '#/\$defs/x' does not resolve"),
+                 (external, r"^ok-files: settings\.config\.schema: \$ref 'https://example\.com/apps\.json' does not resolve"))
+        for edit, message in cases:
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_a_declared_schema_ref_that_resolves_is_used(self):
+        def local(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+        ok_files = next(t for t in build_with("ok-files", manifest_edit=local)["tenants"] if t["name"] == "ok-files")
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: setting config does not match its schema at apps \(minItems\)"):
+            tenant_model.render(ok_files, SECRETS, VARS)
+
     def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
         def edit(m):
             m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}

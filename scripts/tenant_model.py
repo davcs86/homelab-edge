@@ -12,6 +12,9 @@ import jinja2
 import yaml
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError, best_match
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
@@ -110,6 +113,22 @@ def _patterns(value, where: str):
             yield from _patterns(v, f"{where}[{i}]")
 
 
+def _unresolved_refs(schema):
+    """Each `$ref` in a declared schema's subschemas (as 2020-12 defines them) that does not resolve with no registry but
+    the schema itself: validating with one raises instead of reporting. `$dynamicRef` is not checked."""
+    root = DRAFT202012.create_resource(schema)
+    pending = [(root, Registry().resolver_with_root(root))]
+    while pending:
+        resource, resolver = pending.pop()
+        ref = resource.contents.get("$ref") if isinstance(resource.contents, Mapping) else None
+        if isinstance(ref, str):
+            try:
+                resolver.lookup(ref)
+            except Unresolvable:
+                yield ref
+        pending.extend((sub, resolver.in_subresource(sub)) for sub in resource.subresources())
+
+
 def _sops_key(tenant: str, name: str) -> str:
     return f"{tenant}_{name}".replace("-", "_")
 
@@ -172,6 +191,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
                 except SchemaError as e:
                     where = ".".join([section, sname, "schema", *map(str, e.absolute_path)])
                     raise fail(f"{where}: {e.message}") from None
+                for ref in _unresolved_refs(decl["schema"]):
+                    raise fail(f"{section}.{sname}.schema: $ref {ref!r} does not resolve within the schema")
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])
