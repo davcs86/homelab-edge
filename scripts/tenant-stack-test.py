@@ -32,7 +32,7 @@ FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import tenant_model  # noqa: E402
-import test_env  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 
 def _load(name, path):
@@ -78,7 +78,7 @@ def can_be_root():
 
 def as_root(cmd, env):
     if os.geteuid() == 0:
-        return cmd, test_env.safe_env(**env)
+        return cmd, child_env(env)
     return ["sudo", "-n", "env", f"PATH={os.environ['PATH']}", *(f"{k}={v}" for k, v in env.items()), *cmd], None
 
 

@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
-import test_env  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # workflow file -> job
@@ -126,7 +126,7 @@ class StageStep(unittest.TestCase):
             out = Path(d, "out")
             out.touch()
             r = subprocess.run(["bash", "-e", "-c", script], cwd=d,
-                               env=test_env.safe_env(GITHUB_OUTPUT=str(out), EDGE_INSTANCE_DIR=str(inst), **(env or {})),
+                               env=child_env({"GITHUB_OUTPUT": str(out), "EDGE_INSTANCE_DIR": str(inst), **(env or {})}),
                                capture_output=True, text=True, check=False)
             commits = sh("git", "rev-list", "--count", "HEAD").stdout.strip()
             return r, out.read_text().strip(), commits

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import scratch_checkout  # noqa: E402
-import test_env  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 # A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
 # paths (/opt/edge/…, {{ edge_root }}/…) and the playbooks' own group_vars are not the instance's.
@@ -197,7 +197,7 @@ class Paths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for value, want in ((None, ROOT / "instance"), ("", ROOT / "instance"), ("some/where", ROOT / "some/where"), (d, Path(d))):
                 with self.subTest(value=value):
-                    env = test_env.safe_env()
+                    env = child_env()
                     if value is not None:
                         env["EDGE_INSTANCE_DIR"] = value
                     self.assertEqual(python_paths(env)["instance_dir"], str(want.resolve()))
@@ -208,7 +208,7 @@ class Paths(unittest.TestCase):
             try:
                 for value in (None, "", rel.name, d):
                     with self.subTest(value=value):
-                        env = test_env.safe_env()
+                        env = child_env()
                         if value is not None:
                             env["EDGE_INSTANCE_DIR"] = value
                         py, sh = python_paths(env), shell_paths(env)
@@ -218,13 +218,13 @@ class Paths(unittest.TestCase):
                 shutil.rmtree(rel)
 
     def test_the_shell_twin_refuses_a_missing_directory(self):
-        env = test_env.safe_env(EDGE_INSTANCE_DIR="/nonexistent/instance")
+        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance"})
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh"'], env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("/nonexistent/instance", r.stderr)
 
     def test_a_failed_resolution_leaves_the_callers_values_untouched(self):
-        env = test_env.safe_env(EDGE_INSTANCE_DIR="/nonexistent/instance", ANSIBLE_INVENTORY="/caller/hosts.yml")
+        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"})
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
@@ -237,7 +237,7 @@ def playbook(path, env, *args, cwd=ROOT):
 
 
 def clean_env(**extra):
-    return test_env.safe_env(**extra)
+    return child_env(extra)
 
 
 def plays_started(out):

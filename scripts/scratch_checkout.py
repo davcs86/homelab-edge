@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 import instance
-import test_env
+from child_env import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ("scripts", "schemas", "playbooks", "roles", "filter_plugins", "versions.yml", "ansible.cfg")
@@ -46,7 +46,7 @@ class Checkout:
     def env(self, **extra) -> dict:
         """What a workflow step sees after the setup action: the throwaway key, and for an instance outside the checkout
         the variable the job sets (the default instance needs none: each step sources scripts/instance.sh)."""
-        env = test_env.safe_env(SOPS_AGE_SSH_PRIVATE_KEY_FILE=str(self.key))
+        env = child_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(self.key)})
         env.update({"ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         if self.outside:
             env["EDGE_INSTANCE_DIR"] = str(self.inst)
