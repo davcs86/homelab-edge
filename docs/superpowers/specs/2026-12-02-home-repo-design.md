@@ -23,6 +23,8 @@ Goals: the home repo holds no owner value in tree or history; its CI passes with
 changes on the DB host, the app VMs or the Proxmox node; `homelab-edge` ends archived and read-only.
 
 Non-goals: any change to what the home side runs; the home-VM tenant kind (kit, stage 5 phase 2); moving xstockstrat.
+The home-VM tenant kind, when built, uses `home-tenant.yml` and a `home_tenants` registry, mirroring the edge's
+`edge-tenant.yml` and `edge_tenants` (owner's decision); this repo's layout must leave room for them.
 
 Anti-goals: copies of platform code in the home repo; a second private config repo.
 

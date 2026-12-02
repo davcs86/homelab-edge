@@ -52,7 +52,9 @@ Non-goals
 - Migrating commsgun, happybabytracker, webhooks-mcp or xstockstrat onto the kit. Each is a later, separate decision.
 - Python or other service languages; a Python client library.
 - OpenTelemetry export. The kit logs structured JSON and propagates a trace id; a collector is a later addition.
-- The home-VM app kind (stage 5, phase 2 of the template).
+- The home-VM app kind (stage 5, phase 2 of the template). When it arrives it mirrors the edge names: a tenant's manifest for the
+  home side is `home-tenant.yml` and the registry is `home_tenants`, beside the edge's `edge-tenant.yml` and
+  `edge_tenants` (owner's decision).
 
 Anti-goals
 
