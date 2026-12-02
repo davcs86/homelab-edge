@@ -34,6 +34,10 @@ jobs:
             echo "other=other.$d"
             echo "auth=auth.public.$d"
             echo "lldap=lldap.private.$d"
+            echo "commsgun=commsgun.public.$d"
+            echo "commsgun_old=commsgun.private.$d"
+            echo "happybaby=happybaby.public.$d"
+            echo "happybaby_old=happybaby.private.$d"
           } >> "$GITHUB_OUTPUT"
       - run: sudo apt-get install -y -q nmap
 
@@ -118,6 +122,26 @@ jobs:
           h="${{ steps.t.outputs.lldap }}"
           c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/health")"
           echo "lldap from outside -> $c"; [ "$c" = 000 ]
+
+      - name: commsgun dashboard - public, login limited; old private name not public
+        run: |
+          code() { curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$@" || true; }
+          u="https://${{ steps.t.outputs.commsgun }}"
+          curl -fsS --max-time 15 "$u/healthz" | jq -e '.status == "ok"'
+          codes=""; for _ in 1 2 3 4 5 6; do codes+="$(code -X POST "$u/login") "; done
+          echo "6x POST /login -> $codes"; [ "$(awk '{print $6}' <<<"$codes")" = 429 ]
+          h="${{ steps.t.outputs.commsgun_old }}"
+          c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/healthz")"
+          echo "old private name from outside -> $c"; [ "$c" = 000 ]
+
+      - name: happybabytracker - public health and login page; old private name not public
+        run: |
+          code() { curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$@" || true; }
+          u="https://${{ steps.t.outputs.happybaby }}"
+          for p in healthz healthz/api login; do c="$(code "$u/$p")"; echo "$p $c"; [ "$c" = 200 ]; done
+          h="${{ steps.t.outputs.happybaby_old }}"
+          c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/healthz")"
+          echo "old private name from outside -> $c"; [ "$c" = 000 ]
 
   tailnet:
     runs-on: ubuntu-24.04

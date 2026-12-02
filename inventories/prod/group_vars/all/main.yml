@@ -62,15 +62,11 @@ ratelimit:
   register: {events: 10, window: 1h}
   oauth: {events: 30, window: 1m}
   mcp: {events: 120, window: 1m}
-  webhooks_mcp: {events: 120, window: 1m}
   general: {events: 3000, window: 1m}
   authelia_login: {events: 10, window: 1m}
   authelia_backchannel: {events: 600, window: 1m}
 body_limits:
   mcp: 1MB
-  webhooks_mcp: 1MB
-  webhooks_ingest: 262144   # bytes; equals the listener's 256 KiB cap
-  commsgun_enqueue: 262144  # bytes; equals the enqueue listener's cap
   login: 8KB
   register: 16KB
   default: 64KB
@@ -78,52 +74,14 @@ body_limits:
 # ---------- Monitoring ----------
 ntfy_alert_topic: homelab-alerts
 gatus_port: 8081
-webhooks_mcp_public_hostname: "webhooks-mcp.{{ public_zone }}"
-webhooks_ingest_private_hostname: "webhooks.{{ private_zone }}"   # the name in newly minted webhook URLs
-webhooks_mcp_port: 9100
-webhooks_ingest_port: 9101
-
-# ---------- commsgun (email/SMS delivery hub) ----------
-commsgun_enqueue_private_hostname: "comms.{{ private_zone }}"
-commsgun_ui_private_hostname: "commsgun.{{ private_zone }}"   # the dashboard's ORIGIN
-commsgun_enqueue_port: 9200
-commsgun_ui_port: 9202
-# `key` names the SOPS key holding the app's bearer key; every email app needs an entry in the SOPS map commsgun_senders.
-# App daily limits may sum above the provider's: the provider cap wins and the excess is deferred, not dropped.
-commsgun_providers:
-  email: {name: resend, per_minute: 60, per_day: 100}
-  sms: null
-commsgun_apps:
-  - id: xstockstrat
-    key: commsgun_app_key_xstockstrat
-    channels:
-      email: {per_minute: 10, per_day: 60}
-      sms: {per_minute: 5, per_day: 50}
-  - id: xstockstrat-staging
-    key: commsgun_app_key_xstockstrat_staging
-    channels:
-      email: {per_minute: 10, per_day: 40}
-      sms: {per_minute: 5, per_day: 50}
-  - id: ops
-    key: commsgun_app_key_ops
-    channels:
-      email: {per_minute: 2, per_day: 5}
-      sms: {per_minute: 5, per_day: 50}
-
-# ---------- happybabytracker (tailnet-only family tracker; the API is never published) ----------
-happybabytracker_ui_private_hostname: "happybaby.{{ private_zone }}"   # the UI's ORIGIN
-happybabytracker_ui_port: 9212
-happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
 
 # Public hostnames on 443, all under the *.public wildcard certificate, one view for every client. `name`: rate-limit zone prefix.
-# kind app: MCP and OAuth routes (+ the whole UI with `ui_public`); bearer_mcp: one path behind a static key.
+# kind app: MCP and OAuth routes (+ the whole UI with `ui_public`).
 edge_sites:
   - {name: xstockstrat-portal, kind: app, hostname: "{{ public_app_hostname }}", upstream: "{{ app_tailnet_host }}",
      ui_public: true, zone: public}
   - {name: xstockstrat-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
      ui_public: true, zone: public}
-  - {name: webhooks-mcp-portal, kind: bearer_mcp, hostname: "{{ webhooks_mcp_public_hostname }}", path: /mcp, port: "{{ webhooks_mcp_port }}",
-     limits: webhooks_mcp, zone: public}
 # Gatus raises an alert when a pusher is silent for longer than its interval.
 heartbeat_pve_interval: 3m          # Proxmox pushes every 60 s
 heartbeat_backup_interval: 14h      # twice-daily backup + drill pushes on success
@@ -138,18 +96,23 @@ authelia_port: 9091
 lldap_base_dn: "dc=natanddavehouse,dc=com"   # renaming it rewrites every DN Authelia uses
 authelia_ldap_bind_user: authelia
 authelia_ldap_bind_email: authelia@ldap.invalid
+# Authelia's template and tasks read SMTP settings only from here.
+sso_smtp:
+  address: 172.16.200.26
+  port: 9203
+  username: authelia
+  password: "{{ edge_secrets.commsgun_app_key_authelia }}"
+  sender: "{{ edge_secrets.commsgun_senders.authelia.default_sender }}"
+  tls_server_name: smtp.commsgun.invalid
+  ca_crt: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
 # Each name except sso_people is an Authelia authorization policy; a client's `group` must be one of them.
-sso_groups: [sso_people, xstockstrat, xstockstrat-staging, webhooks-mcp, commsgun, happybabytracker]
+sso_groups: [sso_people, xstockstrat, xstockstrat-staging]
 # `key` names the SOPS key holding the web client's pbkdf2 hash (init_secrets.OIDC_CLIENT_KEYS + _pbkdf2).
 authelia_oidc_clients:
   - {id: xstockstrat-web, kind: web, group: xstockstrat, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_xstockstrat_web_pbkdf2}
   - {id: xstockstrat-staging-web, kind: web, group: xstockstrat-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
-  - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://commsgun.{{ public_zone }}/auth/callback",
-     key: authelia_client_secret_commsgun_pbkdf2}
-  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://happybaby.{{ public_zone }}/auth/callback",
-     key: authelia_client_secret_happybabytracker_pbkdf2}
   - {id: xstockstrat-mcp-claude, kind: mcp, group: xstockstrat, audience: "https://{{ public_app_hostname }}/agent",
      scopes: [xstockstrat.read, xstockstrat.write, xstockstrat.admin, xstockstrat.trade, offline_access]}
   - {id: xstockstrat-staging-mcp-claude, kind: mcp, group: xstockstrat-staging, audience: "https://{{ staging_public_hostname }}/agent",
@@ -158,8 +121,6 @@ authelia_oidc_clients:
      scopes: [xstockstrat.read, offline_access]}
   - {id: xstockstrat-staging-mcp-claude-ro, kind: mcp, group: xstockstrat-staging, audience: "https://{{ staging_public_hostname }}/agent",
      scopes: [xstockstrat.read, offline_access]}
-  - {id: webhooks-mcp-claude, kind: mcp, group: webhooks-mcp, audience: "https://{{ webhooks_mcp_public_hostname }}/mcp",
-     scopes: [webhooks-mcp, offline_access], lifespan: webhooks-mcp}
 
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"

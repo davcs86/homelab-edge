@@ -1,0 +1,36 @@
+---
+# Env names and values, ports 9100/9101 and the ingest's 256 KiB cap are the app's contract (C1, C2, C4, C6; EDGE-11).
+# AUTH_MODE and OAUTH_* go together, with no MCP_AUTH_KEY (refused even empty); INGEST_BASE_URLS keeps its `default` key.
+schema: 1
+name: webhooks-mcp
+images:
+  app: {repository: ghcr.io/davcs86/webhooks-mcp}
+routes:
+  # The app reads the first X-Forwarded-For entry as source_ip (C5); never trust a proxy (EDGE-02).
+  mcp:
+    service: app
+    port: 9100
+    kind: mcp
+    path: /mcp
+    body_limit: 1MB
+    flush: true
+    rate_limits:
+      - {name: mcp}
+  # Unauthenticated by design: tailnet-only, and the one private name the staging VM may reach.
+  ingest: {service: app, port: 9101, staging_vm: allow, body_limit: 262144}
+oidc:
+  - {client: mcp, name: claude, route: mcp, scopes: [webhooks-mcp, offline_access], access_token: 5m, refresh_token: 720h}
+services:
+  app:
+    image: app
+    env:
+      AUTH_MODE: oauth
+      OAUTH_ISSUER: "${platform.sso_issuer}"
+      OAUTH_RESOURCE: "${route.mcp.origin}/mcp"
+      INGEST_BASE_URLS: {json: {default: "${route.ingest.origin}"}}
+    volumes: {data: /data}
+    needs_sso_issuer: true
+    mem_limit: 192m
+probes:
+  - {name: portal-requires-auth, route: mcp, path: /mcp, method: POST, status: 401, interval: 2m}
+  - {name: ingest-private, route: ingest, path: /healthz, status: 200}

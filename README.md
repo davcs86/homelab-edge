@@ -1,7 +1,7 @@
 # homelab edge (DigitalOcean control node)
 
 Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
-public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
+public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS .
 
 ```mermaid
 flowchart LR
@@ -22,11 +22,13 @@ flowchart LR
       priv["*.private.‹domain›<br/>tailnet-only services"]
     end
     headscale["headscale<br/>+ DERP / STUN"]
-    wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
     gatus["Gatus"]
     ntfy["ntfy"]
-    commsgun["commsgun<br/>API :9200, dashboard :9202"]
-    happybaby["happybabytracker<br/>UI :9212, API (unpublished)"]
+    subgraph tenants["tenants: one Compose project each, from tenants/‹name›/manifest.yml"]
+      wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
+      commsgun["commsgun<br/>API :9200, dashboard :9202"]
+      happybaby["happybabytracker<br/>UI :9212, API (unpublished)"]
+    end
     authelia["Authelia (SSO portal)<br/>:9091"]
     lldap["lldap: people, passwords<br/>UI :17170, LDAP (unpublished)"]
     repo["pgBackRest repo :8432"]
@@ -45,20 +47,21 @@ flowchart LR
   joining -. "STUN 3478/udp" .-> headscale
   hs --> headscale
 
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public" --> pub
-  pub -- "/mcp, bearer key" --> wmcp
+  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public" --> pub
+  pub -- "/mcp, OAuth" --> wmcp
   pub --> app
   pub --> staging
   pub -- "auth" --> authelia
+  pub --> happybaby
+  pub -- "dashboard" --> commsgun
   authelia -- "LDAP" --> lldap
 
-  members -- "status, ntfy, commsgun,<br/>comms, happybaby, webhooks, lldap" --> priv
+  members -- "status, ntfy,<br/>comms, webhooks, lldap" --> priv
   pushers -- "status.private<br/>webhooks.private" --> priv
   priv -- "ingest" --> wmcp
   priv --> gatus
   priv --> ntfy
-  priv --> commsgun
-  priv --> happybaby
+  priv -- "comms (enqueue)" --> commsgun
   priv --> lldap
   gatus -- "alerts" --> ntfy
 
@@ -72,9 +75,15 @@ flowchart LR
 Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SSH is reachable only over the tailnet
 (`tag:deploy` runners and admin devices). The apps are `xstockstrat.public.<domain>` and `xstockstrat-staging.public.<domain>` on 443: the whole UI plus the MCP and OAuth routes,
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
-them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites`.
+them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites` or a tenant's route.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun, happybaby, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+
+The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia; `/opt/edge/compose.yml`) and
+one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker; under
+`/opt/edge/tenants/<name>/`). A tenant is a manifest plus an `edge_tenants` registry entry, which `scripts/tenant_model.py`
+validates and turns into its project and its share of the core's Caddy, Gatus, Authelia, DNS and backup configuration;
+a tenant that fails to start leaves the core and the other tenants running.
 
 ## Repository map
 
@@ -90,10 +99,12 @@ Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by hea
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `playbooks/db.yml` | database host: PostgreSQL + TimescaleDB, PgBouncer, pgBackRest (`docs/runbooks/db-host.md`) |
 | `playbooks/app.yml` | Compose app VMs: users, Tailscale, pinned Docker, the app-deploy gate (`docs/runbooks/deploy-compose-app.md`) |
-| `scripts/` | offline tests (`policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `scripts/` | offline tests (`policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`), `tenant_model.py` (the tenant model), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
+| `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
 | `policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
-| `roles/stack/templates/` | `Caddyfile`, headscale `config.yaml`, ntfy `server.yml`, Gatus `config.yaml`, commsgun config, Authelia `configuration.yml`, `compose.yml` |
-| `inventories/prod/group_vars/all/` | `main.yml` (settings), `versions.yml` (every pin; rationale in `docs/versions.md`), `generated.yml` (reserved IP) |
+| `roles/stack/templates/` | `Caddyfile`, headscale `config.yaml`, ntfy `server.yml`, Gatus `config.yaml`, Authelia `configuration.yml`, `compose.yml` |
+| `inventories/prod/group_vars/all/` | `main.yml` (settings), `tenants.yml` (the tenant registry and core links; shape: `schemas/tenant-registry.schema.json`), `versions.yml` (every pin; rationale in `docs/versions.md`), `generated.yml` (reserved IP) |
 | `secrets/` | SOPS files only (`secrets/README.md`) |
 | `.github/workflows/` | `ci`, `deploy`, `verify`, `init-secrets`, `node-admin`, `app-host`, `db-host`, `bump-webhooks-mcp`, `bump-commsgun`, `bump-happybabytracker` |
 
@@ -155,14 +166,14 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 | Set up alerts (email + phone) | [`docs/runbooks/alerts.md`](docs/runbooks/alerts.md) |
 | Backup host, Proxmox, app VM, DB host | [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md) |
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | [`docs/runbooks/db-host.md`](docs/runbooks/db-host.md) |
-| Add a workload (tag, grants, shared Postgres, staging route) | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
+| Add a workload (tag, grants, shared Postgres, staging route); add, retire or roll back an edge tenant | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
 | Deploy, configure or operate commsgun (email/SMS hub) | [`docs/runbooks/commsgun.md`](docs/runbooks/commsgun.md) |
 | Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | [`docs/runbooks/happybabytracker.md`](docs/runbooks/happybabytracker.md) |
-| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (P1 implemented, deploy pending; no app wired) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
+| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
 | Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
 | Grants and tags (test with `scripts/policy-test.sh`) | [`policy/policy.hujson`](policy/policy.hujson) |
-| Public routes and limits (test with `scripts/caddy-routing-test.sh`) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2) |
+| Public routes and limits (test with `scripts/caddy-routing-test.sh`) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `tenants/<name>/manifest.yml` and [`inventories/prod/group_vars/all/tenants.yml`](inventories/prod/group_vars/all/tenants.yml) |
 | What each secret file holds | [`secrets/README.md`](secrets/README.md) |
 | Set up Proxmox by hand (interactive script) | [`docs/runbooks/proxmox-setup.md`](docs/runbooks/proxmox-setup.md) |
 | Every pinned version and why | [`docs/versions.md`](docs/versions.md) |

@@ -128,6 +128,14 @@ The owner adopted every recommendation below ("write the plans with their recomm
 | 20 | Add a Gatus probe or a `verify.yml` case for the PRM? | **No.** The routing test pins the route, Task 3 proves it once by hand, and the 401 probe covers liveness | P2 Q3/Q15 precedent; `context-constitution.md:67` keeps its candidate open |
 | 21 | Where does the P4 record land? | **A follow-up homelab-edge docs PR**, as in P1/P2: spec § 10 P4 row "Done <date>", a P4 record table under § 11, `sso.md` status line and § 6b | P1/P2 record pattern (spec `:382-400`) |
 
+**Status 2026-11-30 (what actually happened, against these decisions and the owner answers above):**
+- **Q6:** the owner skipped the pinned-verifier pre-flight (Task 1 Step 2). The live connector and a decoded real token served as the real-dependency check.
+- **Q8:** the connector is the only consumer; it was removed (owner). Task 0 Step 3's log count was not run.
+- **Q12:** the spec's "within 5 min" is amended to 6 min (spec § 4.11, § 10 P4 row, `sso.md`); the observed removal-to-refusal time was about 3½ min.
+- **Q16/Q17:** the owner retired the key straight after the checks (PR #158), without the 24 h wait recommended here. Rollback now needs a new key. The SOPS value was removed in #172.
+- **Q19:** fixed by webhooks-mcp #18 (`85e773e`): the design spec says 6.7 is built and running in `oauth`.
+- PR A (#154) was deployed from its branch before merge; the P4 record is in the spec (§ 11, #157).
+
 ## Review Focus
 
 1. **`MCP_AUTH_KEY` present in `oauth`, or missing outside it.** In `oauth`, a templated-empty line (`MCP_AUTH_KEY=`) makes the container exit 2 (`config.py:39-41`); in `static`/`static+oauth`, a missing or short key does the same (`:42-45`). Expected: the env test renders all three modes and checks that the line is absent in `oauth`, not merely empty.

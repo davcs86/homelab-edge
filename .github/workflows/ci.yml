@@ -40,18 +40,16 @@ jobs:
         run: python3 scripts/bump-image-pin-test.py
       - name: Every secret key the roles read exists in secrets/edge.sops.yaml
         run: python3 scripts/secrets-keys-test.py
+      - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (fixtures and real)
+        run: python3 scripts/tenant-manifest-test.py
+      - name: Tenant snapshot tool - dotenv parser, Caddy per-host view, renames, diff, files from roles/tenant
+        run: python3 scripts/tenant-snapshot-test.py
       - name: Gatus config renders with the expected probes (prod and staging)
         run: python3 scripts/gatus-config-test.py
+      - name: Dead-man and boot diagnosis cover the core and every tenant project (fake docker)
+        run: python3 scripts/monitoring-test.py
       - name: Portal zones (*.public, *.private) - names, first tenants, tailnet DNS route
         run: python3 scripts/portal-zones-test.py
-      - name: Commsgun config, env files (read back by docker compose), assertions and compose services
-        env:
-          COMMSGUN_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/commsgun-config-test.py
-      - name: Happybabytracker env files (read back by docker compose), assertions and compose services
-        env:
-          HAPPYBABYTRACKER_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/happybabytracker-config-test.py
       - name: Authelia configuration renders to the SSO spec (portal, limits, LDAP, the nine OIDC clients)
         run: python3 scripts/authelia-config-test.py
       - name: SSO sync - lldap ensure and sub reconcile (fake lldap GraphQL, fake docker)
@@ -124,7 +122,9 @@ jobs:
             -t edge-caddy:ci roles/stack/files/caddy
       - name: Validate rendered Caddyfile
         run: |
-          ansible localhost -c local -m template -a "src=roles/stack/templates/Caddyfile.j2 dest=$RUNNER_TEMP/Caddyfile"
+          python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"
+          ansible localhost -c local -m template -a "src=roles/stack/templates/Caddyfile.j2 dest=$RUNNER_TEMP/Caddyfile" \
+            -e "@$RUNNER_TEMP/model.json"
           docker run --rm -e DESEC_TOKEN=validate -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" edge-caddy:ci \
             caddy validate --config /etc/caddy/Caddyfile
       - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams)
@@ -138,10 +138,15 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      - run: ansible-galaxy collection install -r requirements.yml -p collections
       - name: Pinned Authelia validates the rendered config and the generated client hashes
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/sso-stack-test.py
+      - name: Tenant role - compose template, a broken tenant beside healthy ones, restart on a secret-file change, pinned images
+        env:
+          TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/tenant-stack-test.py
 
   # The only check the `main` ruleset should require; skipped upstream jobs count as passing.
   ci-gate:

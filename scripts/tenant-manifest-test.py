@@ -1,0 +1,1148 @@
+#!/usr/bin/env python3
+"""Validates and builds the fixture tenants with scripts/tenant_model.py: schema, forbidden fields, names, subnets,
+ports, references, and the env values render() writes; then the real registry's tenants and what each must keep."""
+import copy
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+from jsonschema import Draft202012Validator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import secret_keys  # noqa: E402
+import tenant_model  # noqa: E402
+import tenant_test_vars  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = Path(__file__).resolve().parent / "tenant-fixtures"
+PLATFORM = {
+    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170,
+    "public_zone": "public.example.com",
+    "private_zone": "private.example.com",
+    "authelia_public_hostname": "auth.public.example.com",
+    "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
+                  "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
+}
+VARS = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
+M = None  # built in FixtureModel.setUpClass, so a build failure fails tests, not the import
+PEM = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
+SECRETS = {
+    "ok_admin_login": "owner.name", "ok_internal_api_token": "t" * 40, "authelia_client_secret_ok": "c" * 40,
+    "ok_files_app_key_a": "key-a", "ok_files_senders": {"a": {"senders": ["A <a@example.com>", "it's \\ me"]}},
+    **{f"ok_files_smtp_tls_{n}_{k}": PEM for n in ("ca", "server") for k in ("crt", "key")},
+}
+
+
+def tenant(name):
+    return next(t for t in M["tenants"] if t["name"] == name)
+
+
+def route(t, name):
+    return next(r for r in M["routes"] if r["tenant"] == t and r["name"] == name)
+
+
+def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None):
+    """Builds from a temporary copy of the fixtures after editing one manifest and/or the registry."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(FIXTURES, d, dirs_exist_ok=True)
+        path = d / tenant_name / "manifest.yml"
+        manifest = yaml.safe_load(path.read_text())
+        if service_extra:
+            next(iter(manifest["services"].values())).update(service_extra)
+        if manifest_edit:
+            manifest_edit(manifest)
+        path.write_text(yaml.safe_dump(manifest))
+        v = copy.deepcopy(VARS)
+        if registry_edit:
+            registry_edit(v)
+        return tenant_model.build(v, d)
+    finally:
+        shutil.rmtree(d)
+
+
+def render_with(name="ok", **overrides):
+    return tenant_model.render(tenant(name), {**SECRETS, **overrides}, VARS)
+
+
+class FixtureModel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global M
+        M = tenant_model.build(VARS, FIXTURES)
+
+
+class Model(FixtureModel):
+    def test_builds_the_fixture_model(self):
+        m = tenant_model.build(VARS, FIXTURES)
+        self.assertEqual([t["name"] for t in m["tenants"]], ["ok", "ok-mcp", "ok-files"])
+        self.assertEqual(m["tenants"][0]["services"][0]["name"], "ok-api")
+        self.assertEqual(m["tenants"][0]["ip_range"], "172.16.201.0/29")
+
+    def test_ports_images_and_volumes(self):
+        ui = tenant("ok")["services"][1]
+        self.assertEqual(ui["ports"], [{"host_port": 9312, "container_port": 9212}])
+        self.assertEqual(ui["image"], VARS["ok_ui_image"])
+        self.assertEqual(ui["depends_on"], ["ok-api"])
+        self.assertEqual(tenant("ok")["volumes"], [{"key": "data", "name": "edge_ok-data", "external": True}])
+        self.assertEqual(tenant("ok-mcp")["volumes"], [{"key": "data", "name": "ok-mcp_data", "external": False}])
+        self.assertEqual(M["backups"], [{"tenant": "ok", "volume": "edge_ok-data", "file": "ok.db", "uid": 10001},
+                                        {"tenant": "ok-files", "volume": "ok-files_data", "file": "ok-files.db", "uid": 10001}])
+
+    def test_zone_names_carry_the_tenant(self):  # EDGE-12
+        self.assertEqual([z["zone"] for z in route("ok", "ui")["rate_limits"]], ["ok_login", "ok_login_hourly"])
+        self.assertEqual(route("ok-mcp", "mcp")["rate_limits"], [{"zone": "ok-mcp_mcp", "like": "mcp", "methods": [], "paths": []}])
+
+    def test_routes(self):
+        r = route("ok-mcp", "mcp")
+        self.assertEqual((r["hostname"], r["kind"], r["path"], r["body_limit"], r["flush"], r["staging_vm"]),
+                         ("ok-mcp.public.example.com", "mcp", "/mcp", "1MB", True, "deny"))
+        self.assertEqual(route("ok-mcp", "ingest")["staging_vm"], "allow")
+        self.assertTrue(route("ok", "ui")["strip_sso_cookie"])
+        self.assertEqual(M["private_names"], ["hooks.private.example.com", "files.private.example.com"])
+
+    def test_probe_and_client_names(self):
+        self.assertIn("ok-ui-public", {p["name"] for p in M["probes"]})
+        self.assertEqual({c["id"] for c in M["oidc_clients"]}, {"ok", "ok-mcp-claude", "ok-mcp-claude-roles"})
+
+    def test_probes(self):
+        p = {x["name"]: x for x in M["probes"]}
+        self.assertEqual(p["ok-ui-public"], {"name": "ok-ui-public", "group": "public", "kind": "http", "method": "GET",
+                                             "url": "https://ok.public.example.com/healthz", "interval": "1m",
+                                             "status": 200, "certificate_hours": 336})
+        self.assertEqual((p["ok-mcp-portal-requires-auth"]["method"], p["ok-mcp-portal-requires-auth"]["status"]), ("POST", 401))
+        self.assertEqual(p["ok-mcp-ingest-private"]["group"], "edge")
+        self.assertEqual(p["ok-files-smtp"], {"name": "ok-files-smtp", "group": "edge", "kind": "starttls", "method": None,
+                                              "url": "starttls://172.16.201.58:9203", "interval": "1m", "status": None,
+                                              "certificate_hours": 720})
+
+    def test_oidc_clients_groups_and_lifespans(self):
+        c = {x["id"]: x for x in M["oidc_clients"]}
+        self.assertEqual(c["ok"], {"id": "ok", "kind": "web", "group": "ok", "redirect_uri": "https://ok.public.example.com/auth/callback",
+                                   "key": "authelia_client_secret_ok_pbkdf2", "groups": True})
+        self.assertEqual(c["ok-mcp-claude"], {"id": "ok-mcp-claude", "kind": "mcp", "group": "ok-mcp",
+                                              "audience": "https://ok-mcp.public.example.com/mcp", "groups": False,
+                                              "scopes": ["ok-mcp", "offline_access"], "lifespan": "ok-mcp-claude"})
+        self.assertEqual(c["ok-mcp-claude-roles"], {"id": "ok-mcp-claude-roles", "kind": "mcp", "group": "ok-mcp",
+                                                    "audience": "https://ok-mcp.public.example.com/mcp", "groups": True,
+                                                    "scopes": ["ok-mcp", "offline_access"]})
+        self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])
+        self.assertEqual(M["lifespans"], {"ok-mcp-claude": {"access_token": "5m"}})
+
+    def test_secret_key_defaults_and_overrides(self):
+        self.assertEqual(tenant("ok")["secret_keys"]["internal_api_token"], "ok_internal_api_token")
+        self.assertEqual(tenant("ok")["secret_keys"]["admin_username"], "ok_admin_login")
+        self.assertEqual(tenant("ok-files")["secret_keys"]["smtp_tls.server_key"], "ok_files_smtp_tls_server_key")
+        self.assertEqual(M["owner_secrets"], ["ok_admin_login", "ok_files_senders"])
+        self.assertEqual(M["oidc_pairs"], ["authelia_client_secret_ok"])
+        self.assertIn({"key": "ok_files_smtp_tls", "kind": "tls_set", "params": {"server_name": "smtp.ok-files.invalid"}},
+                      M["generated_secrets"])
+        self.assertIn({"key": "ok_internal_api_token", "kind": "token", "params": {"length": 48}}, M["generated_secrets"])
+        keys = tenant_model.secret_keys(FIXTURES, VARS)
+        for k in ("ok_internal_api_token", "ok_admin_login", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2",
+                  "ok_files_smtp_tls_ca_key", "ok_files_senders"):
+            self.assertIn(k, keys)
+        self.assertNotIn("ok_admin_username", keys)
+
+    def test_links(self):
+        self.assertEqual(M["links"], [{"name": "core-smtp", "network": "edge_core-smtp", "subnet": "172.16.201.48/28",
+                                       "ip_range": "172.16.201.48/29", "core_service": "authelia", "tenant": "ok-files",
+                                       "service": "ok-files-api", "address": "172.16.201.58"}])
+        api = tenant("ok-files")["services"][0]
+        self.assertEqual(api["links"], [{"name": "core-smtp", "network": "edge_core-smtp", "address": "172.16.201.58"}])
+        self.assertEqual(api["addresses"], {"default": "172.16.201.42", "smtp": "172.16.201.58"})
+        self.assertEqual(api["gw_priority"], 1)
+        self.assertIsNone(tenant("ok")["services"][0]["gw_priority"])
+
+    def test_files_and_profile(self):
+        api, admin = tenant("ok-files")["services"]
+        self.assertEqual(api["files"][0], {"path": "/smtp-tls/server.crt", "source": "files/api/server.crt",
+                                           "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"})
+        self.assertEqual((admin["name"], admin["profile"], admin["ports"]), ("ok-files-admin", "admin", []))
+
+    def test_the_migrations_one_time_keys_are_refused(self):
+        for key, value in (("retire_networks", ["edge_ok"]), ("retire_paths", ["ok"])):
+            with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.0: .*'{key}' was unexpected"):
+                build_with(registry_edit=lambda v, key=key, value=value: v["edge_tenants"][0].update({key: value}))
+        self.assertNotIn("retire_forbidden", list(M))
+
+    def test_the_tenant_name_pattern_is_the_schemas(self):  # the retire tasks check departed directory names with it
+        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+        self.assertEqual(tenant_model.TENANT_NAME_PATTERN, schema)
+        self.assertEqual(M["tenant_name_pattern"], tenant_model.python_pattern(schema))
+        for name, ok in (("ok", True), ("ok-mcp", True), ("ok\n", False), ("OK", False), ("ok.bak", False), ("ok-", False)):
+            with self.subTest(repr(name)):  # Ansible's `match` test is re.match
+                self.assertEqual(re.match(M["tenant_name_pattern"], name) is not None, ok)
+
+    def test_the_tenant_name_is_the_same_in_both_schemas(self):  # each schema stands alone; this keeps them equal
+        manifest = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        registry = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())
+        self.assertEqual(manifest["properties"]["name"], {"$ref": "#/$defs/tenant_name"})
+        self.assertEqual(manifest["$defs"]["tenant_name"], registry["$defs"]["tenant_name"])
+        self.assertEqual({k: manifest["$defs"]["tenant_name"][k] for k in ("pattern", "maxLength")},
+                         {"pattern": tenant_model.TENANT_NAME_PATTERN, "maxLength": 32})
+
+    def test_the_manifest_schema_stands_alone(self):  # tenant repositories vendor this one file
+        schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        validator = Draft202012Validator(schema)  # stock validator, no registry of other schemas
+        for path in sorted((ROOT / "tenants").glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
+            with self.subTest(str(path.relative_to(ROOT))):
+                self.assertEqual([e.message for e in validator.iter_errors(yaml.safe_load(path.read_text()))], [])
+
+    def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
+        for pattern, text, ok in (("^a$", "a", True), ("^a$", "a\n", False), ("^a\\$$", "a$", True), ("^[$]a$", "$a", True),
+                                  ("^[a$]+$", "a$a", True), ("^[a$]+$", "a$a\n", False), ("a", "xa\n", True),
+                                  # ECMA-262: `[]` matches nothing and `[^]` any one character, a line break included
+                                  ("[]", "", False), ("^a[]$", "a", False), ("[]a]", "a]", False),
+                                  ("^[^]$", "\n", True), ("^[^]$", "", False), ("^[^]a]$", "xa]", True), ("^[^]a]$", "x", False)):
+            with self.subTest((pattern, text)):
+                self.assertEqual(re.search(tenant_model.python_pattern(pattern), text) is not None, ok)
+
+
+def without_roles_or_groups(m):
+    m.pop("roles", None)
+    for c in m.get("oidc", []):
+        c.pop("groups", None)
+
+
+class RoleGroups(FixtureModel):
+    """`roles` becomes one directory group per role, `<tenant>-<role>`; `oidc[].groups` asks for the `groups` claim."""
+
+    def test_each_role_is_a_directory_group_of_its_tenant(self):
+        self.assertEqual(M["role_groups"], [{"name": "ok-admin", "tenant": "ok", "role": "admin"},
+                                            {"name": "ok-member", "tenant": "ok", "role": "member"},
+                                            {"name": "ok-mcp-reader", "tenant": "ok-mcp", "role": "reader"}])
+        self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])  # role groups are no access group: no authorization policy
+
+    def test_without_roles_or_groups_there_is_no_role_group_and_no_client_asks(self):
+        m = tenant_test_vars.with_edited_fixtures(VARS, {"ok": without_roles_or_groups, "ok-mcp": without_roles_or_groups})
+        self.assertEqual(m["edge_tenant_model"]["role_groups"], [])
+        self.assertEqual({c["id"]: c["groups"] for c in m["edge_tenant_model"]["oidc_clients"]},
+                         {"ok": False, "ok-mcp-claude": False, "ok-mcp-claude-roles": False})
+
+    def test_the_role_pattern_is_the_tenant_names_and_every_group_fits_lldap(self):
+        schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        self.assertEqual(schema["properties"]["roles"], {"type": "array", "uniqueItems": True, "items": {"$ref": "#/$defs/role"}})
+        self.assertEqual(schema["$defs"]["role"], schema["$defs"]["tenant_name"])  # [a-z0-9-]: no DN escaping, no lldap_* clash
+        longest = schema["$defs"]["tenant_name"]["maxLength"] + 1 + schema["$defs"]["role"]["maxLength"]
+        self.assertEqual(tenant_model.LLDAP_GROUP_NAME_MAX, 255)  # lldap v0.6.3: groups.display_name is a string_len(255)
+        self.assertLessEqual(longest, tenant_model.LLDAP_GROUP_NAME_MAX)
+
+    def test_a_role_group_longer_than_lldap_accepts_is_refused_by_tenant(self):
+        saved = tenant_model.LLDAP_GROUP_NAME_MAX
+        tenant_model.LLDAP_GROUP_NAME_MAX = len("ok-admin")
+        try:
+            with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: role member: group ok-member is longer than lldap's 8"):
+                build_with()
+        finally:
+            tenant_model.LLDAP_GROUP_NAME_MAX = saved
+
+    def test_a_role_outside_the_pattern_is_refused_by_tenant_and_field(self):
+        for roles, field in ((["Admin"], "roles.0"), (["admin", "a_b"], "roles.1"), (["admin-"], "roles.0"), (["admin\n"], "roles.0"),
+                             (["a" * 33], "roles.0"), ([""], "roles.0"), (["admin", "admin"], "roles"), ("admin", "roles")):
+            with self.subTest(roles), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: {re.escape(field)}: "):
+                build_with(manifest_edit=lambda m: m.update(roles=roles))
+
+    def test_groups_is_a_boolean_on_either_client(self):
+        for name, i in (("ok", 0), ("ok-mcp", 1)):
+            with self.subTest(name), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: oidc\.{i}"):
+                build_with(name, manifest_edit=lambda m: m["oidc"][i].update(groups="yes"))
+
+    def test_an_mcp_client_asks_for_groups_only_through_groups(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: oidc\.0"):
+            build_with("ok-mcp", manifest_edit=lambda m: m["oidc"][0]["scopes"].append("groups"))
+
+    def test_a_group_two_sources_would_produce_is_refused_naming_both(self):
+        def ok_roles(*roles):
+            return lambda m: m.update(roles=list(roles))
+        cases = (  # (manifest edit of ok, registry edit, message)
+            (ok_roles("mcp"), None, r"^ok-mcp: group ok-mcp is the access group of tenant ok-mcp and role mcp of tenant ok"),
+            (ok_roles("mcp-reader"), None, r"^ok-mcp: group ok-mcp-reader is role reader of tenant ok-mcp and role mcp-reader of tenant ok"),
+            (None, lambda v: v.update(sso_groups=["sso_people", "ok-member"]),
+             r"^ok: group ok-member is role member of tenant ok and core group ok-member \(sso_groups\)"),
+            (None, lambda v: v.update(sso_groups=["sso_people", "OK-Admin"]),
+             r"^ok: group ok-admin is role admin of tenant ok and core group OK-Admin \(sso_groups\)"),  # lldap: case-insensitive
+            (None, lambda v: v.update(sso_groups=["sso_people", "ok-mcp"]),
+             r"^ok-mcp: group ok-mcp is the access group of tenant ok-mcp and core group ok-mcp \(sso_groups\)"))
+        for edit, registry, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(manifest_edit=edit, registry_edit=registry)
+
+
+class Refusals(unittest.TestCase):
+    def test_a_trailing_newline_never_satisfies_a_pattern(self):
+        """The schemas' patterns are ECMA-262, where `$` is the string's end; Python's `$` also matches before a final LF."""
+        def registry_name(v):
+            v["edge_tenants"][0]["name"] = "ok\n"
+        cases = [("registry name", {"registry_edit": registry_name}, r"^registry: .*does not match"),
+                 ("manifest service key", {"manifest_edit": lambda m: m["services"].update({"api\n": m["services"].pop("api")})},
+                  r"does not match"),
+                 ("route label", {"registry_edit": lambda v: v["edge_tenants"][0]["routes"]["ui"].update(label="ok\n")},
+                  r"^registry: .*does not match"),
+                 ("setting pattern", {"manifest_edit": lambda m: m["settings"].update(mode={"type": "string", "pattern": "^[a-z]+$"}),
+                                      "registry_edit": lambda v: v["edge_tenants"][0]["settings"].update(mode="oidc\n")},
+                  r"^ok: setting mode does not match its pattern")]
+        for label, edits, message in cases:
+            with self.subTest(label), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(**edits)
+
+    def test_a_pattern_python_cannot_check_is_refused_by_tenant_and_field(self):
+        def setting(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^(?<n>a)$"}
+        def secret(m):
+            m["secrets"]["admin_username"]["pattern"] = "^(?<n>a)$"
+        def schema(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^(?<n>a)$"}
+        def overflow(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "a{99999999999}"}  # OverflowError, not re.error
+        cases = (("ok", setting, r"^ok: settings\.mode\.pattern: "), ("ok", secret, r"^ok: secrets\.admin_username\.pattern: "),
+                 ("ok-files", schema, r"^ok-files: settings\.config\.schema\.properties\.apps\.items\.pattern: "),
+                 ("ok", overflow, r"^ok: settings\.mode\.pattern: "))
+        for name, edit, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(name, manifest_edit=edit)
+
+    def test_a_declared_schema_jsonschema_cannot_use_is_refused_by_tenant_and_field(self):
+        """Checked against the 2020-12 meta-schema at load: validating with one would raise, not report."""
+        def array_items(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = [{"type": "object"}]
+        def secret_items(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"]["items"] = [{"type": "string"}]
+        def unknown_type(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["type"] = "list"
+        cases = ((array_items, r"^ok-files: settings\.config\.schema\.properties\.apps\.items: .* is not of type 'object', 'boolean'"),
+                 (secret_items, r"^ok-files: secrets\.senders\.schema\.additionalProperties\.properties\.senders\.items: "),
+                 (unknown_type, r"^ok-files: settings\.config\.schema\.properties\.apps\.type: "))
+        for edit, message in cases:
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_a_declared_schema_ref_that_does_not_resolve_is_refused_by_tenant_and_field(self):
+        def dangling(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/nope"}
+        def nested_secret(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"] = {"allOf": [{"$ref": "#/$defs/x"}]}
+        def external(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "https://example.com/apps.json"}
+        def meta_schema(m):  # jsonschema would resolve it from its bundled copies; a declared schema stands alone
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "https://json-schema.org/draft/2020-12/schema"}
+        cases = ((dangling, r"^ok-files: settings\.config\.schema: \$ref '#/\$defs/nope' does not resolve"),
+                 (nested_secret, r"^ok-files: secrets\.senders\.schema: \$ref '#/\$defs/x' does not resolve"),
+                 (external, r"^ok-files: settings\.config\.schema: \$ref 'https://example\.com/apps\.json' does not resolve"),
+                 (meta_schema, r"^ok-files: settings\.config\.schema: \$ref 'https://json-schema\.org/draft/2020-12/schema' does not "
+                               r"resolve within the schema \(a declared schema may reference only itself\)"))
+        for edit, message in cases:
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_a_declared_schema_ref_that_resolves_is_used(self):
+        def local(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+        ok_files = next(t for t in build_with("ok-files", manifest_edit=local)["tenants"] if t["name"] == "ok-files")
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: setting config does not match its schema at apps \(minItems\)"):
+            tenant_model.render(ok_files, SECRETS, VARS)
+
+    def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
+        def edit(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}
+        m = build_with(manifest_edit=edit, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="xa]"))
+        self.assertEqual(next(t for t in m["tenants"] if t["name"] == "ok")["settings"]["mode"], "xa]")
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: setting mode does not match its pattern"):
+            build_with(manifest_edit=edit, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="x"))
+
+    def test_pattern_properties_in_a_declared_schema_is_refused(self):
+        """jsonschema matches patternProperties with Python's `$`; the manifest schema refuses the keyword at any depth."""
+        def secret(m):
+            m["secrets"]["senders"]["schema"]["patternProperties"] = {"^[a-z]+$": {"type": "object"}}
+        def nested(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "object", "patternProperties": {"^a$": {}}}
+        def in_all_of(m):
+            m["settings"]["config"]["schema"]["allOf"] = [{"patternProperties": {"^a$": {}}}]
+        def in_defs(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"x": {"patternProperties": {"^a$": {}}}}
+        for edit in (secret, nested, in_all_of, in_defs):
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: (secrets|settings)\."):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_the_word_patternproperties_outside_a_keyword_position_is_accepted(self):
+        def as_property(m):
+            m["settings"]["config"]["schema"]["properties"]["patternProperties"] = {"type": "string"}
+        def as_data(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"].update(
+                const=[{"patternProperties": 1}], default=[{"patternProperties": 1}], enum=[[{"patternProperties": 1}]])
+        for edit in (as_property, as_data):
+            with self.subTest(edit.__name__):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_forbidden_fields_are_refused(self):
+        for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),
+                             ("devices", ["/dev/sda"]), ("pid", "host"), ("ipc", "host")):
+            with self.subTest(field), self.assertRaisesRegex(tenant_model.TenantError, field):
+                build_with(service_extra={field: value})
+        with self.assertRaisesRegex(tenant_model.TenantError, "user"):
+            build_with(service_extra={"user": "0:0"})
+
+    def test_overlapping_subnets_and_duplicate_ports_are_refused(self):
+        def overlap(v):
+            v["edge_tenants"][1]["subnet"] = "172.16.201.0/28"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: .*overlaps.* ok\b"):
+            build_with(registry_edit=overlap)
+
+        def link_overlap(v):
+            v["edge_links"][0]["subnet"] = "172.16.201.32/28"
+            v["edge_links"][0]["address"] = "172.16.201.42"
+        with self.assertRaisesRegex(tenant_model.TenantError, "core-smtp.*overlaps.*ok-files"):
+            build_with(registry_edit=link_overlap)
+
+        def port(v):
+            v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = 9312
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: host port 9312 .* ok\b"):
+            build_with(registry_edit=port)
+
+    def test_a_host_port_the_core_binds_is_refused(self):
+        for port, owner in ((8080, "headscale"), (9090, "headscale"), (2586, "ntfy"), (2019, "caddy"), (8081, "gatus_port"),
+                            (9091, "authelia_port"), (17170, "lldap_ui_port")):
+            def edit(v, port=port):
+                v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = port
+            with self.subTest(port), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok-files: host port {port} is bound by the core \({owner}"):
+                build_with(registry_edit=edit)
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^registry: .*lldap_ui_port"):
+            build_with(registry_edit=lambda v: v.pop("lldap_ui_port"))
+
+    def test_the_core_port_list_covers_what_the_core_compose_file_publishes(self):
+        text = (ROOT / "roles/stack/templates/compose.yml.j2").read_text()
+        literals = {int(p) for p in re.findall(r'"127\.0\.0\.1:(\d+):', text)}
+        self.assertEqual(literals, {8080, 9090, 2586})
+        self.assertLessEqual(literals | {2019}, set(tenant_model.CORE_HOST_PORTS))
+        by_var = set(re.findall(r'"127\.0\.0\.1:\{\{ (\w+) \}\}:', text))
+        self.assertLessEqual(by_var, set(tenant_model.CORE_PORT_VARS))
+        self.assertNotIn("app_ui_port", tenant_model.CORE_PORT_VARS)  # upstreams on other machines
+        self.assertNotIn("app_agent_port", tenant_model.CORE_PORT_VARS)
+
+    def test_only_a_core_service_that_can_join_a_link_is_bound(self):
+        def other(v):
+            v["edge_links"][0]["core_service"] = "lldap"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: core service lldap cannot join a link"):
+            build_with(registry_edit=other)
+
+    def test_subnet_outside_the_range_is_refused(self):
+        def outside(v):
+            v["edge_tenants"][0]["subnet"] = "172.17.0.0/28"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"172\.16\.200\.0/22"):
+            build_with(registry_edit=outside)
+
+        def wide(v):
+            v["edge_tenants"][0]["subnet"] = "172.16.201.0/27"
+        with self.assertRaisesRegex(tenant_model.TenantError, "/28"):
+            build_with(registry_edit=wide)
+
+    def test_unknown_and_foreign_references_are_refused(self):
+        for ref in ("${secret.nope}", "${route.nope.origin}", "${tenant.other.secret}", "${route.mcp.origin}",
+                    "${service.nope.host}", "${oidc.claude.id}", "${setting.nope}"):
+            def edit(m, ref=ref):
+                m["services"]["api"]["env"]["X"] = f"pre-{ref}"
+            with self.subTest(ref), self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*" + ref.replace("$", r"\$").replace(".", r"\.")):
+                build_with(manifest_edit=edit)
+
+    def test_fixed_address_must_be_in_the_upper_half(self):
+        def low(m):
+            m["services"]["api"]["addresses"]["default"] = "172.16.201.34"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.34.*upper half"):
+            build_with("ok-files", manifest_edit=low)
+
+        def link_low(v):
+            v["edge_links"][0]["address"] = "172.16.201.50"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"172\.16\.201\.50.*upper half"):
+            build_with(registry_edit=link_low)
+
+    def test_rate_limit_zones_are_unique_across_the_model(self):  # EDGE-12
+        def second_route(m):
+            m["routes"]["api"] = {"service": "api", "port": 9210, "rate_limits": [{"name": "login"}]}
+            m["routes"]["ui"]["rate_limits"].append({"name": "login"})
+
+        def registry(v):
+            v["edge_tenants"][0]["routes"]["api"] = {"zone": "public", "label": "ok-api", "host_port": 9313}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_login .* ok\b"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "login"}))
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_login .* ok\b"):
+            build_with(manifest_edit=second_route, registry_edit=registry)
+
+    def test_the_general_zone_is_per_tenant_or_per_route(self):  # EDGE-12
+        self.assertEqual({(r["tenant"], r["name"]): r["general_zone"] for r in M["routes"]},
+                         {("ok", "ui"): "ok_general", ("ok-mcp", "mcp"): None, ("ok-mcp", "ingest"): None, ("ok-files", "enqueue"): None})
+
+        def api(m):
+            m["routes"]["api"] = {"service": "api", "port": 9210}
+
+        def registry(v):
+            v["edge_tenants"][0]["routes"]["api"] = {"zone": "public", "label": "ok-api", "host_port": 9313}
+        m = build_with(manifest_edit=api, registry_edit=registry)
+        self.assertEqual({r["name"]: r["general_zone"] for r in m["routes"] if r["tenant"] == "ok"},
+                         {"ui": "ok_ui_general", "api": "ok_api_general"})
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_general .* ok\b"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "general"}))
+
+    def test_one_tenant_backs_up_a_file_name_once(self):
+        def twice(m):
+            m["backup"].append({"volume": "data", "sqlite": "ok.db", "uid": 10001})
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: backup: sqlite file ok\.db is listed twice"):
+            build_with(manifest_edit=twice)
+        m = build_with(manifest_edit=lambda m: m["backup"].append({"volume": "data", "sqlite": "other.db", "uid": 10002}))
+        self.assertEqual([b["file"] for b in m["backups"] if b["tenant"] == "ok"], ["ok.db", "other.db"])
+
+    def test_a_sops_key_has_one_owner(self):
+        def clash(m):
+            m["secrets"]["files_senders"] = {"source": "owner"}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: SOPS key ok_files_senders is already claimed by ok\b"):
+            build_with(manifest_edit=clash)
+        for key in ("ok_files_app_key_a", "ok_files_smtp_tls_ca_key", "authelia_client_secret_ok_pbkdf2", "ok_internal_api_token"):
+            with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, f"SOPS key {key} .*claimed by ok\\b"):
+                build_with(registry_edit=lambda v, key=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=key))
+
+    def test_fixed_addresses_are_usable_and_unique(self):
+        def broadcast(m):
+            m["services"]["api"]["addresses"]["default"] = "172.16.201.47"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.47 is the broadcast address"):
+            build_with("ok-files", manifest_edit=broadcast)
+
+        def link_broadcast(v):
+            v["edge_links"][0]["address"] = "172.16.201.63"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: .*172\.16\.201\.63 is the broadcast address"):
+            build_with(registry_edit=link_broadcast)
+
+        def twin(m):
+            m["services"]["worker"] = {"image": "api", "mem_limit": "32m", "addresses": {"default": "172.16.201.42"}}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.42 .*api.*worker"):
+            build_with("ok-files", manifest_edit=twin)
+
+    def test_provides_cannot_be_named_default(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: provides"):
+            build_with("ok-files", manifest_edit=lambda m: m["provides"].update(default={"service": "api", "port": 1}))
+
+    def test_unpinned_or_foreign_image_is_refused(self):
+        for value in ("ghcr.io/example/ok-api:latest", "ghcr.io/example/other@sha256:" + "1" * 64):
+            with self.subTest(value), self.assertRaisesRegex(tenant_model.TenantError, "^ok: image api"):
+                build_with(registry_edit=lambda v, value=value: v.update(ok_api_image=value))
+
+    def test_registry_and_manifest_must_agree(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*name"):
+            build_with(manifest_edit=lambda m: m.update(name="other"))
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*route ui"):
+            build_with(registry_edit=lambda v: v["edge_tenants"][0].update(routes={}))
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*ratelimit"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
+
+
+class Render(FixtureModel):
+    def test_env_values(self):
+        env = render_with()["env"]
+        self.assertEqual(env["ok-api"], {"ADMIN_USERNAME": "owner.name", "INTERNAL_API_TOKEN": "t" * 40,
+                                         "PUBLIC_ORIGIN": "https://ok.public.example.com", "NPI_SEARCH": "1"})
+        self.assertEqual(env["ok-ui"]["API_BASE_URL"], "http://ok-api:9210")
+        self.assertEqual(env["ok-ui"]["OIDC_ISSUER"], "https://auth.public.example.com")
+        self.assertEqual((env["ok-ui"]["OIDC_CLIENT_ID"], env["ok-ui"]["OIDC_CLIENT_SECRET"]), ("ok", "c" * 40))
+        files = render_with("ok-files")["env"]["ok-files-api"]
+        self.assertEqual((files["ENQUEUE_ADDR"], files["SMTP_ADDR"]), ("172.16.201.42:9200", "172.16.201.58:9203"))
+
+    def test_when_false_omits_the_variable(self):
+        t = copy.deepcopy(tenant("ok"))
+        t["settings"]["npi_search"] = False
+        self.assertNotIn("NPI_SEARCH", tenant_model.render(t, SECRETS, VARS)["env"]["ok-api"])
+
+    def test_render_single_quote_safe(self):
+        for bad in ("a'b", "a\\b", "a\nb", "a\rb"):
+            with self.subTest(repr(bad)), self.assertRaisesRegex(tenant_model.TenantError, "ok_internal_api_token") as e:
+                render_with(ok_internal_api_token=bad + "x" * 40)
+            self.assertNotIn(bad, str(e.exception))
+
+    def test_json_env_is_compact_and_quote_safe(self):
+        t = copy.deepcopy(tenant("ok-mcp"))
+        t["services"][0]["env"]["X"] = {"json": {"a": "x'y"}}
+        env = tenant_model.render(t, SECRETS, VARS)["env"]["ok-mcp-app"]
+        self.assertEqual(env["X"], '{"a":"x\\u0027y"}')
+        self.assertEqual(env["INGEST_BASE_URLS"], '{"default":"https://hooks.private.example.com"}')
+        config = render_with("ok-files")["env"]["ok-files-api"]["CONFIG"]
+        self.assertNotIn("'", config)
+        self.assertEqual(json.loads(config), {"apps": [{"id": "a", "key": "key-a", "senders": ["A <a@example.com>", "it's \\ me"]}],
+                                              "providers": {"email": {"name": "example", "per_minute": 60}}})
+        self.assertTrue(config.startswith('{"apps":[{"id":"a","key":"key-a","senders":["A <a@example.com>","it\\u0027s \\\\ me"]}]'))
+
+    def test_secret_shape_checks(self):
+        cases = (({"ok_admin_login": "Bad Name!"}, "ok_admin_login.*pattern"),
+                 ({"ok_internal_api_token": "short"}, "ok_internal_api_token.*32"),
+                 ({"ok_files_senders": {"a": {"senders": "Bad Value!"}}}, "ok_files_senders.*schema"))
+        for override, pattern in cases:
+            name = "ok-files" if "ok_files_senders" in override else "ok"
+            with self.subTest(pattern), self.assertRaisesRegex(tenant_model.TenantError, pattern) as e:
+                render_with(name, **override)
+            self.assertNotIn("Bad", str(e.exception))
+        missing = {k: v for k, v in SECRETS.items() if k != "authelia_client_secret_ok"}
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*authelia_client_secret_ok.*missing"):
+            tenant_model.render(tenant("ok"), missing, VARS)
+        for empty in ({**SECRETS, "authelia_client_secret_ok": ""}, {**SECRETS, "authelia_client_secret_ok": 7}):
+            with self.subTest(repr(empty["authelia_client_secret_ok"])):
+                self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), empty, VARS)), "authelia_client_secret_ok.*missing")
+
+    def test_a_trailing_newline_never_satisfies_a_secret_or_schema_pattern(self):
+        self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "owner.name\n"}, VARS)),
+                         "ok_admin_login does not match its pattern")
+        def object_pattern(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"]["items"]["pattern"] = "^[A-Za-z]+$"
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^[a-z]+$"}
+        m = build_with("ok-files", manifest_edit=object_pattern)
+        files = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        self.assertRegex(" ".join(tenant_model.secret_problems(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann\n"]}}}, VARS)),
+                         "ok_files_senders does not match its schema")
+        files["settings"]["config"] = {"apps": ["abc\n"]}
+        with self.assertRaisesRegex(tenant_model.TenantError, "setting config does not match its schema"):
+            tenant_model.render(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann"]}}}, VARS)
+
+    def test_secret_problems_name_the_key_never_the_value(self):
+        token = "ok_internal_api_token"
+        cases = ((None, "ok_admin_login", "missing"), ("Bad Name!", "ok_admin_login", "pattern"),
+                 ("tiny1", token, "32"), ("t" * 40 + "'", token, "cannot carry"), ("t" * 40 + "\\x", token, "cannot carry"),
+                 ("t" * 40 + "\rx", token, "cannot carry"), ("t" * 40 + "\nx", token, "cannot carry"))
+        for value, key, reason in cases:
+            secrets = {**SECRETS, key: value} if value is not None else {k: v for k, v in SECRETS.items() if k != key}
+            with self.subTest(repr(value)):
+                problems = tenant_model.secret_problems(tenant("ok"), secrets, VARS)
+                self.assertTrue(problems)
+                self.assertRegex(" | ".join(problems), f"{key}.*{reason}")
+                if value is not None:
+                    self.assertNotIn(value, " | ".join(problems))
+                    self.assertNotIn("t" * 40, " | ".join(problems))
+                with self.assertRaises(tenant_model.TenantError):  # render refuses what secret_problems reports
+                    tenant_model.render(tenant("ok"), secrets, VARS)
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), SECRETS, VARS), [])
+        self.assertEqual(tenant_model.secret_problems(tenant("ok-files"), SECRETS, VARS), [])  # PEM files may hold LF
+
+    def test_a_tls_set_member_is_a_pem(self):
+        for bad in ("", "not a pem", "AAAA\n-----BEGIN X-----\n"):
+            with self.subTest(repr(bad)):
+                problems = " | ".join(tenant_model.secret_problems(tenant("ok-files"), {**SECRETS, "ok_files_smtp_tls_server_key": bad}, VARS))
+                self.assertEqual(problems, "secret ok_files_smtp_tls_server_key is not a PEM")
+
+    def test_secret_files(self):
+        files = render_with("ok-files")["files"]
+        self.assertEqual(files[1], {"path": "files/api/server.key", "content": PEM, "uid": 10001, "mode": "0400",
+                                    "service": "ok-files-api"})
+
+
+class ExtraSecrets(FixtureModel):
+    """The registry's extra_secrets: more secrets of the one kind the manifest's extra_secrets declares."""
+    DECL = {"source": "generated", "kind": "token", "length": 48, "min_length": 32}
+
+    def build(self, names, decl=DECL):
+        def manifest(m):
+            if decl is not None:
+                m["extra_secrets"] = decl
+            m["services"]["api"]["env"]["KEY_B"] = "${secret.app_key_b}"
+        return build_with("ok-files", manifest_edit=manifest,
+                          registry_edit=lambda v: v["edge_tenants"][2].update(extra_secrets=names))
+
+    def test_each_name_is_a_secret_of_the_declared_kind(self):
+        m = self.build(["app_key_b", "app_key_c"])
+        t = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        self.assertEqual((t["secret_keys"]["app_key_b"], t["secret_keys"]["app_key_c"]), ("ok_files_app_key_b", "ok_files_app_key_c"))
+        self.assertEqual((t["secrets"]["app_key_b"], t["secrets"]["app_key_c"]), (self.DECL, self.DECL))
+        self.assertEqual([g for g in m["generated_secrets"] if g["key"].startswith("ok_files_app_key_")],
+                         [{"key": "ok_files_app_key_a", "kind": "token", "params": {"length": 36}},
+                          {"key": "ok_files_app_key_b", "kind": "token", "params": {"length": 48}},
+                          {"key": "ok_files_app_key_c", "kind": "token", "params": {"length": 48}}])
+        secrets = {**SECRETS, "ok_files_app_key_b": "b" * 32, "ok_files_app_key_c": "c" * 32}
+        self.assertEqual(tenant_model.render(t, secrets, VARS)["env"]["ok-files-api"]["KEY_B"], "b" * 32)
+        self.assertRegex(" ".join(tenant_model.secret_problems(t, {**secrets, "ok_files_app_key_b": "b" * 31}, VARS)),
+                         "ok_files_app_key_b is shorter than 32")
+        missing = {k: v for k, v in secrets.items() if k != "ok_files_app_key_c"}
+        self.assertRegex(" ".join(tenant_model.secret_problems(t, missing, VARS)), "ok_files_app_key_c is missing")
+
+    def test_the_declared_pattern_applies_to_each_name(self):
+        m = self.build(["app_key_b"], decl={**self.DECL, "pattern": "^[A-Za-z0-9_-]+$"})
+        t = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        secrets = {**SECRETS, "ok_files_app_key_b": "b" * 32}
+        self.assertEqual(tenant_model.secret_problems(t, secrets, VARS), [])
+        for bad in ("b" * 32 + "!", "b" * 32 + "\n"):
+            with self.subTest(repr(bad)):
+                problems = tenant_model.secret_problems(t, {**secrets, "ok_files_app_key_b": bad}, VARS)
+                self.assertEqual(problems, ["secret ok_files_app_key_b does not match its pattern"])
+
+    def test_a_name_needs_the_manifests_declaration_and_must_be_new(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets: the manifest declares no extra_secrets"):
+            self.build(["app_key_b"], decl=None)
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets: app_key_a is already a manifest secret"):
+            self.build(["app_key_a", "app_key_b"])
+        for bad in (["App"], ["app-key"], ["app_key_b", "app_key_b"]):
+            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^registry: .*extra_secrets"):
+                self.build(bad)
+        for decl in ({**self.DECL, "kind": "tls_set"}, {**self.DECL, "source": "owner"}, {"source": "generated", "kind": "token"}):
+            with self.subTest(decl), self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets"):
+                self.build(["app_key_b"], decl=decl)
+
+
+class RealModel(unittest.TestCase):
+    """The real registry and manifests."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.m = tenant_model.build(cls.v, ROOT)
+
+
+class Inventory(RealModel):
+    def test_tenants_and_links(self):
+        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker", "webhooks-mcp", "commsgun"])
+        self.assertEqual([lk["name"] for lk in self.m["links"]], ["authelia-smtp"])
+        self.assertEqual(self.m["role_groups"], [])  # no real tenant declares roles yet
+        self.assertEqual([c["id"] for c in self.m["oidc_clients"] if c["groups"]], [])
+
+
+class WebhooksMcp(RealModel):
+    """What the tenant kept from its hand-wired days (webhooks-mcp contracts C1, C2, C4, C6, C7, C8)."""
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "webhooks-mcp")
+        self.mcp_origin = f"https://webhooks-mcp.{self.v['public_zone']}"
+        self.ingest_origin = f"https://webhooks.{self.v['private_zone']}"
+
+    def test_service_image_ports_and_network(self):
+        [app] = self.t["services"]
+        self.assertEqual((app["name"], app["image"]), ("webhooks-mcp-app", self.v["webhooks_mcp_image"]))
+        self.assertEqual(app["ports"], [{"host_port": 9100, "container_port": 9100}, {"host_port": 9101, "container_port": 9101}])
+        self.assertEqual(self.t["subnet"], "172.16.200.48/28")
+        self.assertEqual((app["mem_limit"], app["stop_grace_period"], app["depends_on"]), ("192m", None, []))
+        self.assertIsNone(app["healthcheck"])  # distroless: no shell, no node
+        self.assertIs(app["needs_sso_issuer"], True)
+        self.assertEqual((app["files"], app["profile"], app["addresses"]), ([], None, {}))
+
+    def test_the_existing_volume_is_adopted_and_not_backed_up(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_webhooks-data", "external": True}])
+        self.assertEqual(self.t["services"][0]["volumes"], [{"key": "data", "name": "edge_webhooks-data", "target": "/data"}])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "webhooks-mcp"], [])  # transient by decision
+
+    def test_routes_probes_client_and_group(self):
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "webhooks-mcp"], [
+            {"tenant": "webhooks-mcp", "name": "mcp", "zone": "public", "hostname": f"webhooks-mcp.{self.v['public_zone']}",
+             "host_port": 9100, "kind": "mcp", "path": "/mcp", "body_limit": "1MB", "strip_sso_cookie": False, "staging_vm": "deny",
+             "flush": True, "general_zone": None, "rate_limits": [{"zone": "webhooks-mcp_mcp", "like": "mcp", "methods": [], "paths": []}]},
+            {"tenant": "webhooks-mcp", "name": "ingest", "zone": "private", "hostname": f"webhooks.{self.v['private_zone']}",
+             "host_port": 9101, "kind": "proxy", "path": None, "body_limit": 262144, "strip_sso_cookie": False, "staging_vm": "allow",
+             "flush": False, "general_zone": None, "rate_limits": []}])
+        self.assertEqual({p["name"]: (p["group"], p["method"], p["url"], p["status"], p["interval"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("webhooks-mcp-")},
+                         {"webhooks-mcp-portal-requires-auth": ("public", "POST", f"{self.mcp_origin}/mcp", 401, "2m", None),
+                          "webhooks-mcp-ingest-private": ("edge", "GET", f"{self.ingest_origin}/healthz", 200, "1m", None)})
+        self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "webhooks-mcp"], [
+            {"id": "webhooks-mcp-claude", "kind": "mcp", "group": "webhooks-mcp", "audience": f"{self.mcp_origin}/mcp",
+             "scopes": ["webhooks-mcp", "offline_access"], "lifespan": "webhooks-mcp-claude", "groups": False}])
+        self.assertEqual(self.m["lifespans"]["webhooks-mcp-claude"], {"access_token": "5m", "refresh_token": "720h"})
+        self.assertIn("webhooks-mcp", self.m["sso_groups"])
+        self.assertNotIn("webhooks-mcp", self.v["sso_groups"])  # the model adds it, once
+        self.assertEqual((self.t["secret_keys"], [k for k in self.m["oidc_pairs"] if "webhooks" in k]), ({}, []))
+
+    def test_the_env_file_is_oauth_only_and_reads_no_secret(self):
+        env = tenant_model.render(self.t, {}, self.v)["env"]["webhooks-mcp-app"]  # any secret read would fail the render
+        self.assertEqual(env, {"AUTH_MODE": "oauth", "OAUTH_ISSUER": f"https://{self.v['authelia_public_hostname']}",
+                               "OAUTH_RESOURCE": f"{self.mcp_origin}/mcp", "INGEST_BASE_URLS": json.dumps({"default": self.ingest_origin},
+                                                                                                         separators=(",", ":"))})
+        self.assertFalse(env["OAUTH_ISSUER"].endswith("/"))  # C4: no trailing slash
+        self.assertEqual(env["OAUTH_RESOURCE"], next(c["audience"] for c in self.m["oidc_clients"] if c["id"] == "webhooks-mcp-claude"))
+
+    def test_no_hand_wiring_remains(self):
+        for gone in ("webhooks_mcp_public_hostname", "webhooks_ingest_private_hostname", "webhooks_mcp_port", "webhooks_ingest_port"):
+            self.assertNotIn(gone, self.v)
+        self.assertNotIn("webhooks_mcp", self.v["ratelimit"])
+        self.assertFalse({"webhooks_mcp", "webhooks_ingest"} & set(self.v["body_limits"]))
+        self.assertNotIn("webhooks-mcp-portal", [s["name"] for s in self.v["edge_sites"]])
+        self.assertNotIn("webhooks-mcp", [c["group"] for c in self.v["authelia_oidc_clients"]])
+
+    def test_the_retired_static_key_is_not_in_use(self):  # AUTH_MODE=oauth takes no MCP_AUTH_KEY (C4)
+        self.assertNotIn("webhooks_mcp_auth_key", secret_keys.used_keys(ROOT))
+
+
+class Commsgun(RealModel):
+    """What the tenant kept from its hand-wired days (the successors of scripts/commsgun-config-test.py's checks)."""
+    TRICKY = "O'Brien \"Ops\" $HOME #1 <ops@example.com>"  # quote, double quotes, $ and # must survive
+    BACKSLASH = r'"Ops\\Team \'q\'" <team@example.com>'  # backslashes and a backslash before a quote
+    SENDERS = {
+        "xstockstrat": {"senders": ["Alerts <alerts@example.com>", TRICKY], "default_sender": "Alerts <alerts@example.com>"},
+        "xstockstrat-staging": {"senders": ["Staging <staging@example.com>"], "default_sender": "Staging <staging@example.com>"},
+        "ops": {"senders": [TRICKY, BACKSLASH], "default_sender": TRICKY},
+        "authelia": {"senders": ["Authelia <auth@example.com>"], "default_sender": "Authelia <auth@example.com>"},
+    }
+    APP_KEYS = ["commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
+    PEM = {"commsgun_smtp_tls_ca_crt": PEM, "commsgun_smtp_tls_ca_key": PEM, "commsgun_smtp_tls_server_crt": PEM,
+           "commsgun_smtp_tls_server_key": "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n"}
+
+    @staticmethod
+    def fake(key):
+        return f"fake-{key}-".ljust(48, "x")
+
+    def fixture_values(self, **over):
+        s = {k: self.fake(k) for k in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS,
+                                        "authelia_client_secret_commsgun"]}
+        s |= {"resend_api_key": "re_fake_resend_key", "commsgun_senders": copy.deepcopy(self.SENDERS), **self.PEM}
+        s |= over
+        return {k: v for k, v in s.items() if v is not None}
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "commsgun")
+        self.s = {s["key"]: s for s in self.t["services"]}
+        self.ui_origin = f"https://commsgun.{self.v['public_zone']}"
+        self.enqueue_origin = f"https://comms.{self.v['private_zone']}"
+
+    def problems(self, **over):
+        return " | ".join(tenant_model.secret_problems(self.t, self.fixture_values(**over), self.v))
+
+    def test_commsgun_config_json_equals_todays(self):
+        """Equal as parsed JSON to what commsgun-config.json.j2 rendered on main for these secrets (key order and spacing
+        carry no meaning: commsgun parses the value)."""
+        config = tenant_model.render(self.t, self.fixture_values(), self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
+        self.assertEqual(json.loads(config), json.loads((FIXTURES / "commsgun-config.json").read_text()))
+        self.assertEqual((len(config.splitlines()), "'" in config), (1, False))  # one single-quoted env line
+        self.assertEqual(json.loads(config)["apps"][2]["channels"]["email"]["senders"], [self.TRICKY, self.BACKSLASH])
+        self.assertEqual([list(a) for a in json.loads(config)["apps"]],
+                         [["id", "key", "channels"]] * 3 + [["id", "key", "channels", "smtp_submission", "send_window_seconds"]])
+
+    def test_services_images_ports_and_networks(self):
+        api, ui, admin = self.s["api"], self.s["ui"], self.s["admin"]
+        self.assertEqual([s["name"] for s in self.t["services"]], ["commsgun-api", "commsgun-ui", "commsgun-admin"])
+        self.assertEqual((api["image"], ui["image"], admin["image"]),
+                         (self.v["commsgun_api_image"], self.v["commsgun_ui_image"], self.v["commsgun_api_image"]))
+        self.assertEqual(api["ports"], [{"host_port": 9200, "container_port": 9200}])  # 9201 is never published
+        self.assertEqual(ui["ports"], [{"host_port": 9202, "container_port": 9202}])
+        self.assertEqual((self.t["subnet"], self.t["ip_range"]), ("172.16.200.0/28", "172.16.200.0/29"))
+        self.assertEqual(api["addresses"], {"default": "172.16.200.10", "smtp": "172.16.200.26"})
+        self.assertEqual((api["links"], api["gw_priority"]), ([{"name": "authelia-smtp", "network": "edge_authelia-smtp",
+                                                                "address": "172.16.200.26"}], 1))
+        self.assertEqual((ui["addresses"], ui["links"], admin["addresses"], admin["links"]), ({}, [], {}, []))
+        self.assertEqual(self.m["links"], [{"name": "authelia-smtp", "network": "edge_authelia-smtp", "subnet": "172.16.200.16/28",
+                                            "ip_range": "172.16.200.16/29", "core_service": "authelia", "tenant": "commsgun",
+                                            "service": "commsgun-api", "address": "172.16.200.26"}])
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], admin["mem_limit"], api["stop_grace_period"]), ("96m", "192m", "96m", "30s"))
+        self.assertEqual((ui["depends_on"], ui["needs_sso_issuer"], api["needs_sso_issuer"]), (["commsgun-api"], True, False))
+        self.assertEqual((api["healthcheck"], ui["healthcheck"]), (None, {"http": {"port": 9202, "path": "/healthz", "runtime": "node"}}))
+        self.assertEqual((admin["profile"], admin["ports"], admin["files"], admin["env"]), ("admin", [], [], {}))
+
+    def test_the_smtp_tls_files_are_the_api_users_and_the_key_is_private(self):
+        self.assertEqual(self.s["api"]["files"], [
+            {"path": "/smtp-tls/server.crt", "source": "files/api/server.crt", "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"},
+            {"path": "/smtp-tls/server.key", "source": "files/api/server.key", "secret": "smtp_tls.server_key", "uid": 10001, "mode": "0400"}])
+        files = tenant_model.render(self.t, self.fixture_values(), self.v)["files"]
+        self.assertEqual([(f["path"], f["content"], f["uid"], f["mode"], f["service"]) for f in files],
+                         [("files/api/server.crt", self.PEM["commsgun_smtp_tls_server_crt"], 10001, "0444", "commsgun-api"),
+                          ("files/api/server.key", self.PEM["commsgun_smtp_tls_server_key"], 10001, "0400", "commsgun-api")])
+
+    def test_the_existing_volume_is_adopted_and_backed_up(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_commsgun-data", "external": True}])
+        self.assertEqual([s["volumes"] for s in self.t["services"]],
+                         [[{"key": "data", "name": "edge_commsgun-data", "target": "/data"}], [],
+                          [{"key": "data", "name": "edge_commsgun-data", "target": "/data"}]])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "commsgun"],
+                         [{"tenant": "commsgun", "volume": "edge_commsgun-data", "file": "commsgun.db", "uid": 10001}])
+
+    def test_routes_probes_client_and_group(self):
+        login = {"methods": ["POST"], "paths": ["/login", "/account"]}
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "commsgun"], [
+            {"tenant": "commsgun", "name": "ui", "zone": "public", "hostname": f"commsgun.{self.v['public_zone']}", "host_port": 9202,
+             "kind": "proxy", "path": None, "body_limit": None, "strip_sso_cookie": True, "staging_vm": "deny", "flush": False,
+             "general_zone": "commsgun_general", "rate_limits": [{"zone": "commsgun_login", "like": "login", **login},
+                                                                  {"zone": "commsgun_login_hourly", "like": "login_hourly", **login}]},
+            {"tenant": "commsgun", "name": "enqueue", "zone": "private", "hostname": f"comms.{self.v['private_zone']}", "host_port": 9200,
+             "kind": "proxy", "path": None, "body_limit": 262144, "strip_sso_cookie": False, "staging_vm": "deny", "flush": False,
+             "general_zone": None, "rate_limits": []}])
+        self.assertIn(f"comms.{self.v['private_zone']}", self.m["private_names"])  # the dashboard is *.public: no record (Rule 8)
+        self.assertNotIn(f"commsgun.{self.v['public_zone']}", self.m["private_names"])
+        self.assertEqual({p["name"]: (p["group"], p["kind"], p["url"], p["status"], p["interval"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("commsgun-")}, {
+            "commsgun-backlog": ("edge", "http", f"{self.enqueue_origin}/healthz/backlog", 200, "1m", None),
+            "commsgun-api-private": ("edge", "http", f"{self.enqueue_origin}/healthz", 200, "1m", None),
+            "commsgun-ui-public": ("public", "http", f"{self.ui_origin}/healthz", 200, "1m", 336),
+            "commsgun-smtp": ("edge", "starttls", "starttls://172.16.200.26:9203", None, "1m", 720)})
+        self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "commsgun"], [
+            {"id": "commsgun", "kind": "web", "group": "commsgun", "redirect_uri": f"{self.ui_origin}/auth/callback",
+             "key": "authelia_client_secret_commsgun_pbkdf2", "groups": False}])
+        self.assertIn("commsgun", self.m["sso_groups"])
+        self.assertNotIn("commsgun", self.v["sso_groups"])  # the model adds it, once
+
+    def test_sops_keys_keep_their_names(self):
+        self.assertEqual(self.t["secret_keys"], {
+            "session_secret": "commsgun_session_secret", "admin_api_token": "commsgun_admin_api_token",
+            "resend_api_key": "resend_api_key", **{f"smtp_tls.{m}": f"commsgun_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS},
+            "senders": "commsgun_senders", **{k.removeprefix("commsgun_"): k for k in self.APP_KEYS},
+            "oidc.web": "authelia_client_secret_commsgun"})
+        self.assertEqual([k for k in self.m["owner_secrets"] if k in ("resend_api_key", "commsgun_senders")],
+                         ["resend_api_key", "commsgun_senders"])
+        self.assertIn({"key": "commsgun_smtp_tls", "kind": "tls_set", "params": {"server_name": "smtp.commsgun.invalid"}},
+                      self.m["generated_secrets"])
+        for key in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS]:  # 48 characters, as before
+            self.assertIn({"key": key, "kind": "token", "params": {"length": 48}}, self.m["generated_secrets"])
+        self.assertNotIn("commsgun_admin_password", secret_keys.used_keys(ROOT))  # retired: the UI ignores it while users exist
+
+    def test_env_files_hold_exactly_the_contracted_variables(self):
+        s = self.fixture_values()
+        env = tenant_model.render(self.t, s, self.v)["env"]
+        api = env["commsgun-api"]
+        self.assertEqual(list(api), ["COMMSGUN_CONFIG", "RESEND_API_KEY", "ADMIN_API_TOKEN", "AUTH_MODE", "ENQUEUE_ADDR", "ADMIN_ADDR",
+                                     "SMTP_ADDR", "SMTP_TLS_CERT_FILE", "SMTP_TLS_KEY_FILE"])
+        self.assertEqual({k: v for k, v in api.items() if k != "COMMSGUN_CONFIG"}, {
+            "RESEND_API_KEY": "re_fake_resend_key", "ADMIN_API_TOKEN": self.fake("commsgun_admin_api_token"), "AUTH_MODE": "oidc",
+            "ENQUEUE_ADDR": "172.16.200.10:9200", "ADMIN_ADDR": "172.16.200.10:9201", "SMTP_ADDR": "172.16.200.26:9203",
+            "SMTP_TLS_CERT_FILE": "/smtp-tls/server.crt", "SMTP_TLS_KEY_FILE": "/smtp-tls/server.key"})
+        self.assertEqual(env["commsgun-ui"], {
+            "SESSION_SECRET": self.fake("commsgun_session_secret"), "ADMIN_API_TOKEN": self.fake("commsgun_admin_api_token"),
+            "API_BASE_URL": "http://commsgun-api:9201", "ORIGIN": self.ui_origin,
+            "OIDC_ISSUER": f"https://{self.v['authelia_public_hostname']}", "OIDC_CLIENT_ID": "commsgun",
+            "OIDC_CLIENT_SECRET": self.fake("authelia_client_secret_commsgun")})  # never OIDC_AUTO_PROVISION: the UI refuses it
+        self.assertEqual(env["commsgun-admin"], {})  # the CLI reads only its volume
+
+    def test_the_link_is_what_authelias_notifier_reads(self):
+        raw = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        [link] = self.m["links"]
+        self.assertEqual((raw["address"], raw["port"], raw["tls_server_name"]),
+                         (link["address"], 9203, self.t["secrets"]["smtp_tls"]["server_name"]))
+        self.assertEqual((raw["password"], raw["ca_crt"]), ("{{ edge_secrets.commsgun_app_key_authelia }}",
+                                                            "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"))
+        self.assertEqual(raw["sender"], "{{ edge_secrets.commsgun_senders.authelia.default_sender }}")
+
+    def test_auth_mode_is_one_the_hub_accepts(self):
+        for mode in ("local", "oidc", "both"):
+            v = copy.deepcopy(self.v)
+            next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
+            t = next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "commsgun")
+            self.assertEqual(tenant_model.render(t, self.fixture_values(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
+        for mode in ("", "OIDC", "sso", "both "):
+            v = copy.deepcopy(self.v)
+            next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
+            with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^commsgun: setting auth_mode"):
+                tenant_model.build(v, ROOT)
+
+    def test_complete_secrets_pass_and_each_missing_or_empty_one_is_named(self):
+        self.assertEqual(self.problems(), "")
+        for key in ["resend_api_key", "commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS,
+                    "authelia_client_secret_commsgun", "commsgun_senders", *self.PEM]:
+            with self.subTest(key):
+                self.assertRegex(self.problems(**{key: None}), f"{key} is missing")
+                if key != "commsgun_senders":
+                    self.assertRegex(self.problems(**{key: ""}), key)
+        for key in self.PEM:
+            self.assertEqual(self.problems(**{key: "not a pem"}), f"secret {key} is not a PEM")
+
+    def test_secrets_shorter_than_the_service_accepts_fail(self):  # api/internal/constants MinSecretLen = 32
+        for key in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS]:
+            with self.subTest(key):
+                self.assertRegex(self.problems(**{key: "x" * 31}), f"{key} is shorter than 32")
+                self.assertEqual(self.problems(**{key: "x" * 32}), "")
+
+    def test_a_value_that_would_break_its_env_line_is_named_never_shown(self):
+        for key in ("resend_api_key", "commsgun_admin_api_token", "commsgun_session_secret", "authelia_client_secret_commsgun"):
+            for bad in ("a'b", "a\\b", "a\nb", "a\rb"):
+                with self.subTest((key, bad)):
+                    problems = self.problems(**{key: bad + "x" * 40})
+                    self.assertRegex(problems, f"{key} holds a character")
+                    self.assertNotIn(bad, problems)
+        # In the tenant the app keys reach only the JSON value, which escapes ' and \; Authelia's own env line for
+        # commsgun_app_key_authelia is checked by the core (sso_smtp.password, authelia-config-test).
+        s = self.fixture_values(commsgun_app_key_ops="k'\\" + "x" * 40)
+        self.assertEqual(tenant_model.secret_problems(self.t, s, self.v), [])
+        config = tenant_model.render(self.t, s, self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
+        self.assertNotIn("'", config)
+        self.assertEqual(json.loads(config)["apps"][2]["key"], "k'\\" + "x" * 40)
+
+    def test_the_sender_map_has_the_shape_the_hub_reads(self):
+        def bad(entry=None, senders=None):
+            return self.problems(commsgun_senders=senders if senders is not None else {**self.SENDERS, "ops": entry})
+        for entry in ({"senders": [], "default_sender": self.TRICKY}, {"senders": [self.TRICKY]},
+                      {"senders": {"a": "Alerts <alerts@example.com>"}, "default_sender": "a"},
+                      {"senders": [self.TRICKY], "default_sender": self.TRICKY, "extra": 1}):
+            with self.subTest(entry):
+                self.assertEqual(bad(entry), "secret commsgun_senders does not match its schema")
+        self.assertRegex(bad(senders="Alerts <alerts@example.com>"), "commsgun_senders does not match its schema")
+        for sender in ("A <a@example.com>\nBcc: x@example.com", "A <a@example.com>\r", "Ann\r <a@example.com>", 7, ["A <a@example.com>"],
+                       "Alerts", "alerts@", "@example.com", "Alerts alerts@example.com", "Alerts <alerts@example.com",
+                       "a@b@example.com", "Alerts <alerts@example.com> x", "<>"):
+            for entry in ({"senders": [self.TRICKY, sender], "default_sender": self.TRICKY},
+                          {"senders": [self.TRICKY], "default_sender": sender}):
+                with self.subTest((sender, list(entry))):
+                    problems = bad(entry)
+                    self.assertEqual(problems, "secret commsgun_senders does not match its schema")  # the key only, never a value
+        self.assertEqual(bad({"senders": ["ops@example.com", self.TRICKY], "default_sender": "ops@example.com"}), "")
+
+    def test_an_email_app_without_senders_is_refused_by_key(self):
+        senders = {k: v for k, v in self.SENDERS.items() if k != "ops"}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^commsgun: commsgun_senders has no ops\.senders$"):
+            tenant_model.render(self.t, self.fixture_values(commsgun_senders=senders), self.v)
+        # Reported before any file is written, as "Secrets are usable" shows it: the key and the path, never a value.
+        self.assertEqual(self.problems(commsgun_senders=senders), "commsgun_senders has no ops.senders")
+
+    def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):  # EDGE-01
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import bump_image_pin
+        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
+        docs = (ROOT / "docs/versions.md").read_text()
+        for var, image in (("commsgun_api_image", "ghcr.io/davcs86/commsgun-api"), ("commsgun_ui_image", "ghcr.io/davcs86/commsgun-ui")):
+            self.assertEqual(self.v[var], f"{image}@{bump_image_pin.current_pin(versions, var, image)}")
+            self.assertNotEqual(bump_image_pin.replace_docs_row(docs, var, image, "sha256:" + "0" * 64, "1" * 40, "2026-01-01"), docs, var)
+
+    def test_no_hand_wiring_remains(self):
+        self.assertFalse([k for k in self.v if k.startswith("commsgun_") and not k.endswith("_image")])
+        self.assertNotIn("commsgun_enqueue", self.v["body_limits"])
+        self.assertNotIn("commsgun", [c["id"] for c in self.v["authelia_oidc_clients"]])
+        self.assertFalse((ROOT / "roles/stack/templates/commsgun-config.json.j2").exists())
+        for path in ("roles/stack/templates/compose.yml.j2", "roles/stack/templates/Caddyfile.j2",
+                     "roles/stack/templates/gatus-config.yaml.j2", "roles/stack/templates/authelia-config.yml.j2",
+                     "roles/tailscale/tasks/main.yml", "roles/backup/templates/edge-backup-verify.sh.j2"):
+            self.assertNotIn("commsgun", (ROOT / path).read_text().lower(), path)
+
+
+class Happybabytracker(RealModel):
+    """What the tenant kept from its hand-wired days."""
+    SECRETS = {"happybabytracker_internal_api_token": "i" * 48, "happybabytracker_session_seal_key": "s" * 48,
+               "happybabytracker_vapid_private_key": "v" * 43, "authelia_client_secret_happybabytracker": "c" * 64}
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "happybabytracker")
+        self.s = {s["key"]: s for s in self.t["services"]}
+        self.origin = f"https://happybaby.{self.v['public_zone']}"
+
+    def with_settings(self, **settings):
+        v = copy.deepcopy(self.v)
+        next(e for e in v["edge_tenants"] if e["name"] == "happybabytracker")["settings"].update(settings)
+        return next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "happybabytracker")
+
+    def test_services_images_ports_and_network(self):
+        api, ui = self.s["api"], self.s["ui"]
+        self.assertEqual((api["name"], ui["name"]), ("happybabytracker-api", "happybabytracker-ui"))
+        self.assertEqual((api["image"], ui["image"]), (self.v["happybabytracker_api_image"], self.v["happybabytracker_ui_image"]))
+        self.assertEqual(api["ports"], [])  # 9210 is never published: only the UI reaches the API
+        self.assertEqual(ui["ports"], [{"host_port": 9212, "container_port": 9212}])
+        self.assertEqual(self.t["subnet"], "172.16.200.32/28")
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"], ui["stop_grace_period"]),
+                         ("96m", "192m", "30s", None))
+        self.assertEqual((api["depends_on"], ui["depends_on"]), ([], ["happybabytracker-api"]))
+        self.assertEqual((api["healthcheck"], ui["healthcheck"]), (None, {"http": {"port": 9212, "path": "/healthz", "runtime": "node"}}))
+        self.assertEqual((api["needs_sso_issuer"], ui["needs_sso_issuer"]), (False, True))
+        self.assertEqual((api["files"], ui["files"], api["profile"], ui["profile"]), ([], [], None, None))
+
+    def test_the_existing_volume_is_adopted(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_happybabytracker-data", "external": True}])
+        self.assertEqual(self.s["api"]["volumes"], [{"key": "data", "name": "edge_happybabytracker-data", "target": "/data"}])
+        self.assertEqual(self.s["ui"]["volumes"], [])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "happybabytracker"],
+                         [{"tenant": "happybabytracker", "volume": "edge_happybabytracker-data", "file": "happybabytracker.db", "uid": 10001}])
+
+    def test_route_probes_client_and_group(self):
+        paths = ["/login", "/invite/*", "/reset/*", "/account", "/account/link-sso", "/admin/account/link-sso"]
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "happybabytracker"], [{
+            "tenant": "happybabytracker", "name": "ui", "zone": "public", "hostname": f"happybaby.{self.v['public_zone']}",
+            "host_port": 9212, "kind": "proxy", "path": None, "body_limit": None, "strip_sso_cookie": True, "staging_vm": "deny",
+            "flush": False, "general_zone": "happybabytracker_general",
+            "rate_limits": [{"zone": "happybabytracker_login", "like": "login", "methods": ["POST"], "paths": paths},
+                            {"zone": "happybabytracker_login_hourly", "like": "login_hourly", "methods": ["POST"], "paths": paths}]}])
+        self.assertEqual({p["name"]: (p["group"], p["url"], p["status"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("happybabytracker-")},
+                         {"happybabytracker-ui-public": ("public", f"{self.origin}/healthz", 200, 336),
+                          "happybabytracker-api-public": ("public", f"{self.origin}/healthz/api", 200, None)})
+        self.assertIn({"id": "happybabytracker", "kind": "web", "group": "happybabytracker", "redirect_uri": f"{self.origin}/auth/callback",
+                       "key": "authelia_client_secret_happybabytracker_pbkdf2", "groups": False}, self.m["oidc_clients"])
+        self.assertIn("happybabytracker", self.m["sso_groups"])
+        self.assertNotIn("happybabytracker", self.v["sso_groups"])  # the model adds it, once
+
+    def test_sops_keys_keep_their_names(self):
+        self.assertEqual(self.t["secret_keys"], {
+            "internal_api_token": "happybabytracker_internal_api_token", "session_seal_key": "happybabytracker_session_seal_key",
+            "vapid_private_key": "happybabytracker_vapid_private_key", "oidc.web": "authelia_client_secret_happybabytracker"})
+        self.assertIn("authelia_client_secret_happybabytracker", self.m["oidc_pairs"])
+        self.assertFalse([k for k in self.m["owner_secrets"] if k.startswith("happybabytracker_")])  # the env admin was retired
+
+    def test_env_files_hold_exactly_the_contracted_variables(self):
+        env = tenant_model.render(self.t, self.SECRETS, self.v)["env"]
+        self.assertEqual(env["happybabytracker-api"], {
+            "INTERNAL_API_TOKEN": "i" * 48, "PUBLIC_ORIGIN": self.origin, "VAPID_PRIVATE_KEY": "v" * 43,
+            "VAPID_SUBJECT": self.origin, "NPI_SEARCH": "1", "AUTH_MODE": "oidc"})
+        self.assertEqual(env["happybabytracker-ui"], {
+            "INTERNAL_API_TOKEN": "i" * 48, "API_BASE_URL": "http://happybabytracker-api:9210", "ORIGIN": self.origin,
+            "OIDC_ISSUER": f"https://{self.v['authelia_public_hostname']}", "OIDC_CLIENT_ID": "happybabytracker",
+            "OIDC_CLIENT_SECRET": "c" * 64, "SESSION_SEAL_KEY": "s" * 48})
+
+    def test_npi_search_renders_1_or_nothing(self):  # the app accepts only 1 or unset
+        self.assertEqual(self.t["settings"], {"npi_search": True, "auth_mode": "oidc"})
+        env = tenant_model.render(self.with_settings(npi_search=False), self.SECRETS, self.v)["env"]
+        self.assertNotIn("NPI_SEARCH", env["happybabytracker-api"])
+
+    def test_auth_mode_is_one_the_api_accepts(self):
+        for mode in ("local", "oidc", "both"):
+            env = tenant_model.render(self.with_settings(auth_mode=mode), self.SECRETS, self.v)["env"]
+            self.assertEqual(env["happybabytracker-api"]["AUTH_MODE"], mode)
+        for mode in ("", "OIDC", "sso", "both "):
+            with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^happybabytracker: setting auth_mode"):
+                self.with_settings(auth_mode=mode)
+
+    def test_secret_shapes_mirror_the_apps_startup_checks(self):
+        # api/internal/constants MinSecretLen and the UI's SESSION_SEAL_KEY minimum; api/internal/config loadPush.
+        for key in ("happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
+            self.assertEqual(tenant_model.secret_problems(self.t, {**self.SECRETS, key: "x" * 32}, self.v), [])
+            self.assertRegex(" ".join(tenant_model.secret_problems(self.t, {**self.SECRETS, key: "x" * 31}, self.v)), f"{key}.*32")
+        key = "happybabytracker_vapid_private_key"
+        for good in ("A" * 43, "-_" + "z" * 41):
+            self.assertEqual(tenant_model.secret_problems(self.t, {**self.SECRETS, key: good}, self.v), [], good)
+        for bad, reason in (("v" * 42, "pattern"), ("v" * 44, "pattern"), ("v" * 42 + "+", "pattern"), ("v" * 42 + "/", "pattern"),
+                            ("v" * 42 + "=", "pattern"), ("v" * 42 + "'", "pattern"), ("v" * 43 + "\n", "pattern")):
+            problems = " ".join(tenant_model.secret_problems(self.t, {**self.SECRETS, key: bad}, self.v))
+            self.assertRegex(problems, f"{key}.*{reason}", repr(bad))
+            self.assertNotIn(bad.strip(), problems)
+
+
+class LoadVars(unittest.TestCase):
+    def test_resolves_cross_references(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            (d / "a.yml").write_text('domain: example.com\nzone: "public.{{ domain }}"\n')
+            (d / "b.yml").write_text('host: "x.{{ zone }}"\nn: 3\n')
+            self.assertEqual(tenant_model.load_vars(d), {"domain": "example.com", "zone": "public.example.com",
+                                                         "host": "x.public.example.com", "n": 3})
+        finally:
+            shutil.rmtree(d)
+
+
+class ModelHelperCli(unittest.TestCase):
+    def test_writes_the_model_to_an_owner_only_file_and_prints_nothing(self):
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            out = d / "model.json"
+            r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out),
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            self.assertIn("tenants", json.loads(out.read_text())["edge_tenant_model"])
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        finally:
+            shutil.rmtree(d)
+
+    def test_fixtures_beside_the_real_registry(self):  # caddy-routing-test.sh serves both from one Caddyfile
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            out = d / "model.json"
+            r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out), "--beside-real",
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            m = json.loads(out.read_text())["edge_tenant_model"]
+            real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
+            self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
+            self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
+        finally:
+            shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    unittest.main()

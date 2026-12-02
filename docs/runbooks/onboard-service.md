@@ -48,23 +48,28 @@ The DB server is shared, so the tailnet cannot separate databases. `playbooks/db
 machines only: a new service is never added there, and a machine never gets a `*.private` or `*.public` name
 (`CLAUDE.md` rule 8; CI enforces it).
 
-- `<service>.public.<domain>` (internet): an `edge_sites` entry with `zone: public`. Its Caddy handle inside the `*.public` site,
-  and `tls-check` are generated from it (it gets no split-horizon record); add a Gatus probe. Any other name under the zone answers 404.
-- `<service>.private.<domain>` (tailnet-only): four places (EDGE-07) — a hostname var, a `host` handle in the
-  `*.private` site of `Caddyfile.j2`, the name in `_names` (`roles/tailscale/tasks/main.yml`), and a Gatus probe. The zone has no
-  public DNS records; tailnet nodes resolve it through headscale's DNS route for the zone, so a node joined with
-  `--accept-dns=false` cannot resolve it.
+- `<service>.public.<domain>` (internet): a route with `zone: public` of an edge tenant ([Edge tenants](#edge-tenants)), or,
+  for an app on a home VM, an `edge_sites` entry with `zone: public`. Either way its handle in the `*.public` site and its
+  `tls-check` entry are generated, and it gets no split-horizon record. Any other name under the zone answers 404.
+- `<service>.private.<domain>` (tailnet-only): a tenant route with `zone: private` gets its hostname, its handle in the
+  `*.private` site and its split-horizon name from the model, and its Gatus probe from the manifest's `probes`. A core
+  service's name is wired by hand in four places (EDGE-07): a hostname var, a `host` handle in the `*.private` site of
+  `Caddyfile.j2`, the name in `_names` (`roles/tailscale/tasks/main.yml`), and a Gatus probe. The zone has no public DNS
+  records; tailnet nodes resolve it through headscale's DNS route for the zone, so a node joined with `--accept-dns=false`
+  cannot resolve it.
 
 An app that holds a single origin (commsgun's `ORIGIN`, xstockstrat's `APP_URL`) works on one name at a time: serving a second
 name proves DNS, certificate, routing and health only, and login or OAuth move with the origin.
 
-Every public hostname on 443 is an entry in `edge_sites` (`inventories/prod/group_vars/all/main.yml`): its Caddy site, `tls-check`
-and the tailscale split-horizon records are generated from it. `kind: app` is an xstockstrat-style app (MCP and OAuth
-routes; `ui_public` also serves the whole UI; no tailnet bypass), `kind: bearer_mcp` is one path to a local container behind a static key. Gatus probes
-are still written per service. The webhooks ingest is `webhooks.private.<domain>` (`webhooks_ingest_private_hostname`) on 443, one URL for every
-environment: it is the one `*.private` name the staging VM may reach (see `docs/decisions.md`).
+Besides the core's own `hs` and `auth.public`, every public hostname on 443 is an `edge_sites` entry
+(`inventories/prod/group_vars/all/main.yml`) or a tenant's route.
+`edge_sites` holds the home-VM apps: `kind: app` is an xstockstrat-style app (MCP and OAuth routes; `ui_public` also serves
+the whole UI; no tailnet bypass), and their Gatus probes are written by hand. A tenant route of `kind: mcp` is one path (and
+its RFC 9728 metadata) to the tenant's container behind the app's own auth. The webhooks ingest is
+`webhooks.private.<domain>` (the webhooks-mcp tenant's route `ingest`) on 443, one URL for every environment: it is the
+one `*.private` name the staging VM may reach (see `docs/decisions.md`).
 A workload that must send email or SMS needs no route of its own: it POSTs to commsgun's tailnet-only enqueue name
-(`commsgun_enqueue_private_hostname`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
+(the commsgun tenant's route `enqueue`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
 register the app as in `docs/runbooks/commsgun.md` § 2.
 
 A new public hostname with its own certificate also needs three things outside this repo, **all before the deploy**
@@ -92,6 +97,135 @@ in the rule until the next deploy.
 
 The Gatus endpoint named `xstockstrat-staging-ui-vm` is a probe label; it probes the node name, not the public name.
 
+### Edge tenants
+
+A service that runs on the edge is a **tenant**: a manifest, `tenants/<name>/manifest.yml` (what the app is and needs; shape
+`schemas/tenant-manifest.schema.json`), plus an entry in `edge_tenants`, `inventories/prod/group_vars/all/tenants.yml` (where
+and how it runs here; shape `schemas/tenant-registry.schema.json`). `scripts/tenant_model.py` is their only reader
+(EDGE-15): from them the deploy renders the tenant's own Compose project in `/opt/edge/tenants/<name>/` (project `<name>`,
+services `<name>-<service key>`) and its share of the core's Caddy handles, Gatus probes, split-horizon names, Authelia
+client and group, backup lines and `tls-check` entries. No role or template is edited.
+
+**Add one:**
+
+1. **Manifest.** Start from the closest existing one: `tenants/happybabytracker/manifest.yml` (a web UI and an API, SSO,
+   login rate limits, a SQLite backup), `tenants/webhooks-mcp/manifest.yml` (an `mcp` route and a `zone: private` route
+   the staging VM may reach), `tenants/commsgun/manifest.yml` (fixed addresses, secret files, a CLI profile service, a
+   core link). Values are data: `${...}` references (`secret.`, `setting.`, `route.`, `service.`, `oidc.web.`,
+   `platform.sso_issuer`), never Jinja. Every service needs a `mem_limit`; host ports, host paths, capabilities and uid 0
+   cannot be written. Give each secret the `min_length` and `pattern` the app checks at start (EDGE-11), and declare a
+   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no inline
+   flags, `\A`/`\Z`, or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences).
+2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
+   `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
+3. **Registry entry.** `name` (the manifest's), `manifest`, `images` (`<key>: {pin: <variable>}`), a `subnet`: a `/28`
+   inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a `zone` (`public` or `private`),
+   a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not bound by the core). CI also
+   builds the test fixtures beside the real registry, so the subnet and port must be free in both `tenants.yml` and
+   `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`, `extra_secrets`.
+4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
+   for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
+   `scripts/init-secrets-test.py`. Then run them (after `pip install -r requirements.txt`): the model builds the real
+   registry, so an overlap, a taken port, an unknown reference or a forbidden field fails there, naming the tenant and
+   the field.
+5. **Secrets.** Push the branch and open its PR; CI (`scripts/secrets-keys-test.py`) stays red until every key the
+   tenant reads is in `secrets/edge.sops.yaml`. Run **Actions → init-secrets** with `fill_missing` on the PR's branch: it
+   creates the manifest's generated secrets (and the OIDC client pair) and keeps every present key. The `production`
+   approval and branch restriction, and what to read before approving, are in `docs/runbooks/commsgun.md` § 2, step 3.
+   Then add each `source: owner` secret with `sops set` on the same branch (`secrets/README.md`).
+6. **Merge**, run **Actions → deploy** (`tailnet`), then **Actions → verify**. Check the tenant's Gatus endpoints
+   (`<name>-<probe name>`) on `status.private.<domain>` and its log with
+   `sudo docker compose -f /opt/edge/tenants/<name>/compose.yml logs`.
+
+**What the deploy does with it:**
+
+- **Pre-flight.** A tenant with no directory on the edge yet (its first deploy, a move out of the core, a rebuilt edge)
+  has its secrets checked before any role changes the edge: a secret that is missing, too short, off its pattern or
+  schema, or holding a character an env file cannot carry stops the deploy there, naming the tenant and the keys, never
+  a value. A first deploy that failed after creating the tenant's directory counts as deployed on the re-run, so then
+  only that tenant fails.
+- **Failure isolation.** Once deployed, each tenant runs alone: a secret problem, or an image that does not start or is
+  not healthy within 300 s, fails only that tenant. The core, the other tenants and the later roles (monitoring, backup)
+  still converge, and the play then fails at its end with `Tenants that failed to deploy: <name>…` (followed by the keys
+  at fault for a secret problem). Fix and re-run.
+- `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
+  when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
+  holds no data, so restore it from the backup.
+
+**Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
+`docs/versions.md` rows (rule 4) and its `bump-*` workflow, its runbook and its rows in `CLAUDE.md` and `README.md`, and
+the step 4 test entries; then deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
+`-f <its compose file>` when there is one, from a fixed working directory) for each directory under `/opt/edge/tenants/`
+whose name is not a registered tenant, then removes the directory. The directory's name always names the project,
+never the file's own `name:`. Its volumes stay, and so do its keys in `secrets/edge.sops.yaml` until you `sops unset`
+them. A leftover directory whose name is not a valid tenant name (lowercase letters, digits and `-`, the registry's
+pattern; `OK` and `ok.bak` are not) stops the deploy before anything is stopped or removed, naming it: remove it by hand
+(`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
+
+**Roll back a move out of the core** (happybabytracker, pull request #182, merge commit `3d70d4e`; webhooks-mcp, #183,
+`fe4e7ca`; commsgun, #185, `4a851eb`).
+
+What holds whatever you do: the data is on the adopted volume (`edge_happybabytracker-data`, `edge_webhooks-data`,
+`edge_commsgun-data`) throughout, and neither a move nor a rollback removes or recreates it; a departed tenant is
+brought down without `-v`, and the core starts the service on the same volume.
+
+**Fix forward first.** A tenant that fails deploys alone: the core and the other tenants still converge, and the play
+names it at the end. A bad image is rolled back by reverting the tenant's last pin bump (its `bump-*` pull request: the
+pin lines in `versions.yml` and the row in `docs/versions.md`, so `git revert -m 1 <merge>`), which applies cleanly
+while it is the latest bump of that image (checked 2026-12-02: `git revert -m 1 4bafb02`, happybabytracker's bump #184,
+applies cleanly on top of the stage 1 clean-up). A secret or setting fault is fixed in SOPS, the registry or the
+manifest. Move a service back only when the tenant path itself cannot run it and no forward fix is at hand.
+
+**Moving back** takes hand work. Each move's pull request added one-time settings that removed what the core left
+behind: the registry's `retire_paths` (the service's hand-wired env directory, all three) and `retire_networks` (the
+core's network for the service: `edge_happybabytracker`, `edge_commsgun`; webhooks-mcp was on the core's default
+network, which stays), and for commsgun a stack task removing Authelia's CA under its old name,
+`certs/commsgun-smtp-ca.crt`. A later clean-up removed them with the code that read them (the tenant role's tasks, the
+model, the schema keys, which the schema now refuses). Find it by content, whatever the merge style:
+`git log -S retire_networks --oneline -- schemas/tenant-registry.schema.json` (the newest commit; its title was
+"refactor(tenant): drop the migrations' one-time retire settings and the old CA name"). Going back is one deploy; going
+out again afterwards is two more, in order:
+
+1. **Back to the core.** On a branch, revert the clean-up as one commit (`git revert <clean-up commit>`; it applied
+   cleanly on 2026-12-02), then the move as another (`git revert -m 1 <merge>`: the moves are merge commits). The
+   move's revert conflicts for all three, because later work built on each move (tested 2026-12-02; the files are
+   listed below and in the tenant's runbook). Resolve each conflict toward the service's pre-move wiring in the core
+   (`git show <merge>^1:<path>` shows it) plus today's version of everything else; keep the other tenants' registry
+   entries as they are after the clean-up's revert. The branch must pass `ci` before a deploy. Then deploy: the tenant
+   leaves the registry, so it is stopped as above before the core's "Start the stack" starts the services again on the
+   same volume, and recreates the env directory and (happybabytracker, commsgun) the network. The other tenants'
+   restored entries find nothing to remove. The clean-up is reverted here, not later, so that step 2 is a plain revert:
+   without it the schema refuses the move's registry entry and the deploy stops at the model. Then the tenant's
+   runbook's own manual step, if any (`docs/runbooks/commsgun.md` § 11).
+2. **Out again.** Revert step 1's move-revert commit only, so the move returns with its one-time settings (and, for
+   commsgun, the CA task) while the code that reads them is still present; check it passes `ci`; deploy. The core drops
+   the services but keeps their network (happybabytracker, commsgun), which Compose `up` does not remove; the tenant's
+   deploy removes it before the tenant starts, then the env directory once the tenant is healthy, and the stack removes
+   commsgun's old CA file. Re-applying the clean-up in this same deploy would leave all three behind; for commsgun it
+   fails the move, since the core's `edge_commsgun` holds the subnet its tenant takes (172.16.200.0/28) and the
+   tenant's network then overlaps it.
+3. **Clean up again**, in a later pull request once step 2's deploy is verified: revert step 1's clean-up-revert commit;
+   deploy. Its tasks are then no-ops, as they were the first time.
+
+Files where the move's revert conflicted on 2026-12-02 (after the clean-up's revert, on top of the stage 1 clean-up):
+- happybabytracker (#182): `.github/workflows/ci.yml`, `docs/context-constitution.md`, `docs/runbooks/happybabytracker.md`,
+  `docs/runbooks/sso.md`, `inventories/prod/group_vars/all/main.yml`, `inventories/prod/group_vars/all/tenants.yml`,
+  `roles/backup/tasks/main.yml`, `roles/backup/templates/edge-backup.sh.j2`, `roles/stack/tasks/main.yml`,
+  `roles/stack/templates/Caddyfile.j2`, `roles/stack/templates/compose.yml.j2`, `roles/stack/templates/gatus-config.yaml.j2`,
+  `scripts/authelia-config-test.py`, `scripts/edge-backup-test.py`, `scripts/init_secrets.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`.
+- webhooks-mcp (#183): `.github/workflows/ci.yml`, `CLAUDE.md`, `docs/context-constitution-findings.md`,
+  `docs/context-constitution.md`, `docs/decisions.md`, `docs/runbooks/onboard-service.md`,
+  `inventories/prod/group_vars/all/main.yml`, `inventories/prod/group_vars/all/tenants.yml`, `roles/stack/tasks/main.yml`,
+  `roles/stack/templates/compose.yml.j2`, `roles/stack/templates/gatus-config.yaml.j2`, `roles/tailscale/tasks/main.yml`,
+  `scripts/authelia-config-test.py`, `scripts/caddy-routing-test.sh`, `scripts/portal-zones-test.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`.
+- commsgun (#185): `CLAUDE.md`, `README.md`, `docs/context-constitution-findings.md`, `docs/context-constitution.md`,
+  `docs/runbooks/commsgun.md`, `docs/runbooks/onboard-service.md`, `roles/tenant/tasks/preflight.yml` (deleted by the
+  revert, changed since: keep it), `scripts/authelia-config-test.py`, `scripts/sso-stack-test.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`. #185 also brought
+  the secrets pre-flight and the check of Authelia's SMTP password; keep both as they are today.
+
 ## 5. SSO (only if people log in)
 
 The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 there is the contract the app implements
@@ -100,16 +234,25 @@ The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 t
 1. **App side.** It speaks plain OIDC (or, for an MCP server, validates JWTs against JWKS with an audience) and defaults to
    `AUTH_MODE=local`, so its repo runs without Authelia; the homelab sets `oidc`. Third-party software that has no OIDC may
    use Caddy `forward_auth` instead; our own apps never do.
-2. **Authelia.** An `authelia_oidc_clients` entry in `inventories/prod/group_vars/all/main.yml`: `kind: web` (confidential,
-   `client_secret_basic` + PKCE; `redirect_uri` and `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (public PKCE,
-   both Claude.ai callbacks; `audience` and `scopes`), with its `group`. Add that group to `sso_groups` (each group but
-   `sso_people` is an authorization policy of that name). For a confidential client also add its key to
-   `init_secrets.OIDC_CLIENT_KEYS` and run **init-secrets** with `fill_missing` on the branch (`docs/runbooks/commsgun.md` § 2,
-   step 3), which creates the secret and its `_pbkdf2` hash as a pair. Extend the client table in `scripts/authelia-config-test.py`.
-3. **Edge.** A `*.public` name, `extra_hosts: auth.public.<domain>:host-gateway` if it runs on the edge, `authelia_session`
-   stripped before it (the `edge_sites` upstreams already do; a hand-written handle copies their `header_up Cookie` line),
-   Caddy login limits on its local-login POST (local login is off in steady state: `AUTH_MODE=oidc`), token-path redaction
-   if its URL paths carry tokens (the `*.public` and `*.private` logs already drop every query, `Referer` and `Location`), a
-   Gatus probe, and its database in the edge backup if it holds identities.
-4. **People.** The deploy creates the group in lldap (step 2's `sso_groups`); add each person to it in lldap's
-   UI, and each person links in the app (`sso.md` § 5), with the app in `both` for that window.
+2. **Authelia.** An edge tenant declares its client in the manifest's `oidc`: `client: web` (confidential, client id
+   `<tenant>`, a `redirect_path` on one of its routes) or `client: mcp` (public PKCE, both Claude.ai callbacks, client id
+   `<tenant>-<name>`, its route as audience, `scopes`, optional `access_token`/`refresh_token` lifespans), and `groups: true`
+   on a client that needs the person's groups (the `groups` claim: `sso.md` § 1). A top-level `roles` list makes one lldap
+   group `<tenant>-<role>` per role, the app's role assignments; a name another group already has (a tenant `a-b` and
+   role `b` of tenant `a`, or a core group) is refused, naming both. The model adds
+   the client, the group and authorization policy `<tenant>`, and for a web client the pair `authelia_client_secret_<tenant>`
+   (plain and `_pbkdf2`), which **init-secrets** `fill_missing` creates ([Edge tenants](#edge-tenants), step 5). Any other
+   app: an `authelia_oidc_clients` entry in `inventories/prod/group_vars/all/main.yml`, `kind: web` (`redirect_uri` and
+   `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`), with its `group`, which goes in
+   `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's key also goes in
+   `CORE_OIDC_CLIENT_KEYS` in `scripts/init_secrets.py`, and **init-secrets** `fill_missing` on the branch creates the
+   pair. Either way, extend the client table in `scripts/authelia-config-test.py`.
+3. **Edge.** A `*.public` name. A tenant service sets `needs_sso_issuer: true` (`auth.public.<domain>` at `host-gateway`)
+   and its route `strip_sso_cookie: true` (drops `authelia_session` before the app; the `edge_sites` upstreams do it
+   already, and a hand-written handle copies their `header_up Cookie` line). Caddy login limits on its local-login POST
+   (a tenant route's `rate_limits`; local login is off in steady state: `AUTH_MODE=oidc`), token-path redaction if its
+   URL paths carry tokens (the `*.public` and `*.private` logs already drop every query, `Referer` and `Location`), a Gatus
+   probe, and its database in the edge backup if it holds identities (a tenant's `backup`).
+4. **People.** The deploy creates the group in lldap (step 2's group); add each person to it in lldap's
+   UI, and each person links in the app (`sso.md` § 5), with the app in `both` for that window. A tenant with `roles`
+   needs no link: add the person to the tenant's group and to a role group (`sso.md` § 1).

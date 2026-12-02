@@ -1,6 +1,6 @@
 # Authelia SSO — re-spec (2026-11-23)
 
-Status: **design approved by the owner, not deployed.** It re-specs the 2026-11-15 design against `main` at `c06667e` and
+Status: **program closed 2026-12-01: P0–P2 and P4–P6 done, P3 (xstockstrat prod) deferred (§ 10).** It re-specs the 2026-11-15 design against `main` at `c06667e` and
 the app repos at xstockstrat `6ce536f`, webhooks-mcp `c9be704`, commsgun `017db3e`, happybabytracker `d3820ab`, after two
 adversarial reviews. Summaries live in `docs/decisions.md` § "SSO is Authelia" and `docs/runbooks/sso.md`; this file is the
 full record. Open: § 12.
@@ -130,7 +130,8 @@ full record. Open: § 12.
   `authelia_general`.
 - `authelia_session` (scoped to `public.<domain>`) stripped by `header_up Cookie` before every app upstream.
 - Logs on the auth host and the newly public apps: query, `Referer` and `Location` dropped, token path segments
-  (`/invite/<token>`, `/reset/<token>`) redacted, as the `*.private` logger does.
+  (`/invite/<token>`, `/reset/<token>`) rewritten to `/invite/` and `/reset/` by Caddy's `*.public` file and stderr loggers (the
+  `*.private` logger never redacted paths; corrected at P6).
 - Local login POSTs (commsgun, happybabytracker, xstockstrat `POST /api/auth/login`) are public, behind `<site>_login` and
   `<site>_login_hourly` zones like xstockstrat's today; the app refuses them unless its mode is `local` or `both`.
 - **Every browser POST that takes a password** sits behind the same two zones (owner, 2026-11-24; a cutover gate: the zone
@@ -205,7 +206,8 @@ scope (`xstockstrat.*`, `webhooks-mcp`), so CI passes on exit 0 and does not fai
 ### 4.9 Monitoring
 - **P1:** `authelia-public` (`/api/health`) and `authelia-discovery` (exact `issuer`, non-empty JWKS) through 1.1.1.1;
   `lldap-private` (its UI's health through the private name); `verify.yml` cases for the new hosts.
-- **P5:** a TCP probe on the SMTP listener's fixed `authelia-smtp` address (§ 9); the commsgun probes move to the public name.
+- **P5:** a STARTTLS probe on the SMTP listener's fixed `authelia-smtp` address (§ 9; Gatus `commsgun-smtp`: connected, certificate
+  more than 30 days from expiry; amended from a TCP probe, owner Q5 2026-11-29); the commsgun probes move to the public name.
 - **P6:** the happybabytracker probes move to the public name.
 
 ### 4.10 lldap (user store)
@@ -231,7 +233,7 @@ scope (`xstockstrat.*`, `webhooks-mcp`), so CI passes on exit 0 and does not fai
 Access tokens are JWTs that webhooks-mcp checks offline until they expire, and a refresh survives a group removal (S4).
 Decided: **C**. The `webhooks-mcp-claude` client's access tokens live **5 min** (an Authelia custom lifespan for that
 client only); revoking webhooks-mcp means removing `david_claude` from `sso_people`, which stops its refresh (S24), so
-access ends within 5 min. `david_claude` holds only the `webhooks-mcp` group, so that removal revokes nothing else.
+access ends within 6 min (the 5 min token plus the verifier's 60 s grace; owner, 2026-11-29). `david_claude` holds only the `webhooks-mcp` group, so that removal revokes nothing else.
 Removing only the `webhooks-mcp` group does not end access and is not the procedure.
 
 Rejected, A (S27, 2026-11-27): Authelia's bearer check (`/api/authz/forward-auth`) refuses a removed person at once, but
@@ -282,7 +284,7 @@ The admin creates them in lldap's UI, each with a unique email (`natalia` in P6,
   re-enrolment happens with the admin present (once no device is registered, the emailed code alone would suffice).
 - **Offboard:** remove `sso_people` and the app groups in lldap's UI (no login, no reset); in each app disable the user
   (ends sessions) and refuse that `(iss, sub)`; webhooks-mcp has no app account (decision 16 as amended), so its access ends
-  within 5 min of the `sso_people` removal (§ 4.11); clear `sso-sub` and leave the Authelia identifier (4.39.28 has no
+  within 6 min of the `sso_people` removal (§ 4.11); clear `sso-sub` and leave the Authelia identifier (4.39.28 has no
   delete; harmless, § 4.7; owner, 2026-11-27).
   S24 shows whether a removed person's refresh token fails; if not, the app-side refusal is what stops them.
   happybabytracker's disable (and an admin unlink) also deletes the parent's push subscriptions and ntfy topic; until the
@@ -313,9 +315,9 @@ existing logins unaffected. Sender `auth@<domain>` (a `commsgun_senders` entry);
 | P1 edge infra | P0 | Memory check (§ 6); `ci` green incl. routing cases (§ 4.3) and config validation; deploy; verify; the P1 Gatus probes (§ 4.9) green; backup + drill include `authelia-data`, `lldap-data`, `commsgun-data`; a person created in lldap's UI resets their password and logs in, and the next deploy copies their `sub` into lldap; a `sub` survives an Authelia DB wipe and redeploy (restored from lldap), and a mismatched one fails the deploy; S1, S5, S7, S15 and S18 recorded against the deployed portal |
 | P2 xstockstrat-staging | 345 amended + shipped; people created in lldap (P1); before `both`, 345's design § 6 gates: the § 4.3 confirm zone, S17 (fresh `auth_time`), the web client's scopes and claims policy (§ 4.6), the seed row's password | In `both`: `david` signs in with password, links, then by SSO; with Authelia stopped, password login still works. Then `oidc`: the Claude.ai connector connects, lists tools, and still work after > 2 h idle; an unlinked SSO user is refused on web and MCP; switching to `local` without a login rehearsed. **Done 2026-11-29** (§ 11 P2 record) |
 | P3 xstockstrat prod | P2 | Same checks on prod. **Deferred** (owner, 2026-11-29): no prod bring-up is planned; the confirm zone and the prod clients are already in place |
-| P4 webhooks-mcp | C1/C4 amended + shipped | In `static+oauth` both kinds of client work; then `oauth`: unauthenticated `POST /mcp` → 401 with `resource_metadata`; wrong audience → 401; a token without the `webhooks-mcp` scope → 403; a person removed from `sso_people` is refused within 5 min (§ 4.11) |
-| P5 commsgun | change shipped; threat-model pass (commsgun § 13 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | S16 against the real listener; the P5 Gatus probes green; a reset email arrives through the SMTP listener over STARTTLS; SSO login completes; a person outside `commsgun` refused; in `both` with Authelia stopped the local login works; disabling a user ends their session; old private name 404 |
-| P6 happybabytracker | create `natalia` in lldap (§ 7 groups); change shipped; threat-model pass (happybabytracker § 18 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | the P6 Gatus probes green; `natalia` redeems an invite by SSO and lands on her kids; `david` links his parent row; `david_admin` reaches the admin area by SSO; in `both` with Authelia stopped the local admin login works; an outsider is refused |
+| P4 webhooks-mcp | C1/C4 amended + shipped | In `static+oauth` both kinds of client work; then `oauth`: unauthenticated `POST /mcp` → 401 with `resource_metadata`; wrong audience → 401; a token without the `webhooks-mcp` scope → 403; a person removed from `sso_people` is refused within 6 min (§ 4.11; was 5 min, amended 2026-11-30 per the owner's 2026-11-29 answer: 5 min token plus the 60 s grace). **Done 2026-11-30** (§ 11 P4 record); the static key retired (PR C #158, 2026-11-30; its SOPS value removed in #172) |
+| P5 commsgun | change shipped; threat-model pass (commsgun § 13 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | S16 against the real listener; the P5 Gatus probes green; a reset email arrives through the SMTP listener over STARTTLS; SSO login completes; a person outside `commsgun` refused; in `both` with Authelia stopped the local login works; disabling a user ends their session; old private name 404 **Done 2026-12-01** (§ 11 P5 record) |
+| P6 happybabytracker | create `natalia` in lldap (§ 7 groups); change shipped; threat-model pass (happybabytracker § 18 accepted by the owner, 2026-11-27); § 4.3 login zones deployed | the P6 Gatus probes green; `natalia` redeems an invite by SSO and lands on her kids; `david` links his parent row; `david_admin` reaches the admin area by SSO; in `both` with Authelia stopped the local admin login works; an outsider is refused **Done 2026-12-01** (§ 11 P6 record) |
 
 ## 11. Spike items
 - **S1** `resource` parameter accepted. **S2** JWT access tokens with scopes (`scp` array on v4.39.28, 345 spike (b)) and `aud`. **S3** custom scopes. **S4** group re-check on
@@ -417,10 +419,83 @@ No `sub`, email, address or token is recorded: "equal" means the values matched,
 | `local` rehearsal | `set-auth-mode local` without an app login: password form back, built-in AS metadata `200`; `set-auth-mode oidc`: `404` again, SSO only. The old DCR connector removed | Pass. Staging stays in `oidc` |
 | Notes | No connection reset from the home router was reported in any step (all checks sequential) | — |
 
+**P4 record (2026-11-30, edge, homelab-edge `main` after #156 `0b7f489`; plan
+`docs/superpowers/plans/2026-11-29-authelia-sso-p4.md`).** No `sub`, email, address, token or code is recorded.
+"Owner" marks a result the owner reported or signed off without the session seeing its output.
+
+| Check | Observed | Consequence |
+|---|---|---|
+| Gate | webhooks-mcp #17 (`b591e48`): GHCR's tags `b591e488…` and `main` both resolve to `sha256:919c35d1…`, the pin in `versions.yml` since `c5e4adb`; deploy #81 contains it. Running in `static` until PR A | No new digest, no `versions.yml` change |
+| PR A (#154) | Routing test RED on the test-only commit (run 46312480866: `webhooks MCP protected resource metadata` got `404`; its config test failed on `extra_hosts`), GREEN on `a672c1a` (run 46312859021, every job). Deployed from the branch (deploy #82, verify #72, 00:15Z), merged 01:41Z, then deploy #83 from `main` | `webhooks_mcp_auth_mode` drives the env file (C4); `extra_hosts` set; the metadata path proxied |
+| Container, from inside it | `AUTH_MODE` `static+oauth`, `OAUTH_ISSUER` the portal (no trailing slash), `OAUTH_RESOURCE` the `/mcp` URL, `MCP_AUTH_KEY` present; the discovery document via `host-gateway`: `issuer_equal True`, `jwks_same_origin True` | S18 from the webhooks-mcp container itself |
+| Public checks | Unauthenticated `POST /mcp` → `401` with `www-authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`; that route → `{resource, authorization_servers: [the portal], scopes_supported: [webhooks-mcp]}`; the root metadata path, `/mcpx` and `oauth-authorization-server` → `404` | C1 holds; Gatus' `401` probe unchanged (Assumption 5) |
+| Real token (owner skipped the pinned-verifier pre-flight, Task 1 Step 2) | A `webhooks-mcp-claude` token as `david_claude` (manual PKCE): header `RS256`, `at+jwt`, a `kid`; `iss` the portal, `aud` exactly the `/mcp` URL, `scp` `[webhooks-mcp, offline_access]`, `ttl` 300, a refresh token | S2 holds on the deployed client; the 5 min lifetime is confirmed |
+| `static+oauth`, the connector | Added as `david_claude`: Authelia authorization and token exchange `200`, then `Claude-User` `POST /mcp` `200`; the old static connector removed. Only Claude.ai used `MCP_AUTH_KEY` (owner). The static-key half was not exercised by the session | A real Authelia token is accepted by the app |
+| Refresh | `POST /api/oidc/token` `200` about every 4 min 57 s while the connector is in use, each followed by `/mcp` `200`; no authorization or consent line after the first sign-in. The 15 min idle call of the session coincided with a reconnect, so it is not a clean idle check | Refresh works; the idle form is not isolated |
+| PR B (#156) | RED run 46337463100 (`'static+oauth' != 'oauth'`), GREEN run 46337744241 on `d15c557`. Merged 01:59:54Z; deploy #84 `main` 02:00:16–02:07:35Z, green. `/mcp` answered `502` for about 3 s (02:05:46–49Z) while the container was recreated | `oauth`: no `MCP_AUTH_KEY` line; a brief outage per deploy |
+| `oauth` refusals | Unauthenticated `401` with `resource_metadata` (session). Wrong audience, no `webhooks-mcp` scope and the old static key: signed off by the owner; the session saw no output. The app's refusal counts for the 30 min before the last pull: `reason=invalid` 8, `reason=missing` 19, `reason=scope` 0 | The `403` (scope) refusal is not shown in the counts; the owner's sign-off stands in for it |
+| Removal from `sso_people` | `david_claude` removed about 02:46Z. A connector call at 02:49:26Z (token from 02:44:31Z) `200`; then the refresh `500` (02:49:28, 02:52:22, 02:54:25Z) and every later `Claude-User` `/mcp` `401`; the tool error was `Service Unavailable` (Claude.ai's rendering of the failed refresh). A refresh with the saved token after the removal: `500` (S24 on the edge) | Access ended with the last token, about 3½ min after the removal (within the 6 min bound: 5 min token plus the 60 s grace); no new token could be minted |
+| Restore | `david_claude` re-added: the refresh `200` at 02:56:47Z with no new authorization, then `/mcp` `200`; the next call worked | A re-add recovers the old refresh token with no reconnect |
+| Expiry | A fresh token, `/mcp` at +0 s `200`, +330 s `200`, +400 s `401` (token issue time not captured) | The app enforces `exp` with its 60 s grace |
+| Open observation | Two `Claude-User` calls returned `200` well after the connector's last logged token should have expired plus the 60 s grace (01:41:33Z, 02:54:24Z), each followed by a refresh. The expiry test above refused an expired token, so these were probably another valid token | Unexplained; no defect shown |
+| Not run | The live `503` (`issuer unavailable`, Q18) | Covered by webhooks-mcp's CI |
+| After the record | PR C (#158): `webhooks_mcp_auth_key` out of the template and `init_secrets.py`, deployed in #85; its SOPS value removed in #172. webhooks-mcp #18 (`85e773e`): its design spec says 6.7 is built and running in `oauth`. The image bump #165 (`sha256:a06d19e9…`, source `85e773e`), deploy #86; on 2026-12-01 a connector call (`list_event_names`) answered normally | P4 closed: no static key anywhere; rollback needs a new key (Q16) |
+
+**P5 record (2026-11-30/12-01, edge, homelab-edge `main` after #162 `5162c79`, #167 `8910276` and #168 `eed36db`; plan
+`docs/superpowers/plans/2026-11-29-authelia-sso-p5.md`).** No `sub`, email, address, token, code or link is recorded.
+"Owner" marks a result the owner reported without the session seeing its output.
+
+| Check | Observed | Consequence |
+|---|---|---|
+| CI (Tasks 4–9, #162) | Each task RED on a test-only commit, then GREEN; Task 8 RED run 46366432957 (`lint`, 3 failures), GREEN run 46366669367. Task 6 test 0 with `gw_priority` removed (`979c88f`, run 46363134725): `sso` failed, the `127.0.0.1:9200` publish reset on the `authelia-smtp` endpoint; with it, green. S16 in CI: a real Authelia reset mail over STARTTLS with the edge CA, reply 250 | `gw_priority: 1` on `commsgun` is required (Assumption 6); the fallback was not needed |
+| Task 10 (baseline) | Skipped: deploy #86 ran before the one-hour log baseline and the queue count. Before it, `edge_commsgun` was Docker's `172.19.0.0/16`, and nothing on the droplet used `172.16.200.0/27` | Not run; Task 11 Step 6 proves the listener directly |
+| Deploy #86 (`local`) | Green. `edge_commsgun 172.16.200.0/28` (`ip_range` `/29`), `edge_authelia-smtp 172.16.200.16/28` (`/29`); commsgun-api `.10` and `.26`, commsgun-ui only on `commsgun`, Authelia on `authelia` and `authelia-smtp`; listeners enqueue `.10:9200`, admin `.10:9201`, smtp `.26:9203`; `127.0.0.1:9200` and `.10:9201` `/healthz` ok. commsgun-api started twice (05:12:53, 05:13:29Z, `restarts=0`), Authelia twice (05:12:55, 05:13:34Z): the first-deploy TLS and CA hash restarts. Enqueue route 05:10–05:15Z: 10 `200`, 2 `502`; no alert. Verify #74 green (both jobs) | A first deploy restarts each twice; later deploys only on a certificate change |
+| Back-channel (S18 after the pin) | From commsgun-ui: issuer exact, `jwks_uri` the portal's `/jwks.json` | `extra_hosts` survives the network move |
+| S16 on the deployed listener | Before TLS: no `AUTH` offered, `MAIL` → `530`; `openssl s_client -starttls smtp` with the edge CA and `smtp.commsgun.invalid`: `Verify return code: 0 (ok)`, TLSv1.3 | STARTTLS and the private CA hold on the edge |
+| Reset email | Arrived about 05:18Z from the Q12 sender; `smtp session` `starttls` then `authenticated`, app `authelia`, `queued 1`, `refused 0`, `defects 0`, `last_reply 250`; no Authelia notifier error; shown as Sent under `authelia` (owner) | Authelia mails through commsgun (§ 9) |
+| Probe traffic | Gatus `commsgun-smtp` logs `starttls` each minute and a `no_auth` line about 57–60 s later (it never sends `QUIT`; the session ends at the idle timeout) | Harmless; each probe holds one connection for about a minute |
+| Dashboard and login zone | Owner, off the tailnet: `POST /login` ×6 → `400`×5, `429`; the next burst in the same minute all `429`. Overview rendered; no Link form in `local` (owner) | The login zone holds on the public name |
+| Old private name | From the Mac on the tailnet: no address, then `404` | EDGE-07 undone cleanly |
+| CLI | `commsgun-admin admin enable nosuchuser` → `no such user`, exit 1 | The no-network CLI service works |
+| `both` (#167, deploy #87) | Unauthenticated link POST → `303 …/login?next=%2Fauth%2Flink`; link → `linked` (S17 on commsgun); a second link → `already_linked` (API `409`); SSO login as `admin`; login page shows both forms | Pass |
+| Outsider | `david` was in `commsgun`: Authelia issued a code, the dashboard refused `not_linked` (API `403`). After his removal: Authelia `access_denied`, UI reason `token` | The group policy and the dashboard's link check each hold |
+| Authelia stopped (`both`) | About 2 min: the password login worked, SSO → `?sso=unavailable` (`sso start failed` ×2); the `authelia-*` probes went red then green; no ntfy alert | Pass |
+| `oidc` (#168, deploy #89) | Deploy #88 failed at `pgbackrest_repo` "PGDG apt key" (TLS handshake timeout to the PGDG key host), unrelated; #89 green. Only SSO offered; password POSTs → "Password sign-in is turned off" (API `sessions_local` `403`); the password session kept open from `both` → `/login` at its next request (API `session` `401`) | Pass |
+| Disable and enable | `admin disable admin` exit 0: the open SSO session → `/login` (`401`), SSO refused `not_linked` (`403`); `admin enable admin`: SSO login lands in the app (owner) | Revocation per user works (Q15) |
+| Verify after `oidc` | Verify #75 on `eed36db`: `external` green (the public dashboard, its login limit, the old private name not public); `tailnet` green after the owner's approval; the run completed green | The tailnet 404 for the old name is proven by verify and by hand (above) |
+| Logs | Every `admin api call failed` line in the window maps to a deliberate refusal above (`409`, `403`, `401`); no 5xx, no `defects` | commsgun-ui logs expected refusals at `error`; read them against the steps, not as a zero count |
+| Follow-ups | commsgun: the Link form shows to password sessions after linking (cosmetic); Q17 diagnostics issue (owner). Edge: Q16 `ADMIN_PASSWORD` retirement PR; the PGDG key is fetched on every deploy, unpinned | Not P5 blockers |
+| Notes | No connection reset from the home router was reported in any step | — |
+
+**P6 record (2026-12-01, edge, homelab-edge `main` after #163 `356fc61`, #173 `c523b18`, #174 `ce39350` and #175 `73e13f7`; plan
+`docs/superpowers/plans/2026-11-29-authelia-sso-p6.md`).** No `sub`, email, address, token, code or link is recorded.
+"Owner" marks a result the owner reported without the session seeing its output.
+
+| Check | Observed | Consequence |
+|---|---|---|
+| Gates | SSO shipped in happybabytracker #33, image `ce4edff` deployed since deploy #75 (in `local`); the runbook change (#135) merged before that bump (#143); threat model § 18 accepted 2026-11-27 | Met before any edge change |
+| CI (#163, #173) | Each task RED on a test-only commit, then GREEN. #163: `secrets` failed only on the missing seal key. #173 Task 2: every new happybaby routing case failed, 178 others passed; GREEN after one test fix (a 502 reaches stderr through `http.log.error.public_zone`, not `http.handlers.reverse_proxy`). Task 3: `lint` failed at the Gatus test; GREEN with the pinned images started on the rendered env in `local`, `oidc` and `both` (`/healthz`, `/healthz/api` 200; 15 tests, 101 s) | The `${1}` log regexp works on the pinned Caddy (Assumption 4); `multi_regexp` not needed. The image-start test was never seen RED in CI (the job stopped earlier) |
+| Seal key | `init-secrets` `fill_missing` on `main` (`a64195e`); the value is 48 characters (owner) | — |
+| Deploy #90 (`both`, #173) | Green. Both images on the pins, the UI healthy, no start-up refusal; import warning present; `api.env` `AUTH_MODE='both'`; `ui.env` holds exactly `INTERNAL_API_TOKEN`, `API_BASE_URL`, `ORIGIN`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `SESSION_SEAL_KEY`; the deployed client as § 4.6. From inside the UI container: issuer and `jwks_uri` origin exact. Verify #76 green | `extra_hosts` and the relying-party env as designed |
+| Public name and zones | From one off-tailnet IP: `/healthz`, `/healthz/api`, `/login` 200; one POST to each of the six password routes → `400 404 400 200 200 429` | One counter over the six routes |
+| Redaction | A canary `/invite/…` request logged as `"uri":"/invite/"`; canary count 0 in `public.access.log` and in Caddy's compose log | Token paths never reach the logs (§ 4.3) |
+| Old private name | From the tailnet with `--resolve` to the edge: `404`; Gatus has only the `-public` probes, green | EDGE-07 undone cleanly |
+| Admin | The SOPS admin username and password still worked (no `reset-password` since the import) | — |
+| `natalia` | Created in lldap (groups `sso_people`, `happybabytracker`); her reset email arrived through commsgun's SMTP listener; she enrolled with the admin present. The admin created her parent; she redeemed the invite **by SSO** in `both` (consent: `openid`, `profile`); after `david`'s guardian grant she lands on Dana | Pass: redeems by SSO and lands on her kid. The grant came after the redemption, not before (Q12) |
+| Links | `david` → parent `davcs86` and `david_admin` → admin `davcs86_admin`, each after a forced re-authentication; then SSO lands on Dana and on Parents. Link SSO afterwards shows "linked", no form. A first attempt from a mixed browser profile offered `david_admin` → parent `davcs86`: Confirm refused, "already linked" (UI `already_linked`) | The cross-table uniqueness holds (hbt spec 5.5); one browser profile per account matters (decision 24) |
+| Unlinked refusal | `natalia` redeemed before the planned check, so `david_claude` was added to the group for the test: Authelia issued a code, the app refused (UI `not_linked`); then removed | Outsider in the group refused |
+| Authelia stopped (`both`) | 08:54:52–08:57:28Z (2 min 36 s, over the 2 min target): the admin password login landed on Parents; SSO built its redirect from the cached discovery and the portal answered `502`; only the `authelia-*` probes alerted (owner). After `start`, health `200` at 08:57:57Z, "Startup complete" at 08:57:29Z | Pass. The app's own "unavailable" page shows only before its first discovery; with a warm cache the browser meets the portal's 502 |
+| Push | `david` re-enabled push on the new origin and deleted the old device (owner) | Origin move done for the one existing parent device |
+| Deploy #91 | Sub reconcile `copied_to_lldap: [natalia]`, `mismatched: []`; health `pass`. Dispatched from `claude/sso-p6-docs` (`61f08fb`), the same tree #174 merged a minute later | Future deploys run from `main` |
+| `oidc` (#175, deploy #92) | Deploy #92 on `main` green, reconcile `mismatched: []`, health `pass`; the post-switch checks (only SSO offered, `david_claude` outside the group refused, the three accounts sign in by SSO) passed (owner) | Steady state `oidc` |
+| Follow-ups | `sso-stack-test.py`'s 120 s start bound failed once on #174 (148 s; 67–71 s on the 11 runs before) and needed a manual re-run; `README.md` still lists commsgun under `*.private` (P5 drift); verify not yet run after `oidc`; the app-repo smoke test of real images with SSO (Q16c) and the app-spec drift (Q20b) left to the owner | Not P6 blockers |
+| Notes | No connection reset from the home router was reported in any step | — |
+
 ## 12. Open
 
-- `david`, `david_admin` and `david_claude` were created in lldap during P1; `natalia` is deferred to P6 (owner,
-  2026-11-28) and is created before her invite.
+- None. `natalia` was created in lldap in P6 (2026-12-01). The program closed on 2026-12-01; P3 stays deferred until the
+  owner plans a prod bring-up, and runs then against § 10's P3 row. Anything after the close is ordinary work in
+  `sso.md` and each app's runbook.
 
 ## 13. Handoff: work per repo
 

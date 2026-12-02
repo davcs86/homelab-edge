@@ -1,0 +1,57 @@
+---
+# Runs before the core starts: a departed tenant's containers still hold their loopback ports. Volumes are kept (no -v);
+# the directory goes, since its env files hold secrets. A directory is departed when its name is not a model tenant's.
+- name: Check the edge root
+  ansible.builtin.import_tasks: edge_root.yml
+
+- name: Tenants directory on the edge
+  ansible.builtin.stat:
+    path: "{{ edge_root }}/tenants"
+  register: _tenants_dir
+
+- name: Tenant directories on the edge
+  ansible.builtin.find:
+    paths: "{{ edge_root }}/tenants"
+    file_type: directory
+  register: _tenant_dirs
+  when: _tenants_dir.stat.isdir | default(false)
+
+# Only a tenant name (lowercase, the schema's pattern) is acted on: Compose lowercases -p without a compose file, so
+# `OK` would reach tenant ok. Any other name stops the play before anything is stopped or removed.
+- name: Departed directories have tenant names
+  ansible.builtin.assert:
+    that: _odd | length == 0
+    fail_msg: "tenants/ holds directories that are not tenant names, so nothing was stopped or removed; remove them by hand: {{ _odd | join(', ') }}"
+    quiet: true
+  vars:
+    _departed: &departed >-
+      {{ (_tenant_dirs.files | default([])) | map(attribute='path') | map('basename')
+         | reject('in', edge_tenant_model.tenants | map(attribute='name') | list) | list }}
+    _odd: "{{ _departed | reject('match', edge_tenant_model.tenant_name_pattern) | list }}"
+
+- name: Compose files of tenants that left the registry
+  ansible.builtin.stat:
+    path: "{{ edge_root }}/tenants/{{ item }}/compose.yml"
+  loop: "{{ _departed }}"
+  register: _departed_compose
+  vars:
+    _departed: *departed
+
+# The directory's name is always the project (never the file's own `name:`), from a fixed working directory; without
+# its compose file the project still goes down by name, so its containers never outlive the directory.
+- name: Bring down tenants that left the registry
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'compose', '-p', item.item] + (['-f', item.stat.path] if item.stat.exists else []) + ['down'] }}"
+    chdir: "{{ (edge_root ~ '/tenants/' ~ item.item) if item.stat.exists else '/' }}"
+  loop: "{{ _departed_compose.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true
+
+- name: Remove the directories of tenants that left the registry
+  ansible.builtin.file:
+    path: "{{ edge_root }}/tenants/{{ item }}"
+    state: absent
+  loop: "{{ _departed }}"
+  vars:
+    _departed: *departed

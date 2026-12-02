@@ -15,7 +15,10 @@ _None open._
 
 ## Dead / orphaned code
 
-_None open._
+- `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
+  with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
+  in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Kept by stage 1's
+  clean-up: dropping it edits the owner's inventory, and stage 3 reshapes `edge_sites`. Status: **open** (owner).
 
 ## Open questions (unresolved *why* — needs a maintainer)
 
@@ -33,6 +36,7 @@ _None open._
 | What the docs say / issue | Evidence (was) | Resolved | How confirmed |
 |---|---|---|---|
 | `CLAUDE.md#Context Guide`: "cross-repo contracts C1–C8" | webhooks-mcp `docs/contracts.md` ("C9") | 2026-11-15 | Context Guide now says C1–C9 (step-3 refresh); webhooks-mcp `docs/contracts.md` lists C1–C9 |
+| The registry-loop form of `scripts/secret_keys.py` (`REGISTRY_LOOP`) has no production user | `scripts/secret_keys.py` (`REGISTRY_LOOP`) | 2026-12-02 | Not dead: `roles/stack/templates/authelia-config.yml.j2` loops `{% for client in authelia_oidc_clients %}` over `edge_secrets[client.key]`, and without the form `used_keys()` loses `authelia_client_secret_xstockstrat_web_pbkdf2` and `authelia_client_secret_xstockstrat_staging_web_pbkdf2`. `secrets-keys-test.py` (`Repository`) now asserts both |
 
 ## Resolved
 
@@ -55,6 +59,12 @@ Fixed on branch `claude/fix-constitution-findings`; checks run locally on 2026-1
 | `policy.hujson` comment "tailnet-only staging route" | `policy/policy.hujson` | 2026-11-15 | Comment now says the public staging route on 443; `policy-test.sh` passes |
 | `versions.yml` header omitted the owner-image exemption | `inventories/prod/group_vars/all/versions.yml` header | 2026-11-15 | Header names the webhooks-mcp and commsgun exemption, as `docs/versions.md` does; no pin line touched (EDGE-01), yamllint OK |
 | recovery.md: "the re-run reloads it" (Caddyfile) | `docs/runbooks/recovery.md#After a deploy that failed part-way` | 2026-11-15 | Reasoned from `roles/stack/tasks/main.yml`: on the re-run the template is unchanged (no `Reload caddy` notify), compose does not recreate Caddy for a bind-mounted file, and the hash check passes because the mounted directory already shows the new file, so nothing reloads it. Runbook now gives the `caddy reload` command; play unchanged. Not reproduced on a real failed run |
+
+Fixed on branch `sdd/stage1-docs` (stage 1 clean-up); checks run locally on 2026-12-02.
+
+| What the docs say / issue | Evidence (was) | Resolved | How confirmed |
+|---|---|---|---|
+| `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers: every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
 
 ---
 _Surfaced by [context-forge](https://github.com/davcs86/agent-plugins). Open items above are defects to

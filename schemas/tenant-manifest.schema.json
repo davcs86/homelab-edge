@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tenant-manifest.schema.json",
+  "title": "Edge tenant manifest, schema version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "images", "services"],
+  "properties": {
+    "schema": {"const": 1},
+    "name": {"$ref": "#/$defs/tenant_name"},
+    "roles": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/role"}},
+    "images": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repository"],
+        "properties": {"repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*$"}}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/secret_name"},
+      "additionalProperties": {"$ref": "#/$defs/secret"}
+    },
+    "extra_secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "kind", "length"],
+      "properties": {
+        "source": {"const": "generated"},
+        "kind": {"const": "token"},
+        "length": {"type": "integer", "minimum": 16},
+        "min_length": {"type": "integer", "minimum": 1},
+        "pattern": {"type": "string"}
+      }
+    },
+    "settings": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/secret_name"},
+      "additionalProperties": {"$ref": "#/$defs/setting"}
+    },
+    "routes": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {"$ref": "#/$defs/route"}
+    },
+    "oidc": {"type": "array", "items": {"$ref": "#/$defs/oidc_client"}},
+    "services": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {"$ref": "#/$defs/service"}
+    },
+    "probes": {"type": "array", "items": {"$ref": "#/$defs/probe"}},
+    "backup": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["volume", "sqlite", "uid"],
+        "properties": {
+          "volume": {"$ref": "#/$defs/key"},
+          "sqlite": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+          "uid": {"$ref": "#/$defs/uid"}
+        }
+      }
+    },
+    "provides": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/key", "not": {"const": "default"}},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["service", "port"],
+        "properties": {"service": {"$ref": "#/$defs/key"}, "port": {"$ref": "#/$defs/port"}}
+      }
+    }
+  },
+  "$defs": {
+    "tenant_name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32},
+    "role": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32},
+    "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$", "maxLength": 32},
+    "secret_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 48},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "uid": {"type": "integer", "minimum": 1},
+    "declared_schema": {
+      "description": "A manifest-declared JSON Schema: patternProperties is refused wherever a subschema can hold it.",
+      "type": "object",
+      "not": {"required": ["patternProperties"]},
+      "properties": {
+        "properties": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "$defs": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "definitions": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "dependentSchemas": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "allOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "anyOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "oneOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "prefixItems": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "items": {"$ref": "#/$defs/declared_subschema"},
+        "additionalItems": {"$ref": "#/$defs/declared_subschema"},
+        "additionalProperties": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedItems": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedProperties": {"$ref": "#/$defs/declared_subschema"},
+        "propertyNames": {"$ref": "#/$defs/declared_subschema"},
+        "contains": {"$ref": "#/$defs/declared_subschema"},
+        "not": {"$ref": "#/$defs/declared_subschema"},
+        "if": {"$ref": "#/$defs/declared_subschema"},
+        "then": {"$ref": "#/$defs/declared_subschema"},
+        "else": {"$ref": "#/$defs/declared_subschema"}
+      }
+    },
+    "declared_subschema": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/declared_schema"}},
+    "duration": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+    "url_path": {"type": "string", "pattern": "^/[^\\s{}]*$"},
+    "size": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+(B|KB|MB|KiB|MiB)?$"}]},
+    "secret": {
+      "type": "object",
+      "required": ["source"],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "source": {"const": "generated"},
+            "kind": {"enum": ["token", "p256_scalar"]},
+            "length": {"type": "integer", "minimum": 16},
+            "min_length": {"type": "integer", "minimum": 1},
+            "pattern": {"type": "string"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["kind", "server_name"],
+          "properties": {
+            "source": {"const": "generated"},
+            "kind": {"const": "tls_set"},
+            "server_name": {"type": "string", "pattern": "^[a-z0-9.-]+$"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "source": {"const": "owner"},
+            "type": {"const": "string"},
+            "min_length": {"type": "integer", "minimum": 1},
+            "pattern": {"type": "string"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["type", "schema"],
+          "properties": {
+            "source": {"const": "owner"},
+            "type": {"const": "object"},
+            "schema": {"$ref": "#/$defs/declared_schema"}
+          }
+        }
+      ]
+    },
+    "setting": {
+      "type": "object",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "boolean"}, "default": {"type": "boolean"}}
+        },
+        {
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "integer"}, "default": {"type": "integer"}}
+        },
+        {
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "string"},
+            "default": {"type": "string"},
+            "enum": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "pattern": {"type": "string"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["type", "schema"],
+          "properties": {"type": {"const": "object"}, "schema": {"$ref": "#/$defs/declared_schema"}}
+        }
+      ]
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service", "port"],
+      "properties": {
+        "service": {"$ref": "#/$defs/key"},
+        "port": {"$ref": "#/$defs/port"},
+        "default_label": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+        "kind": {"enum": ["proxy", "mcp"]},
+        "path": {"$ref": "#/$defs/url_path"},
+        "body_limit": {"$ref": "#/$defs/size"},
+        "rate_limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {"$ref": "#/$defs/secret_name"},
+              "like": {"$ref": "#/$defs/secret_name"},
+              "methods": {"type": "array", "items": {"enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]}},
+              "paths": {"type": "array", "items": {"$ref": "#/$defs/url_path"}}
+            }
+          }
+        },
+        "strip_sso_cookie": {"type": "boolean"},
+        "staging_vm": {"enum": ["deny", "allow"]},
+        "flush": {"type": "boolean"}
+      },
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "mcp"}}},
+      "then": {"required": ["path"]}
+    },
+    "oidc_client": {
+      "type": "object",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["client", "route", "redirect_path"],
+          "properties": {
+            "client": {"const": "web"},
+            "route": {"$ref": "#/$defs/key"},
+            "redirect_path": {"$ref": "#/$defs/url_path"},
+            "groups": {"type": "boolean"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["client", "name", "route", "scopes"],
+          "properties": {
+            "client": {"const": "mcp"},
+            "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "not": {"const": "web"}},
+            "route": {"$ref": "#/$defs/key"},
+            "scopes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[A-Za-z0-9._:-]+$", "not": {"const": "groups"}}},
+            "access_token": {"$ref": "#/$defs/duration"},
+            "refresh_token": {"$ref": "#/$defs/duration"},
+            "groups": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "env_value": {
+      "oneOf": [
+        {"type": "string"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "when"],
+          "properties": {"value": {"type": "string"}, "when": {"type": "string", "pattern": "^settings\\.[a-z][a-z0-9_]*$"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["json"],
+          "properties": {"json": {}}
+        }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "mem_limit"],
+      "properties": {
+        "image": {"$ref": "#/$defs/key"},
+        "env": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[A-Z_][A-Z0-9_]*$"},
+          "additionalProperties": {"$ref": "#/$defs/env_value"}
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "secret", "uid", "mode"],
+            "properties": {
+              "path": {"type": "string", "pattern": "^(/[A-Za-z0-9._-]+)+$"},
+              "secret": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"},
+              "uid": {"$ref": "#/$defs/uid"},
+              "mode": {"enum": ["0400", "0440", "0444"]}
+            }
+          }
+        },
+        "volumes": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/key"},
+          "additionalProperties": {"type": "string", "pattern": "^(/[A-Za-z0-9._-]+)+$"}
+        },
+        "depends_on": {"type": "array", "items": {"$ref": "#/$defs/key"}, "uniqueItems": true},
+        "mem_limit": {"type": "string", "pattern": "^[0-9]+[kmg]$"},
+        "stop_grace_period": {"$ref": "#/$defs/duration"},
+        "healthcheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["http"],
+          "properties": {
+            "http": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["port", "path", "runtime"],
+              "properties": {"port": {"$ref": "#/$defs/port"}, "path": {"$ref": "#/$defs/url_path"}, "runtime": {"enum": ["node"]}}
+            }
+          }
+        },
+        "needs_sso_issuer": {"type": "boolean"},
+        "profile": {"$ref": "#/$defs/key"},
+        "addresses": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"default": {"type": "string", "format": "ipv4"}}
+        }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["name", "route", "path", "status"],
+          "properties": {
+            "name": {"$ref": "#/$defs/key"},
+            "kind": {"const": "http"},
+            "route": {"$ref": "#/$defs/key"},
+            "path": {"$ref": "#/$defs/url_path"},
+            "method": {"enum": ["GET", "HEAD", "POST"]},
+            "status": {"type": "integer", "minimum": 100, "maximum": 599},
+            "interval": {"$ref": "#/$defs/duration"},
+            "certificate": {"$ref": "#/$defs/certificate"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["name", "kind", "service", "network", "port"],
+          "properties": {
+            "name": {"$ref": "#/$defs/key"},
+            "kind": {"const": "starttls"},
+            "service": {"$ref": "#/$defs/key"},
+            "network": {"$ref": "#/$defs/key"},
+            "port": {"$ref": "#/$defs/port"},
+            "interval": {"$ref": "#/$defs/duration"},
+            "certificate": {"$ref": "#/$defs/certificate"}
+          }
+        }
+      ]
+    },
+    "certificate": {"oneOf": [{"const": true}, {"type": "string", "pattern": "^[0-9]+h$"}]}
+  }
+}

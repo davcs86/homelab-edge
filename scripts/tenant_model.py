@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""Validates tenant manifests and the registry (edge_tenants, edge_links) and builds the tenant model; render() resolves
+one tenant's env values and secret files. Manifests are data: nothing in them is run or templated."""
+import ipaddress
+import json
+import posixpath
+import re
+from collections.abc import Mapping
+from pathlib import Path
+
+import jinja2
+import yaml
+from jsonschema import Draft202012Validator, validators
+from jsonschema.exceptions import SchemaError, ValidationError, best_match
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
+
+SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
+SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
+SUBNET_PREFIX = 28
+CERTIFICATE_HOURS = 336
+TLS_MEMBERS = ("ca_crt", "ca_key", "server_crt", "server_key")
+# Env files hold single-quoted values: none of these may reach one unescaped.
+ENV_FORBIDDEN = ("'", "\\", "\r", "\n")
+REF = re.compile(r"\$\{([^}]*)\}")
+MAX_DEPTH = 10
+# Host ports the core binds: its compose file's literal publishes and Caddy's admin API, plus the inventory's core ports.
+CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "caddy"}
+CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
+# A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
+LINK_CORE_SERVICES = ("authelia",)
+# The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
+TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+# lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
+LLDAP_GROUP_NAME_MAX = 255
+
+
+def python_pattern(pattern: str) -> str:
+    """An ECMA-262 pattern (the schemas' and the manifests' dialect) for Python's re: `$` outside a class becomes `\\Z`,
+    the string's end; Python's `$` also matches before a final newline, which would let "ok\\n" pass. `[]` and `[^]`, which
+    Python reads as the start of a longer class, become a never-match and an any-character class."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if not in_class and pattern.startswith(("[]", "[^]"), i):  # ECMA-262's empty class and its any-character class
+            empty = pattern.startswith("[]", i)
+            out.append(r"(?!)" if empty else r"[\s\S]")
+            i += 2 if empty else 3
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            c = r"\Z"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _pattern(validator, pattern, instance, schema):
+    if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+# Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
+# is not translated, so the manifest schema refuses it in a declared schema.
+Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
+
+
+class TenantError(Exception):
+    def __init__(self, tenant: str, message: str):
+        super().__init__(f"{tenant}: {message}")
+        self.tenant = tenant
+        self.message = message
+
+
+def load_vars(vars_dir: Path) -> dict:
+    raw = {}
+    for f in sorted(Path(vars_dir).glob("*.yml")):
+        raw.update(yaml.safe_load(f.read_text()) or {})
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    resolved = dict(raw)
+    for _ in range(MAX_DEPTH):
+        nxt = {k: env.from_string(v).render(**resolved) if isinstance(v, str) else v for k, v in resolved.items()}
+        if nxt == resolved:
+            break
+        resolved = nxt
+    return resolved
+
+
+def _validate(schema_name: str, doc, label: str) -> None:
+    schema = json.loads((SCHEMAS / schema_name).read_text())
+    error = best_match(Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(doc))
+    if error is not None:
+        where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
+        raise TenantError(label, f"{where}: {error.message}")
+
+
+def _patterns(value, where: str):
+    """Every `pattern` string in a manifest, the ones inside its declared JSON Schemas included."""
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if k == "pattern" and isinstance(v, str):
+                yield f"{where}.{k}".lstrip("."), v
+            else:
+                yield from _patterns(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _patterns(v, f"{where}[{i}]")
+
+
+def _unresolved_refs(schema):
+    """Each `$ref` in a declared schema's subschemas (as 2020-12 defines them) that does not resolve within the schema
+    itself, with no other registry (not even jsonschema's bundled meta-schemas). `$dynamicRef` is not checked."""
+    root = DRAFT202012.create_resource(schema)
+    pending = [(root, Registry().resolver_with_root(root))]
+    while pending:
+        resource, resolver = pending.pop()
+        ref = resource.contents.get("$ref") if isinstance(resource.contents, Mapping) else None
+        if isinstance(ref, str):
+            try:
+                resolver.lookup(ref)
+            except Unresolvable:
+                yield ref
+        pending.extend((sub, resolver.in_subresource(sub)) for sub in resource.subresources())
+
+
+def _sops_key(tenant: str, name: str) -> str:
+    return f"{tenant}_{name}".replace("-", "_")
+
+
+def _halves(subnet: ipaddress.IPv4Network) -> list[ipaddress.IPv4Network]:
+    return list(subnet.subnets(prefixlen_diff=1))
+
+
+def _subnet(label: str, value: str) -> ipaddress.IPv4Network:
+    try:
+        net = ipaddress.ip_network(value)
+    except ValueError as e:
+        raise TenantError(label, f"subnet {value}: {e}") from None
+    if net.prefixlen != SUBNET_PREFIX:
+        raise TenantError(label, f"subnet {value} is not a /{SUBNET_PREFIX}")
+    if not net.subnet_of(SUBNET_RANGE):
+        raise TenantError(label, f"subnet {value} is outside {SUBNET_RANGE}")
+    return net
+
+
+def _upper_half(label: str, what: str, address: str, subnet: ipaddress.IPv4Network) -> str:
+    ip = ipaddress.ip_address(address)
+    if ip not in _halves(subnet)[1]:
+        raise TenantError(label, f"{what}: address {address} is not in the upper half of {subnet}")
+    if ip == subnet.broadcast_address:
+        raise TenantError(label, f"{what}: address {address} is the broadcast address of {subnet}")
+    return address
+
+
+def _strings(value, where: str):
+    if isinstance(value, str):
+        yield where, value
+    elif isinstance(value, Mapping):
+        for k, v in value.items():
+            yield from _strings(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _strings(v, f"{where}[{i}]")
+
+
+def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
+    name = entry["name"]
+
+    def fail(message: str):
+        return TenantError(name, message)
+
+    manifest = yaml.safe_load((root / entry["manifest"]).read_text())
+    _validate("tenant-manifest.schema.json", manifest, name)
+    for where, pattern in _patterns(manifest, ""):
+        try:
+            re.compile(python_pattern(pattern))
+        except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
+            raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({type(e).__name__}: {e})") from None
+    # Validating with a schema the meta-schema refuses (array-form `items`, an unknown type) raises instead of reporting.
+    for section in ("secrets", "settings"):
+        for sname, decl in manifest.get(section, {}).items():
+            if "schema" in decl:
+                try:
+                    Draft202012Validator.check_schema(decl["schema"], format_checker=None)
+                except SchemaError as e:
+                    where = ".".join([section, sname, "schema", *map(str, e.absolute_path)])
+                    raise fail(f"{where}: {e.message}") from None
+                for ref in _unresolved_refs(decl["schema"]):
+                    raise fail(f"{section}.{sname}.schema: $ref {ref!r} does not resolve within the schema"
+                               " (a declared schema may reference only itself)")
+    if manifest["name"] != name:
+        raise fail(f"manifest name {manifest['name']} does not match the registry name")
+    subnet = _subnet(name, entry["subnet"])
+
+    images = {}
+    for key, image in manifest["images"].items():
+        if key not in entry["images"]:
+            raise fail(f"image {key} has no pin in the registry")
+        pin = entry["images"][key]["pin"]
+        value = vars.get(pin)
+        if not isinstance(value, str) or not re.fullmatch(
+                re.escape(image["repository"]) + r"(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}", value):
+            raise fail(f"image {key}: {pin} is not {image['repository']} pinned by digest")
+        images[key] = value
+    for key in sorted(set(entry["images"]) - set(manifest["images"])):
+        raise fail(f"registry pins image {key}, which the manifest does not declare")
+
+    declared = dict(manifest.get("secrets", {}))
+    # The instance names more secrets of the one kind the manifest declares for them, e.g. a key per app it registers.
+    for sname in entry.get("extra_secrets", []):
+        if "extra_secrets" not in manifest:
+            raise fail("extra_secrets: the manifest declares no extra_secrets")
+        if sname in declared:
+            raise fail(f"extra_secrets: {sname} is already a manifest secret")
+        declared[sname] = manifest["extra_secrets"]
+    overrides = entry.get("secret_keys", {})
+    for logical in sorted(set(overrides) - set(declared)):
+        raise fail(f"secret_keys names {logical}, which the manifest does not declare")
+    secret_keys, generated, owner = {}, [], []
+    for sname, s in declared.items():
+        key = overrides.get(sname, _sops_key(name, sname))
+        if s["source"] == "owner":
+            secret_keys[sname] = key
+            owner.append(key)
+        elif s["kind"] == "tls_set":
+            secret_keys |= {f"{sname}.{m}": f"{key}_{m}" for m in TLS_MEMBERS}
+            generated.append({"key": key, "kind": "tls_set", "params": {"server_name": s["server_name"]}})
+        else:
+            secret_keys[sname] = key
+            generated.append({"key": key, "kind": s["kind"], "params": {"length": s["length"]} if "length" in s else {}})
+
+    setting_decl = manifest.get("settings", {})
+    given = entry.get("settings", {})
+    for sname in sorted(set(given) - set(setting_decl)):
+        raise fail(f"setting {sname} is not declared in the manifest")
+    settings = {}
+    for sname, decl in setting_decl.items():
+        if sname not in given and "default" not in decl:
+            raise fail(f"setting {sname} has no value and no default")
+        value = given.get(sname, decl.get("default"))
+        expected = {"boolean": bool, "integer": int, "string": str, "object": dict}[decl["type"]]
+        if not isinstance(value, expected) or (decl["type"] == "integer" and isinstance(value, bool)):
+            raise fail(f"setting {sname} is not of type {decl['type']}")
+        if decl["type"] == "string" and not REF.search(value):
+            if "enum" in decl and value not in decl["enum"]:
+                raise fail(f"setting {sname} is not one of {decl['enum']}")
+            if "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
+                raise fail(f"setting {sname} does not match its pattern")
+        settings[sname] = value
+
+    services_decl = manifest["services"]
+    refs = {}
+    routes = []
+    reg_routes = entry.get("routes", {})
+    for rname in sorted(set(reg_routes) - set(manifest.get("routes", {}))):
+        raise fail(f"registry has route {rname}, which the manifest does not declare")
+    for rname, r in manifest.get("routes", {}).items():
+        if rname not in reg_routes:
+            raise fail(f"route {rname} has no registry entry")
+        reg = reg_routes[rname]
+        label = reg.get("label", r.get("default_label"))
+        if label is None:
+            raise fail(f"route {rname} has no label in the registry and no default_label")
+        if r["service"] not in services_decl or "profile" in services_decl[r["service"]]:
+            raise fail(f"route {rname}: service {r['service']} is not a started service of this tenant")
+        rate_limits = []
+        for rl in r.get("rate_limits", []):
+            like = rl.get("like", rl["name"])
+            if like not in vars.get("ratelimit", {}):
+                raise fail(f"route {rname}: rate limit {rl['name']} is like ratelimit.{like}, which the inventory lacks")
+            rate_limits.append({"zone": f"{name}_{rl['name']}", "like": like, "methods": rl.get("methods", []), "paths": rl.get("paths", [])})
+        hostname = f"{label}.{vars[reg['zone'] + '_zone']}"
+        routes.append({"tenant": name, "name": rname, "zone": reg["zone"], "hostname": hostname, "host_port": reg["host_port"],
+                       "kind": r.get("kind", "proxy"), "path": r.get("path"), "body_limit": r.get("body_limit"),
+                       "rate_limits": rate_limits, "strip_sso_cookie": r.get("strip_sso_cookie", False),
+                       "staging_vm": r.get("staging_vm", "deny"), "flush": r.get("flush", False),
+                       "service": r["service"], "container_port": r["port"]})
+        refs[f"route.{rname}.origin"] = f"https://{hostname}"
+        refs[f"route.{rname}.hostname"] = hostname
+    general = [r for r in routes if r["zone"] == "public" and r["kind"] == "proxy"]
+    for r in routes:
+        r["general_zone"] = None if r not in general else f"{name}_general" if len(general) == 1 else f"{name}_{r['name']}_general"
+    by_route = {r["name"]: r for r in routes}
+
+    provides = manifest.get("provides", {})
+    for pname, p in provides.items():
+        if p["service"] not in services_decl or "profile" in services_decl[p["service"]]:
+            raise fail(f"provides.{pname}: service {p['service']} is not a started service of this tenant")
+    for pname, link in links.items():
+        if pname not in provides:
+            raise fail(f"link {link['name']} binds provides.{pname}, which the manifest does not declare")
+
+    adopt = entry.get("adopt_volumes", {})
+    volume_keys = list(dict.fromkeys(k for s in services_decl.values() for k in s.get("volumes", {})))
+    for vkey in sorted(set(adopt) - set(volume_keys)):
+        raise fail(f"adopt_volumes names {vkey}, which no service mounts")
+    volumes = [{"key": k, "name": adopt.get(k, f"{name}_{k}"), "external": k in adopt} for k in volume_keys]
+    volume_names = {v["key"]: v["name"] for v in volumes}
+
+    services = []
+    for skey, s in services_decl.items():
+        where = f"service {skey}"
+        if s["image"] not in images:
+            raise fail(f"{where}: image {s['image']} is not declared")
+        for dep in s.get("depends_on", []):
+            if dep not in services_decl or dep == skey:
+                raise fail(f"{where}: depends_on {dep} is not another service of this tenant")
+        profile = s.get("profile")
+        if profile and (s.get("addresses") or s.get("files")):
+            raise fail(f"{where}: a profile service has no network and no secret files")
+        files = []
+        for f in s.get("files", []):
+            if f["secret"] not in secret_keys or declared[f["secret"].split(".")[0]].get("type") == "object":
+                raise fail(f"{where}: file {f['path']} reads {f['secret']}, which is not a declared string secret")
+            files.append({"path": f["path"], "source": f"files/{skey}/{posixpath.basename(f['path'])}",
+                          "secret": f["secret"], "uid": f["uid"], "mode": f["mode"]})
+        if len({f["source"] for f in files}) != len(files):
+            raise fail(f"{where}: two secret files share a file name")
+        addresses = {}
+        if "default" in s.get("addresses", {}):
+            addresses["default"] = _upper_half(name, where, s["addresses"]["default"], subnet)
+            other = next((x["key"] for x in services if x["addresses"].get("default") == addresses["default"]), None)
+            if other:
+                raise fail(f"address {addresses['default']} is claimed by both service {other} and service {skey}")
+        svc_links = []
+        for pname, link in links.items():
+            if provides[pname]["service"] == skey:
+                addresses[pname] = link["address"]
+                svc_links.append({"name": link["name"], "network": f"edge_{link['name']}", "address": link["address"]})
+        for net, address in addresses.items():
+            refs[f"service.{skey}.address.{net}"] = address
+        refs[f"service.{skey}.host"] = f"{name}-{skey}"
+        services.append({
+            "key": skey, "name": f"{name}-{skey}", "image": images[s["image"]], "env": dict(s.get("env", {})), "files": files,
+            "volumes": [{"key": k, "name": volume_names[k], "target": t} for k, t in s.get("volumes", {}).items()],
+            "ports": [{"host_port": r["host_port"], "container_port": r["container_port"]} for r in routes if r["service"] == skey],
+            "depends_on": [f"{name}-{d}" for d in s.get("depends_on", [])], "mem_limit": s["mem_limit"],
+            "stop_grace_period": s.get("stop_grace_period"), "healthcheck": s.get("healthcheck"),
+            "needs_sso_issuer": s.get("needs_sso_issuer", False), "profile": profile, "addresses": addresses,
+            "links": svc_links, "gw_priority": 1 if svc_links else None,
+        })
+    by_service = {s["key"]: s for s in services}
+
+    oidc_clients, lifespans, oidc_pairs = [], {}, []
+    for c in manifest.get("oidc", []):
+        if c["route"] not in by_route:
+            raise fail(f"oidc client {c.get('name', c['client'])}: route {c['route']} is not declared")
+        r = by_route[c["route"]]
+        origin = f"https://{r['hostname']}"
+        if c["client"] == "web":
+            if "oidc.web.id" in refs:
+                raise fail("oidc declares more than one web client")
+            key = f"authelia_client_secret_{name.replace('-', '_')}"
+            secret_keys["oidc.web"] = key
+            oidc_pairs.append(key)
+            oidc_clients.append({"id": name, "kind": "web", "group": name, "redirect_uri": origin + c["redirect_path"], "key": f"{key}_pbkdf2",
+                                 "groups": c.get("groups", False)})
+            refs["oidc.web.id"] = name
+        else:
+            cid = f"{name}-{c['name']}"
+            if f"oidc.{c['name']}.id" in refs:
+                raise fail(f"oidc client {c['name']} is declared twice")
+            client = {"id": cid, "kind": "mcp", "group": name, "audience": origin + (r["path"] or ""), "scopes": c["scopes"],
+                      "groups": c.get("groups", False)}
+            lifespan = {k: c[k] for k in ("access_token", "refresh_token") if k in c}
+            if lifespan:
+                lifespans[cid] = lifespan
+                client["lifespan"] = cid
+            oidc_clients.append(client)
+            refs[f"oidc.{c['name']}.id"] = cid
+
+    role_groups = []
+    for role in manifest.get("roles", []):
+        group = f"{name}-{role}"
+        if len(group) > LLDAP_GROUP_NAME_MAX:
+            raise fail(f"role {role}: group {group} is longer than lldap's {LLDAP_GROUP_NAME_MAX} characters")
+        role_groups.append({"name": group, "tenant": name, "role": role})
+
+    probes = []
+    for p in manifest.get("probes", []):
+        cert = p.get("certificate")
+        hours = CERTIFICATE_HOURS if cert is True else int(cert[:-1]) if cert else None
+        common = {"name": f"{name}-{p['name']}", "interval": p.get("interval", "1m"), "certificate_hours": hours}
+        if p.get("kind", "http") == "http":
+            if p["route"] not in by_route:
+                raise fail(f"probe {p['name']}: route {p['route']} is not declared")
+            r = by_route[p["route"]]
+            probes.append({**common, "group": "public" if r["zone"] == "public" else "edge", "kind": "http",
+                           "url": f"https://{r['hostname']}{p['path']}", "method": p.get("method", "GET"), "status": p["status"]})
+        else:
+            address = by_service.get(p["service"], {}).get("addresses", {}).get(p["network"])
+            if address is None:
+                raise fail(f"probe {p['name']}: service {p['service']} has no address on network {p['network']}")
+            probes.append({**common, "group": "edge", "kind": "starttls", "url": f"starttls://{address}:{p['port']}",
+                           "method": None, "status": None})
+    if len({p["name"] for p in probes}) != len(probes):
+        raise fail("probe names repeat")
+
+    backups = []
+    for b in manifest.get("backup", []):
+        if b["volume"] not in volume_names:
+            raise fail(f"backup: volume {b['volume']} is not mounted by any service")
+        if any(x["file"] == b["sqlite"] for x in backups):
+            raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
+        backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
+
+    tenant = {
+        "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
+        "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
+        "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
+        "refs": refs,
+    }
+    _check_references(tenant, setting_decl)
+    for r in routes:
+        del r["service"], r["container_port"]
+    return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
+            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups}
+
+
+def _check_reference(tenant: dict, ref: str) -> bool:
+    parts = ref.split(".")
+    if ref in tenant["refs"] or ref == "platform.sso_issuer":
+        return True
+    if parts[0] == "secret" and len(parts) >= 2 and parts[1] in tenant["secrets"]:
+        decl = tenant["secrets"][parts[1]]
+        if decl.get("kind") == "tls_set":
+            return len(parts) == 3 and parts[2] in TLS_MEMBERS
+        return len(parts) == 2 or decl.get("type") == "object"
+    if parts[0] == "setting" and len(parts) >= 2 and parts[1] in tenant["settings"]:
+        return len(parts) == 2 or isinstance(tenant["settings"][parts[1]], dict)
+    return ref == "oidc.web.secret" and "oidc.web" in tenant["secret_keys"]
+
+
+def _check_references(tenant: dict, setting_decl: dict) -> None:
+    values = [(f"services.{s['key']}.env", s["env"]) for s in tenant["services"]]
+    values.append(("settings", tenant["settings"]))
+    for base, value in values:
+        for where, text in _strings(value, base):
+            for ref in REF.findall(text):
+                if not _check_reference(tenant, ref):
+                    raise TenantError(tenant["name"], f"{where}: unknown reference ${{{ref}}}")
+    for s in tenant["services"]:
+        for var, v in s["env"].items():
+            if isinstance(v, Mapping) and "when" in v:
+                sname = v["when"].split(".", 1)[1]
+                if setting_decl.get(sname, {}).get("type") != "boolean":
+                    raise TenantError(tenant["name"], f"services.{s['key']}.env.{var}: when names {v['when']}, not a boolean setting")
+
+
+def _core_ports(vars: dict) -> dict:
+    missing = [n for n in CORE_PORT_VARS if n not in vars]
+    if missing:
+        raise TenantError("registry", f"core port variables missing: {', '.join(missing)}")
+    return {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}
+
+
+def _check_groups(built: list[dict], core_groups: list) -> None:
+    """One directory group per name, compared as lldap compares them (case-insensitively). A tenant's name is reserved
+    for its access group, whether or not it declares a client yet."""
+    sources = {g.lower(): f"core group {g} (sso_groups)" for g in core_groups}
+    for b in built:
+        name = b["tenant"]["name"]
+        for group, source in [(name, f"the access group of tenant {name}")] + [
+                (g["name"], f"role {g['role']} of tenant {name}") for g in b["role_groups"]]:
+            if group.lower() in sources:
+                raise TenantError(name, f"group {group} is {source} and {sources[group.lower()]}")
+            sources[group.lower()] = source
+
+
+def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
+    networks = []
+    for label, subnet in [(b["tenant"]["name"], b["tenant"]["subnet"]) for b in built] + [(f"link {lk['name']}", lk["subnet"]) for lk in links]:
+        net = ipaddress.ip_network(subnet)
+        for other_label, other in networks:
+            if net.overlaps(other):
+                raise TenantError(label, f"subnet {net} overlaps the subnet of {other_label} ({other})")
+        networks.append((label, net))
+    ports, hostnames, zones, keys = {}, {}, {}, {}
+    for b in built:
+        name = b["tenant"]["name"]
+        claimed = list(b["tenant"]["secret_keys"].values()) + [f"{k}_pbkdf2" for k in b["oidc_pairs"]]
+        for key in claimed:
+            if key in keys:
+                raise TenantError(name, f"SOPS key {key} is already claimed by {keys[key]}")
+            keys[key] = name
+        for zone in [r["general_zone"] for r in b["routes"] if r["general_zone"]] + [z["zone"] for r in b["routes"] for z in r["rate_limits"]]:
+            if zone in zones:
+                raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
+            zones[zone] = name
+        for r in b["routes"]:
+            if r["host_port"] in core_ports:
+                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core_ports[r['host_port']]})")
+            if r["host_port"] in ports:
+                raise TenantError(name, f"host port {r['host_port']} is already used by {ports[r['host_port']]}")
+            ports[r["host_port"]] = name
+            if r["hostname"] in hostnames:
+                raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname']]}")
+            hostnames[r["hostname"]] = name
+
+
+def build(vars: dict, root: Path) -> dict:
+    registry = {"edge_tenants": vars.get("edge_tenants") or [], "edge_links": vars.get("edge_links") or []}
+    _validate("tenant-registry.schema.json", registry, "registry")
+    names = [e["name"] for e in registry["edge_tenants"]]
+    if len(set(names)) != len(names):
+        raise TenantError("registry", "a tenant name repeats")
+    core_ports = _core_ports(vars) if registry["edge_tenants"] else {}
+
+    links_by_tenant = {}
+    for lk in registry["edge_links"]:
+        label = f"link {lk['name']}"
+        subnet = _subnet(label, lk["subnet"])
+        _upper_half(label, "link", lk["address"], subnet)
+        if lk["tenant"] not in names:
+            raise TenantError(label, f"tenant {lk['tenant']} is not in the registry")
+        if lk["core_service"] not in LINK_CORE_SERVICES:
+            raise TenantError(label, f"core service {lk['core_service']} cannot join a link (only {', '.join(LINK_CORE_SERVICES)})")
+        if lk["provides"] in links_by_tenant.setdefault(lk["tenant"], {}):
+            raise TenantError(label, f"{lk['tenant']} provides.{lk['provides']} is already bound")
+        links_by_tenant[lk["tenant"]][lk["provides"]] = lk
+
+    built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
+    _check_collisions(built, registry["edge_links"], core_ports)
+    _check_groups(built, vars.get("sso_groups") or [])
+
+    model_links = []
+    for lk in registry["edge_links"]:
+        tenant = next(b["tenant"] for b in built if b["tenant"]["name"] == lk["tenant"])
+        service = next(s for s in tenant["services"] if any(x["name"] == lk["name"] for x in s["links"]))
+        model_links.append({"name": lk["name"], "network": f"edge_{lk['name']}", "subnet": lk["subnet"],
+                            "ip_range": str(_halves(ipaddress.ip_network(lk["subnet"]))[0]), "core_service": lk["core_service"],
+                            "tenant": lk["tenant"], "service": service["name"], "address": lk["address"]})
+
+    routes = [r for b in built for r in b["routes"]]
+    return {
+        "tenants": [b["tenant"] for b in built],
+        "routes": routes,
+        "probes": [p for b in built for p in b["probes"]],
+        "oidc_clients": [c for b in built for c in b["oidc_clients"]],
+        "sso_groups": [b["tenant"]["name"] for b in built if b["oidc_clients"]],
+        "role_groups": [g for b in built for g in b["role_groups"]],
+        "lifespans": {k: v for b in built for k, v in b["lifespans"].items()},
+        "private_names": [r["hostname"] for r in routes if r["zone"] == "private"],
+        "backups": [x for b in built for x in b["backups"]],
+        "links": model_links,
+        "generated_secrets": [g for b in built for g in b["generated"]],
+        "owner_secrets": [k for b in built for k in b["owner"]],
+        "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
+        "tenant_name_pattern": python_pattern(TENANT_NAME_PATTERN),
+    }
+
+
+def secret_keys(root: Path, vars: dict) -> set[str]:
+    model = build(vars, root)
+    keys = {k for t in model["tenants"] for k in t["secret_keys"].values()}
+    return keys | {f"{k}_pbkdf2" for k in model["oidc_pairs"]}
+
+
+def _tojson(value) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True).replace("'", "\\u0027")
+
+
+class _Resolver:
+    def __init__(self, tenant: dict, secrets: Mapping, vars: dict):
+        self.tenant, self.secrets, self.vars = tenant, secrets, vars
+        self.name = tenant["name"]
+
+    def fail(self, message: str) -> TenantError:
+        return TenantError(self.name, message)
+
+    @staticmethod
+    def walk(value, path: list[str], label: str, fail):
+        for seg in path:
+            if isinstance(value, Mapping) and seg in value:
+                value = value[seg]
+            else:
+                raise fail(f"{label} has no {'.'.join(path)}")
+        return value
+
+    def lookup(self, ref: str, check: bool, depth: int):
+        """Returns (value, SOPS key when the value is exactly one secret, else None)."""
+        if depth > MAX_DEPTH:
+            raise self.fail(f"references nest deeper than {MAX_DEPTH} at ${{{ref}}}")
+        parts = ref.split(".")
+        keys = self.tenant["secret_keys"]
+        if parts[0] == "secret":
+            tls = self.tenant["secrets"][parts[1]].get("kind") == "tls_set"
+            key = keys[f"{parts[1]}.{parts[2]}"] if tls else keys[parts[1]]
+            return self.walk(self.secrets[key], parts[3 if tls else 2:], key, self.fail), key
+        if parts[0] == "setting":
+            value = self.walk(self.tenant["settings"][parts[1]], parts[2:], f"setting {parts[1]}", self.fail)
+            return self.value(value, check, depth + 1)
+        if ref == "oidc.web.secret":
+            return self.secrets[keys["oidc.web"]], keys["oidc.web"]
+        if ref == "platform.sso_issuer":
+            return f"https://{self.vars['authelia_public_hostname']}", None
+        return self.tenant["refs"][ref], None
+
+    def value(self, value, check: bool, depth: int = 0):
+        """Resolves references inside a structure; a string that is exactly one reference keeps the referenced type."""
+        if isinstance(value, str):
+            whole = REF.fullmatch(value)
+            if whole and not check:
+                return self.lookup(whole.group(1), check, depth)
+            return self.interpolate(value, check, depth), None
+        if isinstance(value, Mapping):
+            return {k: self.value(v, check, depth)[0] for k, v in value.items()}, None
+        if isinstance(value, list):
+            return [self.value(v, check, depth)[0] for v in value], None
+        return value, None
+
+    def interpolate(self, text: str, check: bool, depth: int) -> str:
+        def one(m):
+            value, key = self.lookup(m.group(1), check, depth)
+            if isinstance(value, bool):
+                value = "true" if value else "false"
+            elif isinstance(value, (int, float)):
+                value = str(value)
+            elif not isinstance(value, str):
+                raise self.fail(f"${{{m.group(1)}}} is not a scalar and cannot be part of a string")
+            if check and any(c in value for c in ENV_FORBIDDEN):
+                raise self.fail(f"{key or '${' + m.group(1) + '}'} holds a character an env file cannot carry (', \\, CR or LF)")
+            return value
+        return REF.sub(one, text)
+
+
+def _shape_problems(tenant: dict, secrets: Mapping):
+    """Each secret that is missing or does not fit its declaration, by key; never a value."""
+    keys = tenant["secret_keys"]
+    for sname, decl in tenant["secrets"].items():
+        members = [keys[f"{sname}.{m}"] for m in TLS_MEMBERS] if decl.get("kind") == "tls_set" else [keys[sname]]
+        for key in members:
+            if key not in secrets:
+                yield f"secret {key} is missing"
+                continue
+            value = secrets[key]
+            if decl.get("type") == "object":
+                if not isinstance(value, Mapping) or next(Validator(decl["schema"]).iter_errors(value), None):
+                    yield f"secret {key} does not match its schema"
+            elif not isinstance(value, str):
+                yield f"secret {key} is not a string"
+            elif decl.get("kind") == "tls_set" and not value.startswith("-----BEGIN "):
+                yield f"secret {key} is not a PEM"
+            elif len(value) < decl.get("min_length", 0):
+                yield f"secret {key} is shorter than {decl['min_length']} characters"
+            elif "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
+                yield f"secret {key} does not match its pattern"
+    if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
+        yield f"secret {keys['oidc.web']} is missing"
+
+
+def _check_secrets(tenant: dict, secrets: Mapping) -> None:
+    problem = next(_shape_problems(tenant, secrets), None)
+    if problem:
+        raise TenantError(tenant["name"], problem)
+
+
+def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
+    """What render() would refuse in the secrets, as messages that name keys only; empty when render() can proceed."""
+    problems = list(_shape_problems(tenant, secrets))
+    if problems:
+        return problems
+    r = _Resolver(tenant, secrets, vars)
+    for s in tenant["services"]:
+        for v in s["env"].values():
+            if isinstance(v, Mapping) and "when" in v and tenant["settings"][v["when"].split(".", 1)[1]] is not True:
+                continue
+            try:
+                if isinstance(v, Mapping) and "json" in v:
+                    r.value(v["json"], False)  # a path into an object secret that is not there names its key and path
+                else:
+                    r.interpolate(v if isinstance(v, str) else v["value"], True, 0)
+            except TenantError as e:
+                if e.message not in problems:
+                    problems.append(e.message)
+    return problems
+
+
+def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
+    _check_secrets(tenant, secrets)
+    r = _Resolver(tenant, secrets, vars)
+    for sname, schema in tenant["setting_schemas"].items():
+        error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
+        if error is not None:
+            where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
+            raise r.fail(f"setting {sname} does not match its schema at {where} ({error.validator})")
+    env = {}
+    for s in tenant["services"]:
+        out = env[s["name"]] = {}
+        for var, v in s["env"].items():
+            if isinstance(v, str):
+                text = v
+            elif "json" in v:
+                out[var] = _tojson(r.value(v["json"], False)[0])
+                continue
+            elif tenant["settings"][v["when"].split(".", 1)[1]] is True:
+                text = v["value"]
+            else:
+                continue
+            if any(c in REF.sub("", text) for c in ENV_FORBIDDEN):
+                raise r.fail(f"{s['name']} {var} holds a character an env file cannot carry (', \\, CR or LF)")
+            out[var] = r.interpolate(text, True, 0)
+    files = [{"path": f["source"], "content": secrets[tenant["secret_keys"][f["secret"]]], "uid": f["uid"], "mode": f["mode"],
+              "service": s["name"]} for s in tenant["services"] for f in s["files"]]
+    return {"env": env, "files": files}

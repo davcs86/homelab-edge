@@ -1,7 +1,8 @@
 # SSO (Authelia): platform admin reference
 
-> **Status: P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); P4–P6 pending.** Authelia, lldap, the nine OIDC clients,
-> their backups and probes are deployed; every app except xstockstrat staging still runs its local login. Code: `roles/stack/templates/authelia-config.yml.j2`,
+> **Status: program closed 2026-12-01. P1 deployed; xstockstrat staging on SSO (`oidc`) since 2026-11-29 (P2); prod deferred (P3); webhooks-mcp on SSO (`oauth`) since 2026-11-30 (P4); commsgun on SSO (`oidc`) and Authelia mailing through commsgun since
+> 2026-12-01 (P5); happybabytracker on SSO (`oidc`) since 2026-12-01 (P6).** Authelia, lldap, the nine OIDC clients, their backups and probes are deployed; xstockstrat prod
+> still runs its local login (P3 deferred). happybabytracker: `docs/runbooks/happybabytracker.md` § 10. Code: `roles/stack/templates/authelia-config.yml.j2`,
 > `compose.yml.j2` (`authelia`, `lldap`), `roles/stack/tasks/main.yml` (SSO block and sync), `scripts/sso_sync.py`. Decision
 > record: `docs/decisions.md` § Design decisions, "SSO is Authelia", and § Known traps, "SSO P1"; full design, spike record and
 > open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`. Edge commands and operations: § 9.
@@ -17,10 +18,11 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 |---|---|---|---|
 | Person (username, display name, email, groups) | lldap only (never SOPS or this repo) | platform admin, in lldap's UI | One account per person. Nobody edits their own email. Every person is in `sso_people`. |
 | Password | lldap only (never SOPS) | the person | Set and reset with **Forgot password**; the link lasts 1 h. |
-| `sub` (UUID) | Authelia's SQLite and the person's `sso-sub` attribute in lldap | the deploy | Minted by Authelia (`TODO(verify)`: at the first portal login or the first OIDC authorization; the P1 record settles it); each deploy copies it to lldap, and restores either copy from the other, so links survive losing one database (§ 9.4). |
+| `sub` (UUID) | Authelia's SQLite and the person's `sso-sub` attribute in lldap | the deploy | Minted by Authelia at the person's first OIDC authorization, not at a portal login (SSO spec P1 record, Step 6); each deploy copies it to lldap, and restores either copy from the other, so links survive losing one database (§ 9.4). |
 | Second factor (passkey / TOTP) | Authelia SQLite | the person | Any TOTP app (e.g. Authy) works. Another device needs an existing one; losing every device needs an admin. |
 | App access | the person's groups | platform admin | One group per app; a person holds any number. |
 | App account, role, link to the `sub` | each app's database | each app's admin | Never in Authelia. xstockstrat roles: `manage-users.py update-roles`. |
+| Role, in a tenant whose manifest lists `roles` | the person's lldap groups `<tenant>-<role>` | platform admin, in lldap's UI | The deploy creates the groups; the app reads them from the `groups` claim. |
 
 | Group | Opens |
 |---|---|
@@ -30,6 +32,17 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 | `webhooks-mcp` | webhooks-mcp `/mcp` (only this group's clients get the `webhooks-mcp` scope the app checks) |
 | `commsgun` | commsgun dashboard |
 | `happybabytracker` | happybabytracker (parent or admin, as the app's own account says) |
+
+**Role groups and the `groups` claim.** A tenant whose manifest lists `roles` gets one lldap group per role, named
+`<tenant>-<role>` (role `admin` of tenant `ok` is `ok-admin`). A role group opens nothing at the portal: the person also
+needs the tenant's own group (the table above), so give both. An OIDC client declared with `groups: true` may ask for
+Authelia's `groups` scope, and no other client can (the request fails with `invalid_scope`). The claim lists **every**
+group the person is in, `sso_people` and other tenants' groups included: Authelia 4.39.28 cannot filter it per client,
+so the app keeps only its own `<tenant>-` groups. A web client gets it in the ID token and from userinfo (the tenant
+kit's sign-in reads the ID token's `groups` and falls back to userinfo); an MCP client only in its JWT access token (it
+has no `openid` scope, and userinfo refuses a token without one). Only a tenant manifest can ask: `groups` on an
+`authelia_oidc_clients` entry is ignored. Authelia reads the
+groups when it issues a token, so a change shows at the next login, or at an MCP client's next token refresh.
 
 Each app runs `AUTH_MODE=oidc`. Switching an app to `both` turns its local login back on (public, behind Caddy's login
 limits) for linking or break-glass; switch it back afterwards. Gatus and Proxmox stay outside SSO (a later phase). headscale
@@ -42,7 +55,7 @@ device login never uses SSO.
 2. **Never rename `auth.public.<domain>`, and never rotate lldap's `key_seed`.** The hostname is every link's issuer and every
    passkey's RP ID; stored passwords depend on the seed.
 3. **Group membership opens the door; the app grants the role.** A person in a group but not linked in that app is refused
-   there until they link (§ 5).
+   there until they link (§ 5). In a tenant that lists `roles`, the role groups are the grant (§ 1).
 4. **Authelia's and lldap's SQLite are backed up twice a day and must stay so.** lldap's is the only copy of people and
    passwords; each `sub`, once a deploy has copied it, survives the loss of either database, not both (§ 8).
 5. **Passwords never go into SOPS or this repo.** lldap is their only writer.
@@ -55,8 +68,8 @@ device login never uses SSO.
 2. In lldap's UI (`https://lldap.private.<domain>`, signed in as lldap's `admin`: § 9.3), create the user with that username,
    display name and email, no password, and add them to `sso_people` and their app groups.
 3. At `https://auth.public.<domain>` they press **Forgot password**, set a password from the emailed link (valid 1 h), log
-   in, and enrol a passkey or TOTP app with an emailed code. Until commsgun's SMTP listener ships, the file notifier holds
-   the link and the code; an admin reads them on the edge (§ 9.2) and passes them on. For a new
+   in, and enrol a passkey or TOTP app with an emailed code. Both emails go through commsgun (app `authelia`,
+   `docs/runbooks/commsgun.md` § 10); if it is down, § 9.2 is the fallback. For a new
    account this first enrolment rests on the mailbox alone; enrol with the person to close that.
 4. In each app, link (§ 5).
 5. Deploy: it copies their new `sub` into lldap (until then it exists only in Authelia and its backup).
@@ -66,18 +79,21 @@ device login never uses SSO.
 | Change | Steps | Takes effect |
 |---|---|---|
 | Grant an app | add the group in lldap's UI; the person links in that app (§ 5) | after linking |
-| Revoke an app | remove the group in lldap's UI; disable the user in that app (webhooks-mcp has none) | new logins at once; app sessions end when disabled in the app; **webhooks-mcp:** a group removal does not end it (refresh survives it, spike S4); remove `david_claude` from `sso_people` instead: access ends within 5 min (SSO spec § 4.11) |
+| Grant or change a role (tenant with `roles`) | add or remove the person's `<tenant>-<role>` group in lldap's UI; they also need the tenant's group | next login; an MCP client at its next token refresh |
+| Revoke an app | remove the group in lldap's UI; disable the user in that app (webhooks-mcp has none) | new logins at once; app sessions end when disabled in the app; **webhooks-mcp:** a group removal does not end it (refresh survives it, spike S4); remove `david_claude` from `sso_people` instead: access ends within 6 min (SSO spec § 4.11) |
 | Reset a password | the person uses **Forgot password** | at once; login still needs the second factor |
 | Lost every device | `authelia storage user totp delete <user>` / `authelia storage user webauthn delete <user> --all` (§ 9.1), then re-enrol **with the admin present** (with no device left, the emailed code alone would suffice) | next login |
 | Unban after regulation | `authelia storage bans user revoke <user>` (§ 9.1) | at once; bans also expire after 5 min |
 | Change email | edit it in lldap's UI | at once for Authelia's emails; xstockstrat keeps its own copy, commsgun and happybabytracker store none; nothing syncs it |
-| Remove a person | remove `sso_people` and their app groups in lldap's UI (no login, no reset); in every app disable them (xstockstrat, in each environment: deactivate them on `/config-ui/users`, then `manage-users.py unlink-sso <email>`; commsgun: `docker compose run --rm -T commsgun-admin admin disable <username>`; happybabytracker: the admin disables or unlinks the parent, which also deletes their push subscriptions and ntfy topic: until then medication reminders keep reaching their devices; if the person is happybabytracker's admin, `docker compose run --rm -T happybabytracker-api admin unlink-sso <username>` and `admin reset-password <username>`, since the admin is never deleted; webhooks-mcp: nothing beyond the group); clear their `sso-sub` in lldap (or a later deploy re-applies it); their Authelia identifier stays: Authelia 4.39.28 has no identifier delete, and it is harmless (out of `sso_people`, ignored by the reconcile, usernames never reused; owner, 2026-11-27) | at once for new logins; refresh tokens per spike S24, app-side refusal otherwise (webhooks-mcp has none: access ends within 5 min, SSO spec § 4.11) |
+| Remove a person | remove `sso_people` and their app groups in lldap's UI (no login, no reset); in every app disable them (xstockstrat, in each environment: deactivate them on `/config-ui/users`, then `manage-users.py unlink-sso <email>`; commsgun: `docker compose run --rm -T commsgun-admin admin disable <username>`; happybabytracker: the admin disables or unlinks the parent, which also deletes their push subscriptions and ntfy topic: until then medication reminders keep reaching their devices; if the person is happybabytracker's admin, `docker compose run --rm -T happybabytracker-api admin unlink-sso <username>` and `admin reset-password <username>`, since the admin is never deleted; webhooks-mcp: nothing beyond the group); clear their `sso-sub` in lldap (or a later deploy re-applies it); their Authelia identifier stays: Authelia 4.39.28 has no identifier delete, and it is harmless (out of `sso_people`, ignored by the reconcile, usernames never reused; owner, 2026-11-27) | at once for new logins; refresh tokens per spike S24, app-side refusal otherwise (webhooks-mcp has none: access ends within 6 min, SSO spec § 4.11) |
 | Change an xstockstrat role | `manage-users.py update-roles <email> --roles …` against that environment | web: at the next access-JWT refresh, up to `jwt.access_ttl_seconds` (default 900 s); MCP: within ~60 s |
 
 ## 5. Linking app accounts
 
 Linking is always explicit. No app matches by email or username, and none creates accounts on first login (no app
 implements auto-provisioning; never set `OIDC_AUTO_PROVISION`, which commsgun and happybabytracker refuse even as `false`).
+A tenant that lists `roles` is the exception by design: its app creates the account at the first login of a person in
+one of its role groups, and refuses anyone in none (tenant kit spec § 6.6).
 Where a local login is needed, switch the app to `both` for the window. For xstockstrat a `both` window cuts every
 Authelia-connected MCP connector off until it is back on `oidc` (its MCP uses the built-in OAuth server in `both`);
 reconnect each one afterwards (§ 6).
@@ -122,13 +138,15 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 
 ## 6b. webhooks-mcp cutover
 
-1. Deploy with `AUTH_MODE=static+oauth`, `OAUTH_ISSUER=https://auth.public.<domain>` (no trailing slash) and
-   `OAUTH_RESOURCE=https://webhooks-mcp.public.<domain>/mcp` (path exactly `/mcp`); the three are set and removed
-   together (webhooks-mcp contract C4). Both the static key and Authelia tokens work.
+1. Deploy in `static+oauth` (done, PR #154; the `webhooks_mcp_auth_mode` variable it used was removed with the key). The env file then set
+   `AUTH_MODE`, `OAUTH_ISSUER=https://auth.public.<domain>` (no trailing slash) and
+   `OAUTH_RESOURCE=https://webhooks-mcp.public.<domain>/mcp` (path exactly `/mcp`) together, and `static` removes all three
+   (webhooks-mcp contract C4). Both the static key and Authelia tokens work. Caddy also proxies
+   `/.well-known/oauth-protected-resource/mcp`, and the container reaches the portal through `extra_hosts` (`host-gateway`).
 2. Move every `MCP_AUTH_KEY` consumer: the Claude.ai connector signs in as `david_claude` (the only consumer in the
    access logs; manual `curl` tests use the static key only in this window).
-3. Set `AUTH_MODE=oauth` and retire `MCP_AUTH_KEY`. Rollback: back to `static+oauth` (or `static`), the key still in SOPS
-   until this step is proven.
+3. `oauth` (done 2026-11-30, PR #156) and the key retired from the template and `init_secrets.py` (PR #158) and from SOPS (#172). Rollback now: revert the PRs, run **init-secrets** with
+   `fill_missing` (the old key is gone, so a new one is made) and deploy; a new key means any static client needs it.
 
 `SEED_USER_ID` (the `user_id` that owns seeded and legacy rows) is unaffected: linking keeps every `user_id`.
 
@@ -136,7 +154,7 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 
 1. Create the new person (§ 3); they get a new `sub` at first login.
 2. In each app, unlink the old identity and link the new one (§ 5): xstockstrat `manage-users.py unlink-sso <email>`;
-   commsgun `docker compose run --rm -T commsgun-admin admin unlink <username>`; happybabytracker parents through the
+   commsgun `docker compose -f /opt/edge/tenants/commsgun/compose.yml run --rm -T commsgun-admin admin unlink <username>`; happybabytracker parents through the
    admin's unlink, its admin through `docker compose run --rm -T happybabytracker-api admin unlink-sso <username>`;
    webhooks-mcp nothing to unlink (give the new person group `webhooks-mcp`).
 3. Remove the old person (§ 4: `sso-sub` cleared, Authelia identifier left); the old username is never reused.
@@ -145,12 +163,12 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 
 | Situation | Effect | Action |
 |---|---|---|
-| Authelia down | no new SSO logins; open app sessions keep working; MCP calls work until their access token expires (webhooks-mcp: 5 min, since refresh needs Authelia); after 3600 s every MCP call fails (SSO spec § 3 signing keys) | Gatus alerts via ntfy; fix and restart. Break-glass: switch the app to `both` and use its local login. A happybabytracker parent who joined by SSO has no password: the admin presses **Reset link**, which for a parent without one issues an invite link (72 h); with the app in `both` the parent opens it, sets a password and signs in with it. For xstockstrat that ends MCP access through Authelia at once: its MCP moves to the built-in server (§ 6 rollback). |
+| Authelia down | no new SSO logins; open app sessions keep working; MCP calls work until their access token expires (webhooks-mcp: 5 min, plus a 60 s grace, since refresh needs Authelia); after 3600 s every MCP call fails (SSO spec § 3 signing keys) | Gatus alerts via ntfy; fix and restart. Break-glass: switch the app to `both` and use its local login. A happybabytracker parent who joined by SSO has no password: the admin presses **Reset link**, which for a parent without one issues an invite link (72 h); with the app in `both` the parent opens it, sets a password and signs in with it. For xstockstrat that ends MCP access through Authelia at once: its MCP moves to the built-in server (§ 6 rollback). |
 | Authelia restarted | portal sessions end (they are in memory); app sessions and refresh tokens survive | none |
 | Authelia SQLite lost | second factors and refresh tokens gone; `sub`s re-applied from lldap before it serves | Restore from the edge backup (`docs/runbooks/recovery.md`) **before anyone logs in**. Without one: redeploy and re-enrol everyone with an admin present; app links survive. |
 | lldap down | no logins and no resets | Gatus alerts; fix and restart. Break-glass as for Authelia down. |
 | lldap SQLite lost | people and passwords gone | Restore from the edge backup. Without one: recreate each person by hand with the same username; the next deploy copies each `sub` back from Authelia; everyone resets their password. Both databases lost without backups: people relink in every app (§ 7). |
-| commsgun down | no reset or enrolment emails; logins unaffected | fix commsgun; meanwhile switch Authelia to the file notifier and relay by hand |
+| commsgun down | no reset or enrolment emails (Gatus `commsgun-smtp`); logins unaffected | fix commsgun; if it stays down, switch Authelia to the file notifier by PR and deploy, and relay by hand (§ 9.2) |
 
 headscale, SSH and the tailnet do not depend on Authelia; the break-glass path in `docs/runbooks/recovery.md` is unchanged.
 
@@ -176,9 +194,16 @@ instead. With Authelia stopped, use `run --rm --no-deps -T authelia` in place of
 `identifiers add` by hand: the deploy's reconcile is its only writer (§ 9.4). 4.39.28 has no identifier delete, and `add`
 refuses a username that already has a row.
 
-### 9.2 The file notifier (until P5)
+### 9.2 The file notifier (fallback)
 
-Authelia writes reset links and one-time codes to `/data/notification.txt` in its volume. After the person presses the
+Since P5 Authelia mails through commsgun. Its template and tasks read the server, login, sender, TLS name and CA only
+from the inventory's `sso_smtp`: the address and TLS name are literals that repeat commsgun's link `authelia-smtp` and its
+SMTP TLS set (`scripts/tenant-manifest-test.py` keeps them equal), the rest are the SOPS keys `commsgun_app_key_authelia`,
+`commsgun_senders.authelia.default_sender` and `commsgun_smtp_tls_ca_crt` (written as `authelia/config/certs/authelia-smtp-ca.crt`).
+
+The file notifier is the fallback while commsgun stays down: a PR replaces the `notifier.smtp` block in
+`roles/stack/templates/authelia-config.yml.j2` with `filesystem: {filename: /data/notification.txt}`,
+then deploy; revert the PR once commsgun is back. With it, Authelia writes reset links and one-time codes to `/data/notification.txt` in its volume. After the person presses the
 button, read it and pass on only the link or the code, over a channel you trust:
 
 ```sh
@@ -207,10 +232,11 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    Authelia (both migrate their databases on start; rollback is a restore). Otherwise Authelia keeps serving throughout.
 2. Create both containers and their volumes, and give each volume's `_data` to uid 10001 (`0700`).
 3. Start lldap. Authelia exits at start until its bind account exists, so it starts only in step 6.
-4. `edge-sso-sync ensure` (`scripts/sso_sync.py`): creates each missing group of `sso_groups`; creates `sso-sub` as a single,
+4. `edge-sso-sync ensure` (`scripts/sso_sync.py`): creates each missing group of `sso_groups`, each tenant's group with
+   an OIDC client and each role group `<tenant>-<role>` (the model's `role_groups`); creates `sso-sub` as a single,
    hidden, not user-editable `STRING`, and refuses (exit 2) if one exists in any other shape; creates the bind account
    `authelia` (`authelia@ldap.invalid`) if missing, adds it to `lldap_password_manager`, refuses if it is in any
-   `sso_groups` group, and sets its password from SOPS (`authelia_ldap_bind_password`) with `lldap_set_password`: the
+   of those groups, and sets its password from SOPS (`authelia_ldap_bind_password`) with `lldap_set_password`: the
    password in that exec's environment, the admin side as the script's session token, which it then revokes by logging out
    (Docker's exec events record argv, not env). The logout ends every lldap UI session of `admin` open at that moment.
 5. `edge-sso-sync reconcile`: `storage migrate up`, an export, then for each `sso_people` member (usernames case-insensitive):
@@ -222,7 +248,10 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    checks `/api/health` and the discovery issuer through Caddy on `auth.public.<domain>`.
 
 It never creates, changes or deletes any other person or membership, never deletes a group, attribute or identifier,
-and the reconcile ignores users outside `sso_people`. Its summaries print usernames and counts only.
+and the reconcile ignores users outside `sso_people`. lldap treats group names that differ only in case as one group,
+and so does the ensure: a group made by hand as `OK-Admin` counts as `ok-admin`, keeps its name and is not created
+again. A role dropped from a manifest leaves its group and its members in
+lldap: remove the group in lldap's UI once the app no longer reads it. Its summaries print usernames and counts only.
 
 ### 9.5 A failed reconcile (exit 2)
 
@@ -260,7 +289,8 @@ deploy, which restarts Authelia:
 3. **Retire:** remove the old entry and its SOPS key.
 
 `TODO(verify)` at each app's cutover: an app that caches the JWKS and does not refetch on an unknown `kid` refuses the new
-tokens until its cache expires.
+tokens until its cache expires. happybabytracker: settled by its spec (5.5): its key set is refetched once it is 300 s old
+and fails closed, so a new key is picked up within 300 s, well inside step 2.
 
 ### 9.9 Rotate an OIDC client secret
 
@@ -272,4 +302,6 @@ logins fail. In P1 no app holds a secret yet.
    (`docs/runbooks/commsgun.md` § 2, step 3): it creates the pair whole. Merge.
 2. Deploy: Authelia restarts with the new hash.
 3. Give the app the plain value: xstockstrat copies it into its config service (`ui/oidc.client_secret`, § 6 step 2);
-   commsgun and happybabytracker get it when they are wired (P5, P6).
+   commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its `commsgun-ui.env`; the env-file
+   change recreates the UI); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
+   (`OIDC_CLIENT_SECRET` in its `happybabytracker-ui.env`; the env-file change recreates the UI).

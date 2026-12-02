@@ -36,7 +36,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   }
   respond @not_anthropic 403
   ```
-- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; P1 edge infra implemented, not yet deployed).** Admin reference:
+- **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; program closed 2026-12-01, xstockstrat prod deferred).** Admin reference:
   `docs/runbooks/sso.md`; full design, findings and open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`.
   - Why not custom: xstockstrat's own OAuth server (agent facade + identity) covers MCP OAuth only (no ID tokens, JWKS, key rotation
     or logout), and its MFA and lockout never got built (see "Login hardening is upstream's gap"). Why not Authentik, Keycloak or
@@ -58,7 +58,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - Apps own users and roles; Authelia proves identity and gates which app a person opens (one group per app, `default_policy:
     deny`, `two_factor`). Linking is explicit ("Link SSO" from a signed-in local account, or an invite redeemed by SSO), keyed on
     `(issuer, subject)`; unlinked logins and MCP tokens are refused; no email matching, no group-to-role mapping, no just-in-time
-    provisioning (no app implements it; amended 2026-11-24). webhooks-mcp has no accounts: it authorizes by issuer,
+    provisioning (no app implements it; amended 2026-11-24). The exception, by design, is a tenant whose manifest lists `roles`
+    (the tenant kit): lldap groups `<tenant>-<role>` are its role assignments, its app creates the account at the first login
+    of a person holding one, and its clients may ask for the `groups` claim (owner, tenant kit spec § 6.6 and § 10, 2026-12-02);
+    the tenant's own group still gates the portal. webhooks-mcp has no accounts: it authorizes by issuer,
     audience and the `webhooks-mcp` scope, which only that group's client gets (no Claude Code or client-credentials
     clients: the access logs show none in use, 2026-11-27). xstockstrat keeps a local password for every user (no SSO-only accounts), which keeps
     DigitalOcean supported. Env-seeded admins become a "create if empty" CLI bootstrap plus a one-time import.
@@ -67,8 +70,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     at `lldap.private.<domain>`, where admins add, change and offboard people; SOPS holds no people. Being the passwords' only
     writer is what makes self-service reset possible (Authelia's file backend would rewrite a file rendered from SOPS). The
     cost, accepted: no git audit trail for people, and no rebuild of people without a backup. The repo declares only the group
-    names Authelia's rules use and an `sso-sub` attribute; a deploy ensures they exist and never touches people or
-    memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27). Login requires lldap
+    names Authelia's rules use, the role groups manifests list, and an `sso-sub` attribute; a deploy ensures they exist
+    and never touches people or memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27). Login requires lldap
     group `sso_people`, and offboarding removes it, since lldap cannot disable a user; the filter also keeps lldap's `admin`
     and Authelia's bind account off the portal. lldap's `key_seed` never rotates.
   - Reset links last 1 h, to absorb Resend's rate limiting. Emails come from `auth@<domain>` (commsgun app `authelia`, 5 a
@@ -85,21 +88,43 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     (option A, SSO spec § 4.8; Known traps, "SSO P1").
   - Authelia's, lldap's and commsgun's databases are in the twice-daily edge backup; the storage encryption key is in SOPS. A
     deploy runs the backup before an Authelia or lldap digest change, because both migrate their storage on start.
+- **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
+  the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
+  tenant (`docker compose -p <directory name> down`, never `-v`), then removes the directory, whose
+  env files hold secrets. Without it a reverted migration fails: the departed project still holds its loopback ports when
+  the core starts the same service. Data stays in the volume, which the next owner adopts. Mechanism:
+  `roles/tenant/tasks/retire.yml`, called from `playbooks/site.yml`'s pre_tasks.
+- **Each edge service is a tenant with its own Compose project; a network it shares with the core belongs to the core**
+  (2026-12-02, stage 1). A tenant is one manifest plus one registry entry, and `docker compose up` for it touches only its
+  project, so a tenant that cannot start leaves the core and the other tenants converging: its failure is recorded, the
+  later roles (monitoring, backup) still run, and the play fails at its end. Rejected: one project rendered from the core
+  plus every manifest (one bad tenant fails `up` for the whole edge) and a compose file shipped by the tenant (arbitrary
+  Compose is far harder to validate than a narrow manifest, and routes, probes, secrets and OIDC still need one). Caddy,
+  Gatus, Authelia, the split-horizon names and the backup stay single files the core renders from the model. A link
+  (`edge_links`) is a network in the core project, named `edge_<link>`, which the tenant declares `external`: the core
+  starts first and never waits for a tenant, and `edge_authelia-smtp` kept the Docker name it had, so commsgun's move did
+  not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
+  names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
+  `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
 
 ## Known traps
 
 - **webhooks-mcp is the first custom-code service on the edge; its ingest side is unauthenticated by design.** Ingestion (container port 9101, host
-  `webhooks_ingest_private_hostname`, `webhooks.private.<domain>`) has no auth and must stay
+  route `ingest` of `tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
   tailnet-only. Minted URLs carry that name (`INGEST_BASE_URLS`). It is one URL on 443 for every environment:
-  in the `*.private` site its handle sits after `import tailnet_only` and before `import deny_staging_vm`, so the staging VM reaches
-  the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
+  with `staging_vm: allow`, its handle in the `*.private` site sits after `import tailnet_only` and before `import deny_staging_vm`, so the
+  staging VM reaches the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
   proxied to the same listener and store, so the second port bought no separation. `scripts/caddy-routing-test.sh` pins the order.
-  - Only `/mcp` of the public host is proxied, to 9100 (`webhooks_mcp_public_hostname`, `webhooks-mcp.public.<domain>`; the former
-    `webhooks-mcp.<domain>` is no longer served, the MCP clients having been re-pointed on 2026-11-20), and it is protected by a static bearer key
-    (`webhooks_mcp_auth_key`), not OAuth. Tailnet clients are rate-limited there too (zone `webhooks-mcp-portal_webhooks_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
-  - Caddy's ingest body cap (`body_limits.webhooks_ingest`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
+  - Only `/mcp` and its RFC 9728 metadata (`/.well-known/oauth-protected-resource/mcp`) of the public host are proxied, to 9100
+    (route `mcp`, `webhooks-mcp.public.<domain>`; the former `webhooks-mcp.<domain>` is no longer served, the MCP
+    clients having been re-pointed on 2026-11-20). Authelia tokens protect it (`AUTH_MODE=oauth`, contract C1/C4; the static key
+    `webhooks_mcp_auth_key` was retired 2026-11-30). The env file has no `MCP_AUTH_KEY` line at all: the app refuses even an empty
+    one, and no image older than its OAuth modes (webhooks-mcp #17) can start without a key. Tailnet clients are rate-limited there too (zone `webhooks-mcp_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
+  - Caddy's ingest body cap (the `ingest` route's `body_limit`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
     The listener answers 503 once 32 ingest requests are in flight; publishers must retry.
-  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `webhooks-data`. A bind mount would be root-owned and the
+  - The MCP route's rate limit is the shared `ratelimit.mcp` (`like: mcp`, 120 a minute per address, the limit webhooks-mcp
+    had before it became a tenant), in its own zone `webhooks-mcp_mcp`. Changing `ratelimit.mcp` therefore changes every MCP route that uses it.
+  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `edge_webhooks-data` (adopted by the tenant). A bind mount would be root-owned and the
     container would exit at start.
   - The store bounds itself (1 GiB budget, 7-day TTL) and is not in the edge backup, by decision: the data is transient.
 - **Portals live under two wildcard zones, `*.public.<domain>` and `*.private.<domain>`.** One certificate per zone over the
@@ -129,40 +154,56 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   internet client (measured 2026-11-19), so it never used it; the fix is in xstockstrat. The former names
   `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served at all (owner, 2026-11-20): no redirect, no certificate,
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
-- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only.** The enqueue route (`commsgun_enqueue_private_hostname`,
-  `comms.private.<domain>`, container port 9200) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
+- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (the tenant's route `enqueue`,
+  `comms.private.<domain>`, container port 9200; `tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
   and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
-  - Admin port 9201 is never published. The two containers sit on their own compose network (`commsgun`), so no other stack
+  - Admin port 9201 is never published. The two containers sit on their tenant network (`commsgun`, 172.16.200.0/28), so no other
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
-  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `commsgun-data`. A bind mount would be root-owned and
+  - Since SSO P5 the hub also sits on `authelia-smtp`, a network shared only with Authelia, for its SMTP submission listener (9203, never
+    published; STARTTLS with the edge-local CA and the `authelia` app key are its controls). Since stage 1 it is a link the core project owns
+    (`edge_links`; Docker name `edge_authelia-smtp`, which the tenant declares external), so the core never names commsgun. Both networks have
+    fixed subnets and the hub fixed addresses (the manifest's `addresses`, 172.16.200.10; the link's `address`, 172.16.200.26, which
+    `sso_smtp.address` repeats), and each listener binds to one address, so 9200/9201 never answer on
+    `authelia-smtp` and 9203 never answers on `commsgun`. The `commsgun` attachment carries `gw_priority: 1`: without it the
+    `127.0.0.1:9200` publish lands on the `authelia-smtp` endpoint and resets (shown in CI, `sso-stack-test.py`). The admin CLI runs as the
+    `commsgun-admin` service (the manifest's profile service `admin`) with `network_mode: none`, since a `compose run` of `commsgun-api` would ask for the same fixed addresses.
+  - The container is `read_only` and runs as uid 10001, so `/data` must be a named volume (`edge_commsgun-data`, adopted by the tenant). A bind mount would be root-owned and
     the container would exit at start. The store (SQLite, `/data/commsgun.db`) is in the twice-daily edge backup (SSO spec decision 17); queued
     messages still expire within 24 hours.
   - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-commsgun` proposes a pair only when both
-    images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (`body_limits.commsgun_enqueue`,
+    images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (the route `enqueue`'s `body_limit`,
     262144 bytes) must equal the API's own cap.
   - `resend_api_key` must be a full-access Resend key: bounce tracking reads email status, and a sending-only key makes every status poll fail.
-  - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret containing a quote,
-    backslash or line break (`roles/stack/tasks/main.yml`, "Commsgun API environment").
+  - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret that reaches an env line
+    as is and contains a quote, backslash or line break (the tenant role's "Secret problems", also run before the core changes
+    for a tenant new to the edge). In the tenant, app keys and senders reach only `COMMSGUN_CONFIG`, whose JSON escapes them;
+    but `commsgun_app_key_authelia` is also Authelia's `EDGE_SMTP_PASSWORD` env line and `commsgun_senders.authelia.default_sender`
+    its single-quoted `sender`, both checked by the stack role ("Authelia's SMTP password fits…", "Authelia's sender fits…").
   - **The dashboard's filters live in the URL query, and recipient addresses are in them.** Caddy's default JSON access log
-    would carry them, so the whole `*.private` site logs to its own access log (`private.access.log`) that drops the query, `Referer` and
-    `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers
+    would carry them, so the `*.private` and `*.public` sites log to their own access logs (`private.access.log`, `public.access.log`) that
+    drop the query, `Referer` and `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers
     print the full URI and `Referer` on an upstream error, bypassing the per-host filter. The default logger therefore excludes them and a
     second logger, `redacted_requests`, takes them with the query and `Referer` stripped. `caddy-routing-test.sh` checks the canary address does not appear.
   - The dashboard builds its origin and its login rate-limit key from Caddy's default `X-Forwarded-Proto`, `-Host` and `-For` and answers 400
-    unless the derived origin equals its `ORIGIN` (`https://commsgun_ui_private_hostname`); never strip or override those headers on that handle.
+    unless the derived origin equals its `ORIGIN` (the route `ui`'s origin, since SSO P5); never strip or override those headers on that handle.
   - Staging: app `xstockstrat-staging` is registered (own key, lower limits) but has no route: `deny_staging_vm` aborts the staging VM
     on every `*.private` name except the webhooks ingest, so it cannot reach `comms.private.<domain>`.
+  - The dashboard (route `ui`, `commsgun.public.<domain>`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
+    zone and two login zones on `POST /login` and `POST /account` (5 a minute, 30 an hour per address); in `local` and `both` its password
+    login is internet-facing, so the login zones are the brute-force control (commsgun spec § 13, accepted by the owner 2026-11-27).
   - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,
-    `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the dashboard login and the enqueue route; both are
-    authenticated (dashboard password, per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
+    `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
-- **happybabytracker (family tracker) is reached as commsgun's dashboard is, and its database is in the edge archive.** The route is
-  `happybabytracker_ui_private_hostname` (`happybaby.private.<domain>`, host port 9212); the API (9210) is never published and shares a compose
-  network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
-  - Reach: the owner accepted (2026-11-21) the commsgun dashboard's reach (the last bullet of the commsgun entry above): every tailnet
-    identity with a grant on `tag:edge:443` reaches the login page, and the login is the only control. No policy or Caddy change, since grants are per
-    port, not per name. The handle sits after `deny_staging_vm`, so the staging VM cannot reach it, and it sets no `header_up` or `trusted_proxies`
-    (EDGE-02): the UI builds its origin and login limiter key from Caddy's `X-Forwarded-*` and answers 400 unless the origin equals its `ORIGIN`.
+- **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
+  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `tenants/happybabytracker/manifest.yml` and its registry entry); the
+  API (9210) is never published and shares its tenant network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
+  - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
+    the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is generated from that route in the `*.public` site,
+    before the `edge_sites` loop, with its own `happybabytracker_general` zone and two login zones over the six password POSTs
+    (`/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`), which are the brute-force control with the
+    app's in-memory limiter. It imports `deny_staging_vm`, strips `authelia_session`, and sets no `header_up X-Forwarded-*` or
+    `trusted_proxies` (EDGE-02): the UI builds its origin and login limiter key from Caddy's `X-Forwarded-*` and answers 400 unless the
+    origin equals its `ORIGIN`. `happybaby.private.<domain>` is retired from its four EDGE-07 places.
   - The database is in the archive: it holds the family's records. The timer runs at
     00:00 and 12:00 UTC; the Gatus heartbeat keeps its name `nightly-backup` (EDGE-10: pushers call that URL) with a 14 h interval. `edge-backup` fails the whole
     run, headscale included, when `happybabytracker.db` (or any other archived database: "SSO P1" below) is missing from its volume; the app creates it at its first start.
@@ -175,16 +216,20 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `_data` at a `0755` directory under `/run`, and only then drops to 10001 with no capabilities. Rejected: `CAP_DAC_READ_SEARCH` on the
     `sqlite3` process (it could read any host file) and a helper container (another image pin, declined by the owner). The cost: the backup
     service needs mount rights (it is root with default capabilities and sets no `ProtectSystem` or `PrivateMounts`); a sandboxed unit would break it.
-  - The secrets block asserts what the app checks at start (password 16 characters, internal token 32, username `^[a-z0-9._-]{3,32}$`) before it writes an env
-    file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
-    comment above the commsgun block claiming `fail_msg` is printed does not hold there). The runbook's first-deploy section says how to find the key.
-  - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin, always as a
-    pair, after an assert of the app's start check (43 unpadded base64url characters). The subject is a tailnet-only name; whether Apple's push
+  - The manifest's secret `min_length` and `pattern` mirror what the app checks at start (internal token and seal key 32 characters; the env admin was
+    retired once imported, and the CLI owns the admin), and the deploy refuses a secret that misses them before it writes an env file. The check runs
+    under `no_log: true`, which censors a failing task completely (on ansible-core 2.21.4 a failing assert showed its name, never the key), so a second
+    task without `no_log` prints the problems, which hold key names only (the tenant role's "Secret problems" and "Secrets are usable").
+  - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `happybabytracker-api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin,
+    always as a pair, once the key passes the manifest's `pattern` for the app's start check (43 unpadded base64url characters). The subject is the public name since P6; whether Apple's push
     service accepts it is `TODO(verify)` on a real iPhone. Rendering was added ahead of the image that reads it (plan 6): an older
     image ignores both variables. A changed key invalidates every push subscription, so `fill_missing` never replaces it. `HBT_ALLOW_FAKE_PUSH` is never rendered.
-  - Invite and reset tokens travel in the URL path, so `private.access.log` (path kept, query dropped) holds them until the active file reaches 50 MiB and its rolled copy ages out (720 h, at most 5 rolled copies); the owner accepted that,
-    as each works once and expires in 72 h or 1 h. Caddy's `redacted_requests` logger keeps the path too and writes to stderr, so the tokens also sit in the `caddy` container's Docker `local` log (10 MiB, 3 files). No log shipper exists on the edge; any future one must scrub `/invite/*` and `/reset/*`, since the app's
-    rule is that those tokens never reach OTEL.
+  - Invite and reset tokens travel in the URL path. Since P6 the `*.public` file logger and the stderr `redacted_requests` logger rewrite
+    `/invite/<token>` and `/reset/<token>` to `/invite/` and `/reset/` with one `regexp` filter, `^(/(?:invite|reset)/)[^?]*|\?.*` → `${1}`,
+    which also drops the query (a log field takes one filter; `caddy-routing-test.sh` proves the `${1}` expansion on the pinned Caddy). The
+    pattern covers every host in the zone, since per-host loggers match exact names only. Before P6, `private.access.log` and the Docker log kept the
+    path; the owner accepted that, and those lines age out (720 h). No log shipper exists on the edge; any future one must scrub `/invite/*` and
+    `/reset/*`, since the app's rule is that those tokens never reach OTEL.
   - The two image pins move together: `bump-happybabytracker` proposes a pair only when both images carry the same revision label.
 - **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28
@@ -284,7 +329,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   old inode: `caddy reload` exited 0 and Caddy kept the old config (staging's 8443 stayed tailnet-gated after deploy 21, and `unsafe_writes`
   does not help, it renames first). The stack role now also compares the container's hash of the file with the host's and restarts Caddy on a mismatch.
 - **Rate-limit zone names are global across sites.** Two `rate_limit` blocks with a zone called `login` share one counter per client IP, so six prod
-  login attempts left staging answering 429 to its first (verify run 40). Every zone is prefixed with the site's `name` (`xstockstrat_`, `xstockstrat-staging_`, `webhooks-mcp_`).
+  login attempts left staging answering 429 to its first (verify run 40). Every zone is prefixed with the site's or tenant's `name` (`xstockstrat_`, `xstockstrat-staging_`, `webhooks-mcp_`).
 - **Workflows commit to `main` with the owner's fine-grained PAT, which bypasses the pull-request rule.** The rule blocked `init-secrets`,
   and `GITHUB_TOKEN` cannot be a bypass actor. The owner chose a PAT over a GitHub App and over branch-and-PR. What it costs: the token
   acts as the owner and expires; whoever can approve a `production` run and get workflow code onto `main` can change any file on `main`,

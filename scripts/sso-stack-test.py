@@ -2,20 +2,26 @@
 """Runs the pinned Authelia image against the rendered configuration (S20, B1) and the generated client hashes (S6), and
 starts the rendered authelia and lldap services hardened on fresh volumes (Review Focus 1), in the deploy's order: lldap,
 `sso_sync.py ensure`, `sso_sync.py reconcile`, then Authelia; then runs the sync against the live pair (Task 6 Step 4).
-SSO_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker into a failure."""
+The stack's configuration carries the fixture tenants beside the real ones, so the role groups and the `groups` claim are
+proved end to end. SSO_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker into a failure."""
 import base64
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
 import re
 import secrets
 import shutil
+import smtplib
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -26,12 +32,23 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import sso_sync  # noqa: E402
+import tenant_model  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("authelia_config_test", ROOT / "scripts/authelia-config-test.py")
 cfg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cfg)
+_snap_spec = importlib.util.spec_from_file_location("tenant_snapshot", ROOT / "scripts/tenant-snapshot.py")
+snapshot = importlib.util.module_from_spec(_snap_spec)
+_snap_spec.loader.exec_module(snapshot)
+_mt_spec = importlib.util.spec_from_file_location("tenant_manifest_test", ROOT / "scripts/tenant-manifest-test.py")
+mt = importlib.util.module_from_spec(_mt_spec)
+_mt_spec.loader.exec_module(mt)
 
 IMAGE = cfg.V["authelia_image"]
+# The fixture tenants beside the real ones: clients `ok` and `ok-mcp-claude-roles` ask for `groups`, the others do not.
+RV = tenant_test_vars.with_fixtures_beside_real(cfg.load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
+CLIENT_KEYS = init_secrets.OIDC_CLIENT_KEYS + [k for k in RV["edge_tenant_model"]["oidc_pairs"] if k not in init_secrets.OIDC_CLIENT_KEYS]
 REQUIRE = os.environ.get("SSO_STACK_TEST_REQUIRE_DOCKER") == "1"
 MATCH, NO_MATCH = "The password matches the digest.", "The password does not match the digest."
 
@@ -62,11 +79,15 @@ class PinnedImage(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = Path(tempfile.mkdtemp())
         cls.dir.chmod(0o755)
-        (cls.dir / "config").mkdir(mode=0o755)
-        pairs = init_secrets.oidc_client_pairs()
-        conf = cls.dir / "config/configuration.yml"
-        conf.write_text(cfg.render(pairs))
-        conf.chmod(0o644)
+        pairs = init_secrets.oidc_client_pairs(CLIENT_KEYS)
+        for name, vars in (("config", cfg.V), ("config-fixtures", RV)):
+            (cls.dir / name).mkdir(mode=0o755)
+            (cls.dir / name / "certs").mkdir(mode=0o755)  # certificates_directory must exist
+            (cls.dir / name / "certs/authelia-smtp-ca.crt").write_text(smtp_ca_pem())
+            (cls.dir / name / "certs/authelia-smtp-ca.crt").chmod(0o644)
+            conf = cls.dir / name / "configuration.yml"
+            conf.write_text(cfg.render(pairs, vars))
+            conf.chmod(0o644)
         env = test_env()
         lines = "".join(f"{k}={v}\n" for k, v in env.items())
         (cls.dir / "with-filter.env").write_text(lines + "X_AUTHELIA_CONFIG_FILTERS=template\n")
@@ -76,9 +97,9 @@ class PinnedImage(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.dir, ignore_errors=True)
 
-    def validate(self, env_name):
+    def validate(self, env_name, config="config"):
         return authelia("validate-config", "--config", "/config/configuration.yml",
-                        env_file=self.dir / env_name, config_dir=self.dir / "config")
+                        env_file=self.dir / env_name, config_dir=self.dir / config)
 
     def test_validate_config_passes_only_with_the_template_filter(self):
         ok = self.validate("with-filter.env")
@@ -87,6 +108,10 @@ class PinnedImage(unittest.TestCase):
         bare = self.validate("without-filter.env")
         self.assertNotEqual(bare.returncode, 0, "the env templates must stay literal without X_AUTHELIA_CONFIG_FILTERS")  # B1
         self.assertIn('env \\"EDGE_', bare.stdout + bare.stderr)
+
+    def test_validate_config_accepts_the_clients_that_ask_for_groups(self):
+        ok = self.validate("with-filter.env", "config-fixtures")  # web_groups, mcp_groups and the `groups` scope
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
     def test_crypto_hash_validate_accepts_the_generated_pairs(self):
         key = init_secrets.OIDC_CLIENT_KEYS[0]
@@ -101,6 +126,15 @@ class PinnedImage(unittest.TestCase):
 
 PROJECT = "sso-stack-test"
 SERVICES = ("lldap", "authelia")
+COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; commsgun-admin is profiled, never started
+# The commsgun tenant as the registry, its manifest and roles/tenant render it; its link is the core's authelia-smtp.
+CG = next(t for t in cfg.V["edge_tenant_model"]["tenants"] if t["name"] == "commsgun")
+[LINK] = cfg.V["edge_tenant_model"]["links"]
+CG_API_ADDRESS = next(x for x in CG["services"] if x["key"] == "api")["addresses"]["default"]
+CG_SMTP_ADDRESS, CG_SERVER_NAME = LINK["address"], init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"]  # the set init_secrets generates
+_ENSURE = cfg.ENV.compile_expression(cfg.find_task(cfg.TASKS, cfg.SYNC["ensure"][0])["ansible.builtin.command"]["argv"].strip()[2:-2])(**RV)
+SSO_GROUPS = _ENSURE[_ENSURE.index("--groups") + 1:_ENSURE.index("--bind-user")]  # the deploy's --groups, fixtures included
+ROLE_GROUPS = [g["name"] for g in RV["edge_tenant_model"]["role_groups"]]
 HEALTH_URLS = {"authelia": f"http://127.0.0.1:{cfg.V['authelia_port']}/api/health",
                "lldap": f"http://127.0.0.1:{cfg.V['lldap_ui_port']}/health"}
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -112,7 +146,63 @@ def stack_test_secrets():
     for k in ("lldap_admin_password", "authelia_ldap_bind_password"):  # S6: the --opt=value form is what makes these work
         s[k] = "-" + s[k][1:]
     s["authelia_oidc_jwks_key"] = init_secrets.rsa_private_key_pem()
-    return s | init_secrets.oidc_client_pairs()
+    s["commsgun_app_key_authelia"] = secrets.token_urlsafe(36)
+    return s | init_secrets.oidc_client_pairs(CLIENT_KEYS)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # a redirect is read, never followed
+        return None
+
+
+def totp(seed):
+    """RFC 6238 with Authelia's defaults: SHA1, 6 digits, 30 s."""
+    digest = hmac.new(base64.b32decode(seed + "=" * (-len(seed) % 8)), struct.pack(">Q", int(time.time() // 30)), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def jwt_claims(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+class Browser:
+    """A session with the portal on Authelia's port, sending the public name's headers as Caddy does; keeps its cookies."""
+
+    def __init__(self):
+        self.cookies = {}
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def call(self, method, path, json_body=None, form=None, headers=None):
+        h = {"Host": cfg.AUTH, "X-Forwarded-Proto": "https", **(headers or {})}
+        data = None
+        if json_body is not None:
+            data, h["Content-Type"] = json.dumps(json_body).encode(), "application/json"
+        elif form is not None:
+            data, h["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+        if self.cookies:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        req = urllib.request.Request(f"http://127.0.0.1:{cfg.V['authelia_port']}{path}", data=data, headers=h, method=method)
+        try:
+            r = self.opener.open(req, timeout=30)
+        except urllib.error.HTTPError as e:  # every 3xx and error status
+            r = e
+        with r:
+            for c in r.headers.get_all("Set-Cookie") or []:
+                name, _, value = c.split(";", 1)[0].partition("=")
+                self.cookies[name.strip()] = value
+            return r.status, r.headers, r.read()
+
+
+def smtp_tls_pki():
+    """The STARTTLS set of commsgun's SMTP listener as init_secrets generates it, for the notifier's server name."""
+    return init_secrets.tls_set_pki("commsgun_smtp_tls", CG_SERVER_NAME)
+
+
+def smtp_ca_pem():
+    """The public CA certificate only: Authelia's certificates_directory needs it, nothing else of the set."""
+    return smtp_tls_pki()["commsgun_smtp_tls_ca_crt"]
 
 
 @unittest.skipUnless(REQUIRE or docker_ready(), "docker is required")
@@ -124,18 +214,28 @@ class HardenedStart(unittest.TestCase):
         cls.dir = Path(tempfile.mkdtemp())
         cls.dir.chmod(0o750)
         s = stack_test_secrets()
+        pki = smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
+        cg_values = mt.Commsgun().fixture_values(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
+        s["commsgun_app_key_authelia"] = cg_values["commsgun_app_key_authelia"]
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)
+        (cls.dir / "authelia/config/certs").mkdir(mode=0o755)
+        cls.smtp_ca = cls.dir / "authelia/config/certs/authelia-smtp-ca.crt"
+        cls.smtp_ca.write_text(pki["commsgun_smtp_tls_ca_crt"])
+        cls.smtp_ca.chmod(0o644)
         (cls.dir / "lldap").mkdir(mode=0o750)
+        tenant = cls.write_commsgun(cg_values)
         conf = cls.dir / "authelia/config/configuration.yml"
-        conf.write_text(cfg.render(s))
+        conf.write_text(cfg.render(s, RV))
         conf.chmod(0o644)
         for task, path in ((cfg.AUTHELIA_ENV_TASK, "authelia/authelia.env"), (cfg.LLDAP_ENV_TASK, "lldap/lldap.env")):
             (cls.dir / path).write_text(cfg.render_env(task, s))  # compose's env_file: the deploy's single-quoted shape
             (cls.dir / path).chmod(0o600)
-        mini = {"name": PROJECT, "services": {n: cfg.S[n] for n in SERVICES},
-                "networks": {"authelia": cfg.COMPOSE["networks"]["authelia"]},
-                "volumes": {f"{n}-data": cfg.COMPOSE["volumes"][f"{n}-data"] for n in SERVICES}}
+        # One project: the core's services and networks, and the tenant's own network and services, on a fresh volume.
+        services = {**{n: cfg.S[n] for n in SERVICES}, **tenant["services"]}
+        networks = {n: cfg.COMPOSE["networks"][n] for n in ("authelia", LINK["name"])} | {CG["network"]: tenant["networks"][CG["network"]]}
+        mini = {"name": PROJECT, "services": services, "networks": networks,
+                "volumes": {**{v: cfg.COMPOSE["volumes"][v] for v in (f"{n}-data" for n in SERVICES)}, "data": None}}
         (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
         cls.compose("down", "-v", check=False)  # a stale project from a crashed run
         cls.compose("create", "--no-recreate", "lldap", "authelia")
@@ -158,13 +258,41 @@ class HardenedStart(unittest.TestCase):
             print(f"\ncompose up failed:\n{up.stdout}{up.stderr}\n{cls.compose('logs', '--no-color', check=False).stdout}",
                   file=sys.stderr)
 
+    @staticmethod
+    def write_owner_only(path, text):
+        """Created owner-only (0600) from the start, never written first and narrowed after."""
+        path.unlink(missing_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(text)
+
+    @classmethod
+    def write_commsgun(cls, fixture_values):
+        """The tenant role's env files, secret files and compose file; the only test changes are the fake provider, so
+        nothing leaves the runner, and the project's own volume in place of the adopted one. Returns the compose file."""
+        text, _ = snapshot.environments({})
+        ctx = {"authelia_public_hostname": cfg.V["authelia_public_hostname"], "ansible_managed": "sso-stack-test"}
+        rendered = tenant_model.render(CG, fixture_values, cfg.V)
+        files = snapshot.tenant_files(text, ctx, CG, rendered)
+        assert files["commsgun-api.env"].count('"name":"resend"') == 1
+        files["commsgun-api.env"] = files["commsgun-api.env"].replace('"name":"resend"', '"name":"fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
+        tenant = yaml.safe_load(files.pop("compose.yml"))
+        assert tenant["volumes"] == {"data": {"external": True, "name": "edge_commsgun-data"}}
+        for name, content in files.items():
+            cls.write_owner_only(cls.dir / name, content)
+        for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
+            (cls.dir / f["path"]).parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+            cls.write_owner_only(cls.dir / f["path"], f["content"])
+            subprocess.run(["sudo", "-n", "chown", f"{f['uid']}:{f['uid']}", str(cls.dir / f["path"])], check=True)
+            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.dir / f["path"])], check=True)
+        return tenant
+
     @classmethod
     def sync(cls, cmd):
         """The deploy's call: the real script, its secrets on stdin only."""
         args = [sys.executable, str(ROOT / "scripts/sso_sync.py"), cmd, "--lldap-url", LLDAP_URL,
                 "--compose", str(cls.dir / "compose.yml")]
         if cmd == "ensure":
-            args += ["--groups", *cfg.V["sso_groups"], "--bind-user", cfg.V["authelia_ldap_bind_user"],
+            args += ["--groups", *SSO_GROUPS, "--bind-user", cfg.V["authelia_ldap_bind_user"],
                      "--bind-email", cfg.V["authelia_ldap_bind_email"]]
         stdin = {"admin_password": cls.secrets["lldap_admin_password"]}
         if cmd == "ensure":
@@ -214,6 +342,85 @@ class HardenedStart(unittest.TestCase):
     def get(self, url):
         with NO_PROXY.open(url, timeout=10) as r:
             return r.status
+
+    # ---------- SSO P5 (plan Task 6): Authelia's notifier against the pinned commsgun listener, on the rendered networks ----------
+    def commsgun_up(self):
+        """Every P5 check starts from Authelia and both commsgun containers up (another test may have taken the stack down)."""
+        r = self.compose("up", "-d", "--wait", "--wait-timeout", "120", "authelia", *COMMSGUN, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr + self.compose("logs", "--no-color", check=False).stdout)
+
+    def smtp_sessions(self):
+        logs = self.compose("logs", "--no-color", "--no-log-prefix", "commsgun-api", check=False).stdout
+        return [json.loads(line) for line in logs.splitlines() if '"msg":"smtp session"' in line]
+
+    def test_p5_the_enqueue_publish_and_the_admin_path_reach_the_commsgun_network_listeners(self):
+        self.commsgun_up()
+        self.assertEqual(self.get("http://127.0.0.1:9200/healthz"), 200)  # the publish lands on the .10 listener (Assumption 6)
+        self.assertEqual(self.get(f"http://{CG_API_ADDRESS}:9201/healthz"), 200)  # the host-network path
+        nets = self.inspect("commsgun-api")["NetworkSettings"]["Networks"]
+        self.assertEqual(nets[f"{PROJECT}_commsgun"]["IPAddress"], CG_API_ADDRESS)
+        self.assertEqual(nets[f"{PROJECT}_authelia-smtp"]["IPAddress"], CG_SMTP_ADDRESS)
+        self.assertEqual(nets[f"{PROJECT}_commsgun"].get("GwPriority"), 1)
+        self.assertEqual(self.inspect("commsgun-ui")["State"]["Health"]["Status"], "healthy")  # its import went through 9201
+
+    def test_p5_authelia_reset_mail_is_accepted_by_commsguns_listener_over_starttls(self):
+        self.commsgun_up()
+        self.add_person("p5-mail", ["sso_people"])
+        # the sync test counts sso_people members: leave the stack as this test found it
+        self.addCleanup(lambda: self.lldap().gql("mutation($u: String!) { deleteUser(userId: $u) { ok } }", {"u": "p5-mail"}))
+        before = len(self.smtp_sessions())
+        req = urllib.request.Request(f"http://127.0.0.1:{cfg.V['authelia_port']}/api/reset-password/identity/start", method="POST",
+                                     data=json.dumps({"username": "p5-mail"}).encode(),
+                                     headers={"Content-Type": "application/json", "Host": cfg.AUTH, "X-Forwarded-Proto": "https"})
+        with NO_PROXY.open(req, timeout=30) as r:
+            self.assertEqual(r.status, 200)
+        deadline, done = time.monotonic() + 30, []
+        while time.monotonic() < deadline and not done:
+            done = [x for x in self.smtp_sessions()[before:] if x.get("outcome") == "authenticated"]
+            time.sleep(1)
+        logs = self.compose("logs", "--no-color", "authelia", "commsgun-api", check=False).stdout
+        self.assertTrue(done, logs[-4000:])
+        self.assertEqual({k: done[0].get(k) for k in ("app", "queued", "refused", "defects", "last_reply")},
+                         {"app": "authelia", "queued": 1, "refused": 0, "defects": 0, "last_reply": 250}, logs[-4000:])
+        api_logs = self.compose("logs", "--no-color", "commsgun-api", check=False).stdout  # commsgun Rule 4: ids and counts only
+        for leak in ("p5-mail@example.test", self.secrets["commsgun_app_key_authelia"]):
+            self.assertNotIn(leak, api_logs)
+
+    def test_p5_the_listener_refuses_mail_and_hides_auth_before_starttls(self):
+        self.commsgun_up()
+        addr, name = CG_SMTP_ADDRESS, CG_SERVER_NAME
+        with smtplib.SMTP(addr, 9203, timeout=10) as s:
+            s.ehlo()
+            self.assertFalse(s.has_extn("auth"))
+            self.assertEqual(s.docmd("MAIL FROM:<probe@example.test>")[0], 530)
+        r = subprocess.run(["openssl", "s_client", "-starttls", "smtp", "-connect", f"{addr}:9203", "-servername", name,
+                            "-verify_hostname", name, "-CAfile", str(self.smtp_ca), "-verify_return_error"],
+                           input="", capture_output=True, text=True, timeout=30)
+        self.assertIn("Verify return code: 0 (ok)", r.stdout, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertRegex(r.stdout, r"Protocol\s*:\s*TLSv1\.[23]")
+
+    def test_p5_authelia_reaches_only_the_smtp_port_of_commsgun(self):
+        self.commsgun_up()
+        api, smtp = CG_API_ADDRESS, CG_SMTP_ADDRESS
+        for url in (f"http://{smtp}:9200/healthz", f"http://{smtp}:9201/healthz", f"http://{api}:9201/healthz", f"http://{api}:9200/healthz"):
+            # busybox wget's -T does not bound a connect that is dropped (not refused); timeout(1) does
+            r = self.compose("exec", "-T", "authelia", "timeout", "5", "wget", "-T", "3", "-q", "-O-", url, check=False)
+            self.assertNotEqual(r.returncode, 0, url)
+
+    def test_p5_the_admin_cli_runs_without_a_network(self):
+        r = self.compose("run", "--rm", "-T", "commsgun-admin", "admin", "enable", "nosuchuser", check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no such user", r.stdout + r.stderr)
+        self.assertEqual(self.docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                                     "--filter", "label=com.docker.compose.service=commsgun-admin").stdout.strip(), "")
+
+    def test_p5_the_dead_man_does_not_expect_the_cli_service(self):
+        self.commsgun_up()
+        self.compose("up", "-d", "--wait", "--wait-timeout", "120")
+        expected = set(self.compose("config", "--services").stdout.split())
+        running = set(self.compose("ps", "--status", "running", "--services").stdout.split())
+        self.assertNotIn("commsgun-admin", expected)
+        self.assertEqual(running, expected)  # roles/monitoring edge-deadman: config --services minus ps --status running
 
     def test_both_start_healthy_read_only_as_10001_and_again_after_a_restart(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr)
@@ -301,9 +508,89 @@ class HardenedStart(unittest.TestCase):
         subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True)
         self.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap")
 
+    def authorize(self, browser, client, scope, secret=None):
+        """The authorization code flow with PKCE and explicit consent, as a relying party runs it; returns the token
+        response, or {"error": <code>} when the authorization request is refused."""
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        redirect_uri = client["redirect_uris"][0]
+        query = urllib.parse.urlencode({"client_id": client["client_id"], "response_type": "code", "redirect_uri": redirect_uri,
+                                        "scope": scope, "state": secrets.token_urlsafe(16), "nonce": secrets.token_urlsafe(16),
+                                        "code_challenge": challenge, "code_challenge_method": "S256"})
+        status, headers, body = browser.call("GET", f"/api/oidc/authorization?{query}")
+        if status not in (302, 303):  # an error the response mode cannot redirect is a JSON body
+            return {"error": json.loads(body).get("error")}
+        location = urllib.parse.urlsplit(headers["Location"])
+        params = urllib.parse.parse_qs(location.query)
+        if "error" in params:
+            return {"error": params["error"][0]}
+        self.assertEqual(location.path, "/consent/openid/decision", headers["Location"])  # consent_mode: explicit
+        status, _, body = browser.call("POST", "/api/oidc/consent", json_body={
+            "flow_id": params["flow_id"][0], "client_id": client["client_id"], "consent": True, "pre_configure": False})
+        self.assertEqual(status, 200, body)
+        again = urllib.parse.urlsplit(json.loads(body)["data"]["redirect_uri"])
+        status, headers, body = browser.call("GET", f"{again.path}?{again.query}")
+        self.assertIn(status, (302, 303), body)
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(headers["Location"]).query)
+        self.assertIn("code", params, headers["Location"])
+        form = {"grant_type": "authorization_code", "code": params["code"][0], "redirect_uri": redirect_uri, "code_verifier": verifier}
+        auth = {}
+        if secret is None:  # public client
+            form["client_id"] = client["client_id"]
+        else:  # client_secret_basic
+            pair = f"{urllib.parse.quote(client['client_id'], safe='')}:{urllib.parse.quote(secret, safe='')}"
+            auth["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+        status, _, body = Browser().call("POST", "/api/oidc/token", form=form, headers=auth)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def userinfo(self, access_token):
+        status, _, body = Browser().call("GET", "/api/oidc/userinfo", headers={"Authorization": f"Bearer {access_token}"})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_role_groups_exist_after_the_sync_and_only_clients_that_ask_receive_groups(self):
+        r = self.compose("up", "-d", "--wait", "--wait-timeout", "120", *SERVICES, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(ROLE_GROUPS, ["ok-admin", "ok-member", "ok-mcp-reader"])
+        self.assertLessEqual(set(ROLE_GROUPS), {g["displayName"] for g in self.lldap().state()["groups"]})  # made by the ensure
+        groups = ["sso_people", "ok", "ok-mcp", "commsgun", "ok-admin", "ok-mcp-reader"]
+        password = self.add_person("t8person", groups)
+        # the sync test counts sso_people members: leave the stack as this test found it
+        self.addCleanup(lambda: self.lldap().gql("mutation($u: String!) { deleteUser(userId: $u) { ok } }", {"u": "t8person"}))
+        seed = base64.b32encode(os.urandom(32)).decode().rstrip("=")
+        r = self.compose("run", "--rm", "--no-deps", "-T", "authelia", "authelia", "storage", "user", "totp", "generate", "t8person",
+                         "--secret", seed, "--config", "/config/configuration.yml", check=False)
+        self.assertEqual(r.returncode, 0, "totp generate failed")
+        browser = Browser()
+        status, _, body = browser.call("POST", "/api/firstfactor",
+                                       json_body={"username": "t8person", "password": password, "keepMeLoggedIn": False})
+        self.assertEqual((status, json.loads(body)["status"]), (200, "OK"), body)
+        status, _, body = browser.call("POST", "/api/secondfactor/totp", json_body={"token": totp(seed)})  # policies are two_factor
+        self.assertEqual((status, json.loads(body)["status"]), (200, "OK"), body)
+        clients = {c["client_id"]: c for c in cfg.parse((self.dir / "authelia/config/configuration.yml").read_text())
+                   ["identity_providers"]["oidc"]["clients"]}
+
+        # A web client that asks: the ID token and userinfo carry every group the person is in, other tenants' too.
+        web = self.authorize(browser, clients["ok"], "openid profile email groups", self.secrets["authelia_client_secret_ok"])
+        self.assertEqual(sorted(jwt_claims(web["id_token"])["groups"]), sorted(groups))
+        self.assertEqual(sorted(self.userinfo(web["access_token"])["groups"]), sorted(groups))
+        # A web client that does not ask cannot request the scope, and nothing it receives carries the claim.
+        self.assertEqual(self.authorize(browser, clients["commsgun"], "openid profile email groups"), {"error": "invalid_scope"})
+        plain = self.authorize(browser, clients["commsgun"], "openid profile email", self.secrets["authelia_client_secret_commsgun"])
+        self.assertNotIn("groups", jwt_claims(plain["id_token"]))
+        self.assertNotIn("groups", self.userinfo(plain["access_token"]))
+        # An MCP client that asks: its JWT access token carries them.
+        mcp = self.authorize(browser, clients["ok-mcp-claude-roles"], "ok-mcp groups")
+        self.assertEqual(sorted(jwt_claims(mcp["access_token"])["groups"]), sorted(groups))
+        # An MCP client that does not ask.
+        self.assertEqual(self.authorize(browser, clients["ok-mcp-claude"], "ok-mcp groups"), {"error": "invalid_scope"})
+        self.assertNotIn("groups", jwt_claims(self.authorize(browser, clients["ok-mcp-claude"], "ok-mcp")["access_token"]))
+        print("\ngroups claim: released to ok (ID token, userinfo) and ok-mcp-claude-roles (access token) only", file=sys.stderr)
+
     def test_the_sync_ensures_lldap_and_reconciles_each_sub_on_the_live_pair(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr)
-        self.assertSummary(self.ensure_first, {"created_groups": cfg.V["sso_groups"], "created_attribute": True,
+        self.assertSummary(self.ensure_first, {"created_groups": SSO_GROUPS, "created_attribute": True,
                                                "created_bind_user": True})
         self.assertSummary(self.reconcile_first, {"copied_to_lldap": [], "added_to_authelia": [], "mismatched": [], "unchanged": 0})
         person_pw = self.add_person("t6person", ["sso_people"])

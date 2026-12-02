@@ -5,7 +5,7 @@ Two independent paths. Set up both: the second one rides on the edge it is watch
 | Path | Fires on | Reaches you via | Survives the edge being down |
 |---|---|---|---|
 | healthchecks.io | edge stops pinging for > grace: host down, or any compose service not running / unhealthy | email | yes |
-| ntfy | Gatus probes (headscale, public routes, the direct machine probes in group `machines`: `xstockstrat-ui-vm`/`-agent-vm`, `xstockstrat-staging-ui-vm`/`-agent-vm`, `proxmox-host`, `webhooks-mcp-portal-requires-auth`, `webhooks-ingest-private`, `commsgun-api-private`, `commsgun-backlog`, `commsgun-ui-private`, `happybabytracker-ui-private`, `happybabytracker-api-private`, and the SSO portal's `authelia-public`, `authelia-discovery` (exact issuer and `jwks_uri`), `authelia-jwks` (at least one key) and `lldap-private`), silent heartbeats (Proxmox, DB host, the edge backup `nightly-backup` (twice a day), pgBackRest backup), any failed edge unit | ntfy app on the phone | no (served by the edge, tailnet-only) |
+| ntfy | Gatus probes (headscale, public routes, the direct machine probes in group `machines`: `xstockstrat-ui-vm`/`-agent-vm`, `xstockstrat-staging-ui-vm`/`-agent-vm`, `proxmox-host`, `webhooks-mcp-portal-requires-auth`, `webhooks-mcp-ingest-private`, `commsgun-api-private`, `commsgun-backlog`, `commsgun-smtp`, `commsgun-ui-public`, `happybabytracker-ui-public`, `happybabytracker-api-public`, and the SSO portal's `authelia-public`, `authelia-discovery` (exact issuer and `jwks_uri`), `authelia-jwks` (at least one key) and `lldap-private`), silent heartbeats (Proxmox, DB host, the edge backup `nightly-backup` (twice a day), pgBackRest backup), any failed edge unit | ntfy app on the phone | no (served by the edge, tailnet-only) |
 
 ## healthchecks.io (edge dead-man)
 
@@ -14,8 +14,10 @@ Two independent paths. Set up both: the second one rides on the edge it is watch
 2. Period **5 min**, grace **10 min**.
 3. **Integrations**: an email integration enabled on this check, address verified. Send a test from the integration.
 
-`edge-deadman.timer` pings every 5 min only while every service in `compose.yml` is running and none is unhealthy,
-so a stopped headscale emails within ~15 min.
+`edge-deadman.timer` pings every 5 min only while every service of the core project (`/opt/edge/compose.yml`) and of
+every tenant project (`/opt/edge/tenants/<name>/compose.yml`) is running and none is unhealthy, so a stopped headscale emails
+within ~15 min. A tenant whose compose file is missing, or whose `docker compose`/`docker ps` call fails, counts as not
+running; the unit's log names it (`journalctl -u edge-deadman.service`).
 
 ## ntfy on the phone (everything else)
 

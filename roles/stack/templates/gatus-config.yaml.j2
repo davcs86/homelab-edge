@@ -65,16 +65,6 @@ endpoints:
       - "[STATUS] == 401"
     alerts: [{type: ntfy}]
 
-  - name: webhooks-mcp-portal-requires-auth
-    group: public
-    url: https://{{ webhooks_mcp_public_hostname }}/mcp
-    method: POST
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 401"
-    alerts: [{type: ntfy}]
-
   - name: authelia-public
     group: public
     url: https://{{ authelia_public_hostname }}/api/health
@@ -105,43 +95,6 @@ endpoints:
       - "len([BODY].keys) > 0"
     alerts: [{type: ntfy}]
 
-  - name: webhooks-ingest-private
-    group: edge
-    url: https://{{ webhooks_ingest_private_hostname }}/healthz
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-    alerts: [{type: ntfy}]
-
-  - name: commsgun-backlog
-    group: edge
-    url: https://{{ commsgun_enqueue_private_hostname }}/healthz/backlog
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-    alerts: [{type: ntfy}]
-
-  - name: commsgun-api-private
-    group: edge
-    url: https://{{ commsgun_enqueue_private_hostname }}/healthz
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-    alerts: [{type: ntfy}]
-
-  - name: commsgun-ui-private
-    group: edge
-    url: https://{{ commsgun_ui_private_hostname }}/healthz
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
   - name: lldap-private
     group: edge
     url: https://{{ lldap_ui_private_hostname }}/health
@@ -150,25 +103,6 @@ endpoints:
     conditions:
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: happybabytracker-ui-private
-    group: edge
-    url: https://{{ happybabytracker_ui_private_hostname }}/healthz
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: happybabytracker-api-private
-    group: edge
-    url: https://{{ happybabytracker_ui_private_hostname }}/healthz/api
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
     alerts: [{type: ntfy}]
 
   - name: public-default-404
@@ -271,6 +205,38 @@ endpoints:
     conditions:
       - "[CONNECTED] == true"
     alerts: [{type: ntfy}]
+{% for p in edge_tenant_model.probes %}
+
+  - name: {{ p.name }}
+    group: {{ p.group }}
+    url: {{ p.url }}
+{% if p.method not in (none, 'GET') %}
+    method: {{ p.method }}
+{% endif %}
+    interval: {{ p.interval }}
+    client:
+{% if p.kind == 'starttls' %}
+      insecure: true
+      timeout: 10s
+{% elif p.group == 'public' %}
+      dns-resolver: tcp://1.1.1.1:53
+      timeout: 10s
+{% else %}
+      dns-resolver: udp://100.100.100.100:53
+      timeout: 10s
+      ignore-redirect: true
+{% endif %}
+    conditions:
+{% if p.kind == 'starttls' %}
+      - "[CONNECTED] == true"
+{% else %}
+      - "[STATUS] == {{ p.status }}"
+{% endif %}
+{% if p.certificate_hours %}
+      - "[CERTIFICATE_EXPIRATION] > {{ p.certificate_hours }}h"
+{% endif %}
+    alerts: [{type: ntfy}]
+{% endfor %}
 
 # Pushed, not polled. Silence longer than the interval is itself the alert (dead-man switch).
 external-endpoints:

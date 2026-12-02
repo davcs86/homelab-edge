@@ -66,6 +66,18 @@ class Extraction(unittest.TestCase):
         d = tree({"roles/a/tasks/main.yml": "- {name: x, key: unrelated_thing}\nvalue: '{{ edge_secrets.real }}'\n"})
         self.assertEqual(secret_keys.used_keys(d), {"real"})
 
+    def test_tenant_keys_are_counted(self):
+        fixtures = Path(__file__).resolve().parent / "tenant-fixtures"
+        platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
+                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
+                    "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n")
+        d = tree({"inventories/prod/group_vars/all/platform.yml": platform,
+                  "inventories/prod/group_vars/all/tenants.yml": (fixtures / "registry.yml").read_text(),
+                  **{f"{n}/manifest.yml": (fixtures / n / "manifest.yml").read_text() for n in ("ok", "ok-mcp", "ok-files")}})
+        used = secret_keys.used_keys(d)
+        self.assertIn("ok_internal_api_token", used)
+        self.assertTrue({"ok_admin_login", "authelia_client_secret_ok_pbkdf2", "ok_files_smtp_tls_ca_crt"} <= used)
+
     def test_other_file_types_are_ignored(self):
         d = tree({"roles/a/README.md": "edge_secrets.documented_only", "roles/a/tasks/main.yml": "x: 1\n"})
         self.assertEqual(secret_keys.used_keys(d), set())
@@ -77,7 +89,9 @@ class Repository(unittest.TestCase):
         self.assertIn("gatus_heartbeat_db_token", used)   # dotted
         self.assertTrue({"pgbackrest_tls_ca_crt", "pgbackrest_tls_server_crt", "pgbackrest_tls_server_key"} <= used)  # edge_secrets[item.key]
         self.assertIn("db_role_xstockstrat_production_password", used)  # password_key in group_vars
-        self.assertTrue({"commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops"} <= used)  # registry
+        self.assertTrue({"commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops"} <= used)  # model
+        # {% for client in authelia_oidc_clients %}…edge_secrets[client.key]: the registry-loop form's one reader
+        self.assertTrue({"authelia_client_secret_xstockstrat_web_pbkdf2", "authelia_client_secret_xstockstrat_staging_web_pbkdf2"} <= used)
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
         missing = secret_keys.used_keys() - secret_keys.file_keys()
