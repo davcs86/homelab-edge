@@ -512,6 +512,34 @@ class RetireOrder(unittest.TestCase):
         self.assertIn("'down'", down["argv"])
         self.assertNotRegex(down["argv"], r"['\"](-v|--volumes)['\"]")
 
+    def test_a_project_without_its_file_goes_down_from_a_root_that_holds_nothing_compose_reads(self):
+        """Compose reads a compose file, or a .env (COMPOSE_FILE), from its working directory and each parent, so no
+        directory but / itself is free of parents; / is checked for each before such a project goes down."""
+        tasks = yaml.safe_load((ROOT / "roles/tenant/tasks/retire.yml").read_text())
+        names = [t.get("name") for t in tasks]
+        look, check = (tasks[names.index(n)] for n in ("Files at / that Compose would read", "Compose would read nothing at /"))
+        down = tasks[names.index("Bring down tenants that left the registry")]
+        self.assertLess(names.index(look["name"]), names.index(check["name"]))
+        self.assertLess(names.index(check["name"]), names.index(down["name"]))
+        self.assertEqual((look["ansible.builtin.stat"]["path"], look["loop"]),
+                         ("/{{ item }}", ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env"]))
+        self.assertTrue(down["ansible.builtin.command"]["chdir"].endswith("else '/' }}"))
+        env = jinja2.Environment()
+
+        def evaluate(expr, **ctx):
+            return env.compile_expression(expr.strip().removeprefix("{{").removesuffix("}}"))(**ctx)
+        departed = {"results": [{"item": "gone", "stat": {"exists": True}}, {"item": "partial", "stat": {"exists": False}}]}
+        for when, results in ((look["when"], departed), (check["when"], departed)):
+            self.assertTrue(evaluate(when, _departed_compose=departed))
+            self.assertFalse(evaluate(when, _departed_compose={"results": departed["results"][:1]}))
+        for present, ok in (([], True), ([".env"], False), (["compose.yml", ".env"], False)):
+            with self.subTest(present):
+                results = {"results": [{"item": n, "stat": {"exists": n in present}} for n in look["loop"]]}
+                found = evaluate(check["vars"]["_found"], _root_compose_files=results)
+                self.assertEqual(found, present)
+                self.assertEqual(evaluate(check["ansible.builtin.assert"]["that"], _found=found), ok)
+        self.assertIn("nothing was stopped or removed", check["ansible.builtin.assert"]["fail_msg"])
+
     def test_the_edge_root_is_checked_first(self):
         for path in ("roles/tenant/tasks/retire.yml", "roles/tenant/tasks/main.yml"):
             first = yaml.safe_load((ROOT / path).read_text())[0]
