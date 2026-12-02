@@ -95,19 +95,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 ## Known traps
 
 - **webhooks-mcp is the first custom-code service on the edge; its ingest side is unauthenticated by design.** Ingestion (container port 9101, host
-  `webhooks_ingest_private_hostname`, `webhooks.private.<domain>`) has no auth and must stay
+  route `ingest` of `tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
   tailnet-only. Minted URLs carry that name (`INGEST_BASE_URLS`). It is one URL on 443 for every environment:
-  in the `*.private` site its handle sits after `import tailnet_only` and before `import deny_staging_vm`, so the staging VM reaches
-  the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
+  with `staging_vm: allow`, its handle in the `*.private` site sits after `import tailnet_only` and before `import deny_staging_vm`, so the
+  staging VM reaches the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
   proxied to the same listener and store, so the second port bought no separation. `scripts/caddy-routing-test.sh` pins the order.
   - Only `/mcp` and its RFC 9728 metadata (`/.well-known/oauth-protected-resource/mcp`) of the public host are proxied, to 9100
-    (`webhooks_mcp_public_hostname`, `webhooks-mcp.public.<domain>`; the former `webhooks-mcp.<domain>` is no longer served, the MCP
+    (route `mcp`, `webhooks-mcp.public.<domain>`; the former `webhooks-mcp.<domain>` is no longer served, the MCP
     clients having been re-pointed on 2026-11-20). Authelia tokens protect it (`AUTH_MODE=oauth`, contract C1/C4; the static key
     `webhooks_mcp_auth_key` was retired 2026-11-30). The env file has no `MCP_AUTH_KEY` line at all: the app refuses even an empty
-    one, and no image older than its OAuth modes (webhooks-mcp #17) can start without a key. Tailnet clients are rate-limited there too (zone `webhooks-mcp-portal_webhooks_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
-  - Caddy's ingest body cap (`body_limits.webhooks_ingest`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
+    one, and no image older than its OAuth modes (webhooks-mcp #17) can start without a key. Tailnet clients are rate-limited there too (zone `webhooks-mcp_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
+  - Caddy's ingest body cap (the `ingest` route's `body_limit`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
     The listener answers 503 once 32 ingest requests are in flight; publishers must retry.
-  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `webhooks-data`. A bind mount would be root-owned and the
+  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `edge_webhooks-data` (adopted by the tenant). A bind mount would be root-owned and the
     container would exit at start.
   - The store bounds itself (1 GiB budget, 7-day TTL) and is not in the edge backup, by decision: the data is transient.
 - **Portals live under two wildcard zones, `*.public.<domain>` and `*.private.<domain>`.** One certificate per zone over the
@@ -306,7 +306,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   old inode: `caddy reload` exited 0 and Caddy kept the old config (staging's 8443 stayed tailnet-gated after deploy 21, and `unsafe_writes`
   does not help, it renames first). The stack role now also compares the container's hash of the file with the host's and restarts Caddy on a mismatch.
 - **Rate-limit zone names are global across sites.** Two `rate_limit` blocks with a zone called `login` share one counter per client IP, so six prod
-  login attempts left staging answering 429 to its first (verify run 40). Every zone is prefixed with the site's `name` (`xstockstrat_`, `xstockstrat-staging_`, `webhooks-mcp_`).
+  login attempts left staging answering 429 to its first (verify run 40). Every zone is prefixed with the site's or tenant's `name` (`xstockstrat_`, `xstockstrat-staging_`, `webhooks-mcp_`).
 - **Workflows commit to `main` with the owner's fine-grained PAT, which bypasses the pull-request rule.** The rule blocked `init-secrets`,
   and `GITHUB_TOKEN` cannot be a bypass actor. The owner chose a PAT over a GitHub App and over branch-and-PR. What it costs: the token
   acts as the owner and expires; whoever can approve a `production` run and get workflow code onto `main` can change any file on `main`,
