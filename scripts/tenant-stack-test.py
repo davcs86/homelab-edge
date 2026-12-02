@@ -136,7 +136,7 @@ def task(name):
 AFTER_TENANT = "a role after tenant ran"
 
 
-def run_role(work: Path, edge_root: Path, model, fixture_values, env=None):
+def run_role(work: Path, edge_root: Path, model, fixture_values, env=None, args=()):
     """The role as site.yml runs it, on localhost, followed by a role and site.yml's post_tasks; returns (rc, output)."""
     (work / "roles/after/tasks").mkdir(parents=True, exist_ok=True)
     (work / "roles/after/tasks/main.yml").write_text(yaml.safe_dump([{"name": "After", "ansible.builtin.debug": {"msg": AFTER_TENANT}}]))
@@ -155,7 +155,7 @@ def run_role(work: Path, edge_root: Path, model, fixture_values, env=None):
            "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
            "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false", **(env or {})}
     cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "play.yml"),
-                             "-e", f"@{work / 'vars.json'}"], env)
+                             "-e", f"@{work / 'vars.json'}", *args], env)
     r = run(*cmd, env=full_env, cwd=ROOT, timeout=1200)
     return r.returncode, r.stdout + r.stderr
 
@@ -454,7 +454,7 @@ exit 1
             self.assertEqual(run(*cmd, env=env, check=True).stdout, f["content"], path)
 
 
-def run_retire(work: Path, edge_root, names, env=None):
+def run_retire(work: Path, edge_root, names, env=None, args=()):
     """roles/tenant/tasks/retire.yml on its own, as site.yml's pre_tasks call it, for a model of tenants named `names`."""
     work.mkdir(parents=True, exist_ok=True)
     vars_json = work / "retire-vars.json"
@@ -469,7 +469,7 @@ def run_retire(work: Path, edge_root, names, env=None):
            "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1",
            "ANSIBLE_LOCALHOST_WARNING": "false", **(env or {})}
     cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "retire.yml"),
-                             "-e", f"@{vars_json}"], env)
+                             "-e", f"@{vars_json}", *args], env)
     r = run(*cmd, env=full_env, cwd=ROOT, timeout=600)
     return r.returncode, r.stdout + r.stderr
 
@@ -500,7 +500,7 @@ class RetireOrder(unittest.TestCase):
 AFTER_PREFLIGHT = "the core would start now"
 
 
-def run_preflight(work: Path, edge_root: Path, model, fixture_values):
+def run_preflight(work: Path, edge_root: Path, model, fixture_values, args=()):
     """site.yml's pre-task on its own, then a marker standing for the roles after it."""
     work.mkdir(parents=True, exist_ok=True)
     vars_json = work / "preflight-vars.json"
@@ -517,7 +517,7 @@ def run_preflight(work: Path, edge_root: Path, model, fixture_values):
            "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
            "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
     cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "preflight.yml"),
-                             "-e", f"@{vars_json}"], env)
+                             "-e", f"@{vars_json}", *args], env)
     r = run(*cmd, env=full_env, cwd=ROOT, timeout=600)
     return r.returncode, r.stdout + r.stderr
 

@@ -47,6 +47,16 @@
   loop_control:
     label: "{{ item.item }}"
   changed_when: true
+  when: not ansible_check_mode
+
+- name: "Would run: Bring down tenants that left the registry"
+  ansible.builtin.debug:
+    msg: "would run: {{ (['docker', 'compose', '-p', item.item] + (['-f', item.stat.path] if item.stat.exists else []) + ['down']) | join(' ') }}"
+  loop: "{{ _departed_compose.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: ansible_check_mode
+  changed_when: true
 
 - name: Remove the directories of tenants that left the registry
   ansible.builtin.file:

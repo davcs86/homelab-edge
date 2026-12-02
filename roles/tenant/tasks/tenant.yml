@@ -68,6 +68,7 @@
       register: _adopted
       changed_when: false
       failed_when: _adopted.rc != 0 and 'no such volume' not in (_adopted.stderr | lower)
+      check_mode: false
 
     - name: Create an adopted volume that is missing
       ansible.builtin.command:
@@ -75,7 +76,16 @@
       loop: "{{ _adopted.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.rc != 0
+      when: item.rc != 0 and not ansible_check_mode
+      changed_when: true
+
+    - name: "Would run: Create an adopted volume that is missing"
+      ansible.builtin.debug:
+        msg: "would run: docker volume create {{ item.item.name }}"
+      loop: "{{ _adopted.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0 and ansible_check_mode
       changed_when: true
 
     - name: Start the tenant
@@ -101,13 +111,23 @@
         label: "{{ item.name }}"
       register: _tenant_file_hashes
       changed_when: false
+      check_mode: false
 
     - name: Restart a service whose secret files changed
       ansible.builtin.command: docker compose -f {{ _dir }}/compose.yml restart {{ item.item.name }}
       loop: "{{ _tenant_file_hashes.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]] and not ansible_check_mode
+      changed_when: true
+
+    - name: "Would run: Restart a service whose secret files changed"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ _dir }}/compose.yml restart {{ item.item.name }}"
+      loop: "{{ _tenant_file_hashes.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]] and ansible_check_mode
       changed_when: true
 
     - name: The restarted service is up and healthy
@@ -116,7 +136,7 @@
       loop: "{{ _tenant_file_hashes.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]] and not ansible_check_mode
       register: _tenant_health
       until: _tenant_health.stdout.split() in [['running'], ['running', 'healthy']]
       retries: 60
