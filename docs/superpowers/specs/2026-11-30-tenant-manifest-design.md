@@ -1,6 +1,7 @@
 # Tenant manifest and per-tenant Compose projects (platform split, stage 1)
 
-Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-11-30.
+Status: stage 1 is in place for its three tenants (happybabytracker, webhooks-mcp, commsgun), with the refinements of
+section 11; removing the migrations' `retire_networks` entries is pending. Drafted 2026-11-30.
 
 ## 1. Intent
 
@@ -37,7 +38,8 @@ Each later stage gets its own design and plan. Stage 1 must not make any of them
 
 Goals
 
-- A tenant is described by one manifest plus one registry entry; adding one touches no role, template or test script.
+- A tenant is described by one manifest plus one registry entry; adding one touches no role or template (only the
+  tests that pin the real edge's lists, section 11).
 - A tenant that fails to start cannot stop the core from converging.
 - Each migration is behaviour-preserving and proven against the live edge before the next starts.
 
@@ -92,10 +94,10 @@ already validated before reload, and this keeps `caddy-routing-test.sh` and `gat
 ### 6.1 Layout on the edge
 
 ```
-/opt/edge/compose.yml                 project "edge": headscale, caddy, gatus, ntfy, lldap, authelia   (path unchanged)
-/opt/edge/tenants/<name>/compose.yml  project "<name>"
-/opt/edge/tenants/<name>/<svc>.env    0600, one per service
-/opt/edge/tenants/<name>/files/...    secret files mounted read-only
+/opt/edge/compose.yml                     project "edge": headscale, caddy, gatus, ntfy, lldap, authelia   (path unchanged)
+/opt/edge/tenants/<name>/compose.yml      project "<name>"
+/opt/edge/tenants/<name>/<name>-<svc>.env 0600, one per service
+/opt/edge/tenants/<name>/files/<svc>/...  secret files mounted read-only
 ```
 
 The core project keeps its name and path, so every core handler and runbook command is unchanged.
@@ -167,18 +169,26 @@ Fields, and what the platform does with each:
 | Field | Meaning | Platform output |
 |---|---|---|
 | `images` | Logical image names and repositories | Digest comes from the registry entry; an unpinned image is refused |
-| `secrets` | `source: generated` (kinds: `token`, `p256_scalar`, `tls_set`) or `source: owner`, with optional `pattern`, `min_length` | `init_secrets.py` generates the generated ones; the role asserts presence and shape before rendering |
+| `secrets` | `source: generated` (kinds: `token`, `p256_scalar`, `tls_set`) or `source: owner`, with optional `pattern`, `min_length`; `extra_secrets` declares the kind of the instance's extra names | `init_secrets.py` generates the generated ones; the model checks presence and shape (an object secret against its schema, a `tls_set` member is a PEM) before rendering, and the role reports each problem by key name, never a value |
 | `settings` | Typed, instance-supplied values; a setting may be `type: object` with a JSON Schema | Validated; usable in interpolation and `when` |
-| `routes` | A service port that Caddy fronts; optional `path`, `body_limit`, `rate_limits` (name, methods, paths), `strip_sso_cookie`, `staging_vm: allow` | A `host` handle in the zone's site block, a split-horizon record for private names, a `tls-check` entry |
-| `oidc` | Clients the tenant needs: `web` (redirect path on a route) or `mcp` (audience path, scopes) | An Authelia client and SSO group; the client secret pair is generated |
-| `services` | `image`, `env`, `files` (secret to a mounted file with uid and mode), `volumes`, `depends_on`, `mem_limit`, `healthcheck`, `stop_grace_period`, `needs_sso_issuer`, `profile` (a never-started CLI service), `addresses` (fixed IPs on the tenant network or a link) | A service in the tenant's compose file under the hardening anchor |
+| `routes` | A service port that Caddy fronts; optional `path`, `body_limit`, `rate_limits` (name, `like` an inventory `ratelimit` entry, methods, paths), `strip_sso_cookie`, `staging_vm: allow` | A `host` handle in the zone's site block, rate-limit zones `<tenant>_<name>` (an MCP route shares `ratelimit.mcp` with `like: mcp`) and, for a public proxy route, `<tenant>_general` (`<tenant>_<route>_general` when there are several), a split-horizon record for a private name, a `tls-check` entry for a public one |
+| `oidc` | Clients the tenant needs: `web` (redirect path on a route) or `mcp` (audience path, scopes, optional token lifespans) | An Authelia client and SSO group; the client secret pair is generated; an `mcp` client's lifespans become a `custom` lifespan named after its client id, and with none in any manifest Authelia's `custom` key is absent |
+| `services` | `image`, `env`, `files` (secret to a mounted file with uid and mode), `volumes`, `depends_on`, `mem_limit`, `healthcheck`, `stop_grace_period`, `needs_sso_issuer`, `profile` (a never-started CLI service), `addresses` (fixed IPs on the tenant network or a link) | A service named `<tenant>-<service key>` in the tenant's compose file under the hardening anchor |
 | `probes` | HTTP probes against a route, or `starttls` against a service address | Gatus endpoints, named `<tenant>-<probe name>`, alerting to ntfy |
 | `backup` | SQLite databases to snapshot from a volume, with the app uid | Lines in the backup and restore-drill scripts |
-| `provides` | Named endpoints the core may consume (see 6.7) | A link network |
+| `provides` | Named endpoints the core may consume (see 6.7) | A link network, owned by the core project |
 
 Not expressible, by design: host ports, host networking, host or bind mounts other than rendered secret files,
 `privileged`, `cap_add`, `devices`, `pid`/`ipc` modes, a `user` of 0, a network outside the tenant's own and declared
 links, and any name not under `*.private` / `*.public`.
+
+Patterns (a secret's, a string setting's, `extra_secrets`', and those inside a declared JSON Schema) are meant as ECMA-262,
+as JSON Schema defines them, and are checked with Python's `re` after a translation: `$` becomes the end of the string,
+`[]` matches nothing and `[^]` any character. A pattern Python cannot compile refuses the manifest, naming the field, and
+a declared schema may not use `patternProperties` (jsonschema matches it untranslated). Other differences are not
+translated, so write patterns that read alike in both: Python honours inline flags such as `(?i)` (an ECMA syntax error),
+reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII);
+`\s` differs in a few code points.
 
 ### 6.4 Interpolation
 
@@ -189,14 +199,15 @@ Values are plain strings with `${...}` references resolved by a small Python fil
 | `${secret.<name>}` | The secret's value |
 | `${setting.<name>}` | The instance's value or the manifest default |
 | `${route.<name>.origin}` / `.hostname` | `https://<label>.<zone>` / the bare name |
-| `${service.<name>.host}` | The service's DNS name on the tenant network |
+| `${service.<name>.host}` | The service's DNS name on the tenant network, `<tenant>-<name>` |
 | `${service.<name>.address.<net>}` | A fixed address declared in `addresses` |
 | `${platform.sso_issuer}` | `https://<authelia public hostname>` |
 | `${oidc.<client>.id}` / `.secret` | The generated client id and plain secret |
 
-An env value may also be `{json: <structure>}`: references inside are resolved, then the structure is serialised with
-the same `tojson` escaping `commsgun-config.json.j2` relies on today. An unknown reference, or a reference to another
-tenant, fails validation.
+An env value may also be `{json: <structure>}`: references inside are resolved, then the structure is serialised as
+compact JSON with `'` escaped as `\u0027`, so it fits a single-quoted env line. It equals the value rendered before the
+migration as parsed JSON, not byte for byte: Jinja's `tojson` sorted keys and escaped `<`, `>` and `&`. An unknown
+reference, or a reference to another tenant, fails validation.
 
 Three rules settle how commsgun's configuration fits without a loop (author's calls):
 
@@ -208,7 +219,8 @@ Three rules settle how commsgun's configuration fits without a loop (author's ca
   each naming its key and senders by reference. The result equals today's value as parsed JSON.
 
 Env files keep today's single-quoted form, so the existing rule stands: a secret used in an env value may not contain
-`'`, `\`, CR or LF, and the role asserts it.
+`'`, `\`, CR or LF. The model finds such a value by key; the role computes the list under `no_log` and shows it from a
+second task, since it holds key names only.
 
 ### 6.5 Registry entry
 
@@ -226,19 +238,24 @@ edge_tenants:
 ```
 
 - Image pins stay as the existing lines in `versions.yml`, untouched (EDGE-01); the registry references them.
-- A secret's SOPS key defaults to `<tenant>_<name>` with `-` as `_`, which already matches most current keys.
-  `secret_keys` maps the exceptions (`resend_api_key`, `authelia_client_secret_commsgun`), so no key is renamed in stage 1.
-- `secret_keys` and the default mapping must stay visible to `scripts/secret_keys.py` (EDGE-08): the script learns the
-  registry-plus-manifest shape, so a missing key still fails on the pull request.
-- `extra_secrets` lets the instance declare more generated secrets for a tenant, for values its settings reference
-  (commsgun's per-app bearer keys).
+- A secret's SOPS key defaults to `<tenant>_<name>` with `-` as `_`, which already matches most current keys; a web
+  client's pair is `authelia_client_secret_<tenant>`. `secret_keys` maps the exceptions (`resend_api_key`), so no key is
+  renamed in stage 1.
+- `secret_keys` and the default mapping must stay visible to `scripts/secret_keys.py` (EDGE-08): the script imports the
+  model, so a missing key still fails on the pull request.
+- `extra_secrets` lets the instance name more secrets of the one kind the manifest declares under `extra_secrets`, for
+  values its settings reference (commsgun's per-app bearer keys).
+- `adopt_volumes` names an existing volume the project uses as `external`; the deploy creates it when Docker reports it
+  missing and never removes one. `retire_paths` lists hand-wired leftovers under the edge root, removed once the tenant
+  is up and healthy (never a core path or anything under `tenants/`). `retire_networks` lists networks the tenant
+  replaces, removed before it starts; it is needed only during the migrations.
 
 ### 6.6 Networks and address plan
 
 - Each tenant gets one bridge network, created by its own compose project with the registry's explicit subnet.
 - Tenant and link subnets are `/28`s carved from `172.16.200.0/22`, which is outside Docker's default pools. Existing
   assignments are kept: `172.16.200.0/28` (commsgun) and `172.16.200.16/28` (the Authelia SMTP link).
-- A CI check fails on an overlapping or out-of-range subnet and on a duplicate host port.
+- A CI check fails on an overlapping or out-of-range subnet, on a duplicate host port and on a host port the core binds.
 - Services with `needs_sso_issuer` get the `extra_hosts` entry that points the SSO hostname at `host-gateway`, as
   webhooks-mcp and commsgun-ui have today.
 
@@ -246,12 +263,15 @@ edge_tenants:
 
 Authelia's notifier must reach an SMTP listener, and with commsgun as a tenant that listener is in another project.
 
-- The core gains instance settings `sso_smtp_*`: address, port, TLS server name, CA (a secret), username, password
+- The core gains the instance setting `sso_smtp`: address, port, TLS server name, CA (a secret), username, password
   (a secret), sender. Authelia's template reads only these. A user without commsgun points them at any SMTP server.
+  The CA file Authelia reads is named after the link (`certs/authelia-smtp-ca.crt`).
 - A tenant may declare `provides: {smtp: {service: api, port: 9203}}`. The registry may bind a core service to it:
-  `links: [{name: authelia-smtp, subnet: 172.16.200.16/28, core_service: authelia, provides: smtp, address: 172.16.200.26}]`.
-- A link is a Docker network that Ansible creates before either project starts and both declare as `external`. Only the
-  named core service and the providing tenant service join it, which preserves today's isolation of the notifier path.
+  `edge_links: [{name: authelia-smtp, subnet: 172.16.200.16/28, core_service: authelia, tenant: commsgun, provides: smtp,
+  address: 172.16.200.26}]`.
+- A link is a network of the core project with the explicit name `edge_<link>`; the tenant declares it `external`. Only
+  the named core service and the providing tenant service join it, which preserves today's isolation of the notifier
+  path. `edge_authelia-smtp` is the name Docker already gave the core's network, so the move never recreated it.
 - On this instance the `sso_smtp_*` values point at commsgun's link address, its private CA and Authelia's app key,
   exactly as now.
 
@@ -259,12 +279,20 @@ Authelia's notifier must reach an SMTP listener, and with commsgun as a tenant t
 
 1. Load and validate every manifest and registry entry (schema, references, forbidden fields, subnets, ports, names).
    Any failure stops the play here, before a file is written.
-2. Render the core: compose file, Caddyfile, Gatus config, Authelia clients, split-horizon records, backup scripts.
-   Tenant-derived parts come from loops over the validated tenants.
-3. Create link networks. Bring the core up (unchanged "Start the stack", plus `--remove-orphans` during migration).
-4. For each tenant: assert secrets, write env files and secret files, render its compose file, `docker compose up -d`.
-   A tenant failure is recorded and the loop continues; the play fails at the end naming the tenants that failed.
-5. Existing verification tasks run as now.
+2. Pre-flight (`site.yml` pre_tasks): a tenant with no directory on the edge yet (its first deploy, a migration, a
+   rebuild) must have usable secrets, or the play stops before any role changes the edge, naming tenants and keys.
+3. Departed tenants (pre_tasks): each directory under `tenants/` whose name is not a registered tenant is brought down
+   by its directory name (`-p <name>`, never `-v`) and removed, before the core starts and needs their loopback ports.
+   A directory whose name is not a valid tenant name stops the play before anything is stopped or removed.
+4. Render the core: compose file (with the link networks), Caddyfile, Gatus config, Authelia clients, split-horizon
+   records, backup scripts. Tenant-derived parts come from loops over the validated tenants. Bring the core up
+   (unchanged "Start the stack", with `remove_orphans`).
+5. For each tenant: check secrets (reported by key), remove `retire_networks`, write env files and secret files, render
+   its compose file, create a missing adopted volume, `docker compose up --wait`, restart a service whose secret files
+   changed, then remove `retire_paths`. A tenant failure is recorded and the loop continues.
+6. The later roles run as before; the dead-man (`roles/monitoring`) and `diag-boot` cover every tenant project as they
+   do the core, and `tls-check` lists the tenants' public names.
+7. A `post_tasks` entry fails the play naming the tenants that failed, so the core and the later roles converge first.
 
 Restart shape: env-file changes need no handler (EDGE-04). A service with `files` gets the hash-compare restart that
 commsgun's SMTP TLS files use today, generated per service, with `docker compose -f <tenant compose> restart <svc>`
@@ -280,12 +308,13 @@ Per tenant, the cutover deploy:
 
 - The tenant's services, network and volume leave the core compose file; `--remove-orphans` removes the old containers.
 - The tenant project adopts the existing volume through `adopt_volumes` (`external: true`, `name: edge_<volume>`), so
-  no data moves and the backup paths stay valid.
+  no data moves and the backup paths stay valid; the deploy creates it if it is missing (a rebuilt host).
 - Expected downtime is the seconds between the old container stopping and the new one passing its health check.
-- Rollback is reverting the PR and deploying: the service returns to the core project on the same volume.
+- Rollback is reverting the PR and deploying: the tenant is stopped as a departed tenant before the core starts, and
+  the service returns to the core project on the same volume.
 
-commsgun's deploy also moves the `authelia-smtp` network from the core project to a pre-created link with the same
-subnet, which needs the old network gone first; its plan must order this explicitly and Authelia restarts once.
+commsgun's deploy keeps the `authelia-smtp` network where it was: the link is a network of the core project with the
+Docker name it already had (6.7), so only commsgun's own network (`retire_networks`) is replaced.
 
 ### 6.10 Tests
 
@@ -306,7 +335,8 @@ subnet, which needs the old network gone first; its plan must order this explici
 For each tenant migration, shown with output from that session:
 
 1. Before the change, the rendered env files, the tenant's Caddy handles and its Gatus endpoints are captured. After it,
-   env files are identical except for the documented service-name substitutions. Caddy is compared on behaviour (the
+   env files are equal as Docker Compose parses them (the tenant role always single-quotes), a JSON value such as
+   `COMMSGUN_CONFIG` as parsed JSON; service names need no substitution (`<tenant>-<service key>`). Caddy is compared on behaviour (the
    adapted JSON: same hosts, paths, limits, upstreams, handle order); matcher and rate-limit zone names may change and
    each PR lists its renames. Gatus endpoints keep their names where the `<tenant>-<probe name>` rule yields them; the
    one known exception is `webhooks-ingest-private`, which becomes `webhooks-mcp-ingest-private` and starts a new
@@ -331,11 +361,12 @@ and every value a tenant reads still arrives through its env file.
 
 Two things to check there, neither a code change by default:
 
-- commsgun must itself refuse a config whose `default_sender` is not among `senders`, or whose senders name an
-  unregistered app, since the platform stops asserting both (section 10). This is unverified; if it does not, that is
-  a change in the commsgun repo and it lands before commsgun's migration.
-- Tenant docs that quote edge wiring (webhooks-mcp `docs/contracts.md`, the commsgun spec) may name compose services
-  or paths that change, such as `commsgun-api` becoming service `api` of project `commsgun`. Those are doc updates.
+- commsgun must itself refuse a config whose `default_sender` is not among `senders`, since the platform stops
+  asserting it (section 10). It does (`api/internal/config/config.go`), so no commsgun change was needed; a sender
+  entry for an unregistered app is unused.
+- Tenant docs that quote edge wiring (webhooks-mcp `docs/contracts.md`, the commsgun spec) may name compose files or
+  paths that change: service names stay (`commsgun-api`, now in project `commsgun`), but compose commands take the
+  tenant's `-f /opt/edge/tenants/<name>/compose.yml`. Those are doc updates.
 
 Tenant repos change in later stages: stage 4 moves each manifest into its tenant's repo with a contract test, and
 stage 5 makes the template produce that layout.
@@ -357,3 +388,27 @@ stage 5 makes the template produce that layout.
 2. **App-specific cross-field checks are dropped from the platform.** The platform keeps what a schema expresses
    (patterns, enums, lengths, required keys); anything beyond that is the app's own start-up refusal, confined to its
    project. The goal is a lean, reusable platform that carries no single app's rules.
+
+## 11. Refined during implementation (2026-12-02)
+
+Each item is applied in place above. The reasoning is in the plan (`docs/superpowers/plans/2026-12-02-stage1-tenant-manifest.md`),
+the migration pull requests, and `docs/decisions.md`.
+
+- Compose service names are `<tenant>-<service key>`; env files and the app contracts keep their names (6.3, 6.4, 7, 8a).
+- A link is a network of the core project named `edge_<link>`, external to the tenant; the SMTP CA file is named after
+  the link (6.7, 6.9).
+- Env equivalence is judged as Docker Compose parses the files; `COMMSGUN_CONFIG` as parsed JSON (6.4, 7).
+- Secret problems are computed under `no_log` and reported by key name from a task without it (6.3, 6.4).
+- Tenants with no directory on the edge have their secrets checked before any role runs; only a directory counts (6.8).
+- Departed tenants are stopped before the core, by directory name, only when that name is a valid tenant name, never
+  with `-v`; registry `retire_paths` and, during the migrations, `retire_networks` remove what a tenant replaced (6.5,
+  6.8).
+- An adopted volume is created when missing and never removed (6.5, 6.9).
+- "Every tenant is deployed" is a `post_tasks` check, so the core and the later roles converge first; the dead-man and
+  `diag-boot` cover tenant projects; `tls-check` lists tenant public names (6.8).
+- Patterns: `$` is the end of the string, `[]`/`[^]` keep their ECMA meaning, an uncompilable pattern is refused, and
+  `patternProperties` is refused in a declared schema; the remaining dialect differences are listed (6.3).
+- Authelia's `custom` lifespans key is absent when no manifest declares a lifespan; the MCP route's rate limit is the
+  shared `ratelimit.mcp`; the general zone is named per tenant, or per route when a tenant has several (6.3).
+- The tests that pin the real edge (its tenant list, its OIDC clients and groups, the OIDC pair count) list a new tenant
+  too, so adding one touches those tests but no role or template (section 3's goal, narrowed).

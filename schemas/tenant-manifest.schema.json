@@ -84,6 +84,33 @@
     "secret_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 48},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "uid": {"type": "integer", "minimum": 1},
+    "declared_schema": {
+      "description": "A manifest-declared JSON Schema: patternProperties is refused wherever a subschema can hold it.",
+      "type": "object",
+      "not": {"required": ["patternProperties"]},
+      "properties": {
+        "properties": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "$defs": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "definitions": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "dependentSchemas": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "allOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "anyOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "oneOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "prefixItems": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "items": {"$ref": "#/$defs/declared_subschema"},
+        "additionalItems": {"$ref": "#/$defs/declared_subschema"},
+        "additionalProperties": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedItems": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedProperties": {"$ref": "#/$defs/declared_subschema"},
+        "propertyNames": {"$ref": "#/$defs/declared_subschema"},
+        "contains": {"$ref": "#/$defs/declared_subschema"},
+        "not": {"$ref": "#/$defs/declared_subschema"},
+        "if": {"$ref": "#/$defs/declared_subschema"},
+        "then": {"$ref": "#/$defs/declared_subschema"},
+        "else": {"$ref": "#/$defs/declared_subschema"}
+      }
+    },
+    "declared_subschema": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/declared_schema"}},
     "duration": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
     "url_path": {"type": "string", "pattern": "^/[^\\s{}]*$"},
     "size": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+(B|KB|MB|KiB|MiB)?$"}]},
@@ -126,7 +153,7 @@
           "properties": {
             "source": {"const": "owner"},
             "type": {"const": "object"},
-            "schema": {"type": "object"}
+            "schema": {"$ref": "#/$defs/declared_schema"}
           }
         }
       ]
@@ -157,7 +184,7 @@
         {
           "additionalProperties": false,
           "required": ["type", "schema"],
-          "properties": {"type": {"const": "object"}, "schema": {"type": "object"}}
+          "properties": {"type": {"const": "object"}, "schema": {"$ref": "#/$defs/declared_schema"}}
         }
       ]
     },

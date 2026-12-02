@@ -91,6 +91,18 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   env files hold secrets. Without it a reverted migration fails: the departed project still holds its loopback ports when
   the core starts the same service. Data stays in the volume, which the next owner adopts. Mechanism:
   `roles/tenant/tasks/retire.yml`, called from `playbooks/site.yml`'s pre_tasks.
+- **Each edge service is a tenant with its own Compose project; a network it shares with the core belongs to the core**
+  (2026-12-02, stage 1). A tenant is one manifest plus one registry entry, and `docker compose up` for it touches only its
+  project, so a tenant that cannot start leaves the core and the other tenants converging: its failure is recorded, the
+  later roles (monitoring, backup) still run, and the play fails at its end. Rejected: one project rendered from the core
+  plus every manifest (one bad tenant fails `up` for the whole edge) and a compose file shipped by the tenant (arbitrary
+  Compose is far harder to validate than a narrow manifest, and routes, probes, secrets and OIDC still need one). Caddy,
+  Gatus, Authelia, the split-horizon names and the backup stay single files the core renders from the model. A link
+  (`edge_links`) is a network in the core project, named `edge_<link>`, which the tenant declares `external`: the core
+  starts first and never waits for a tenant, and `edge_authelia-smtp` kept the Docker name it had, so commsgun's move did
+  not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
+  names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
+  `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
 
 ## Known traps
 
@@ -107,8 +119,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     one, and no image older than its OAuth modes (webhooks-mcp #17) can start without a key. Tailnet clients are rate-limited there too (zone `webhooks-mcp_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
   - Caddy's ingest body cap (the `ingest` route's `body_limit`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
     The listener answers 503 once 32 ingest requests are in flight; publishers must retry.
-  - The MCP route's rate limit is the shared `ratelimit.mcp` (`like: mcp`, 120 a minute per address, the value the retired
-    `ratelimit.webhooks_mcp` had), in its own zone `webhooks-mcp_mcp`. Changing `ratelimit.mcp` therefore changes every MCP route that uses it.
+  - The MCP route's rate limit is the shared `ratelimit.mcp` (`like: mcp`, 120 a minute per address, the limit webhooks-mcp
+    had before it became a tenant), in its own zone `webhooks-mcp_mcp`. Changing `ratelimit.mcp` therefore changes every MCP route that uses it.
   - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `edge_webhooks-data` (adopted by the tenant). A bind mount would be root-owned and the
     container would exit at start.
   - The store bounds itself (1 GiB budget, 7-day TTL) and is not in the edge backup, by decision: the data is transient.
@@ -201,11 +213,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `_data` at a `0755` directory under `/run`, and only then drops to 10001 with no capabilities. Rejected: `CAP_DAC_READ_SEARCH` on the
     `sqlite3` process (it could read any host file) and a helper container (another image pin, declined by the owner). The cost: the backup
     service needs mount rights (it is root with default capabilities and sets no `ProtectSystem` or `PrivateMounts`); a sandboxed unit would break it.
-  - The secrets block asserts what the app checks at start (internal token and seal key 32 characters; the env admin was retired once imported, and the CLI owns
-    the admin) before it writes an env file. It runs under `no_log: true`, and on ansible-core 2.21.4 that censors a failing assert completely: the task name shows, the key does not (the
-    comment above the commsgun block claiming `fail_msg` is printed does not hold there). The runbook's first-deploy section says how to find the key.
-  - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin, always as a
-    pair, after an assert of the app's start check (43 unpadded base64url characters). The subject is the public name since P6; whether Apple's push
+  - The manifest's secret `min_length` and `pattern` mirror what the app checks at start (internal token and seal key 32 characters; the env admin was
+    retired once imported, and the CLI owns the admin), and the deploy refuses a secret that misses them before it writes an env file. The check runs
+    under `no_log: true`, which censors a failing task completely (on ansible-core 2.21.4 a failing assert showed its name, never the key), so a second
+    task without `no_log` prints the problems, which hold key names only (the tenant role's "Secret problems" and "Secrets are usable").
+  - Web Push is on: `happybabytracker_vapid_private_key` is rendered into `happybabytracker-api.env` with `VAPID_SUBJECT` set to the UI's `https:` origin,
+    always as a pair, once the key passes the manifest's `pattern` for the app's start check (43 unpadded base64url characters). The subject is the public name since P6; whether Apple's push
     service accepts it is `TODO(verify)` on a real iPhone. Rendering was added ahead of the image that reads it (plan 6): an older
     image ignores both variables. A changed key invalidates every push subscription, so `fill_missing` never replaces it. `HBT_ALLOW_FAKE_PUSH` is never rendered.
   - Invite and reset tokens travel in the URL path. Since P6 the `*.public` file logger and the stderr `redacted_requests` logger rewrite

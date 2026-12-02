@@ -126,7 +126,7 @@ def write_files(base: Path, files):
 
 def role_tasks():
     tasks = yaml.safe_load(TENANT_TASKS.read_text())
-    return [t for t, _ in snapshot.tasks_with_vars(tasks)]
+    return list(snapshot.all_tasks(tasks))
 
 
 def task(name):
@@ -613,6 +613,25 @@ class Preflight(unittest.TestCase):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
         self.assertEqual(rc, 0, out)
         self.assertIn(AFTER_PREFLIGHT, out)
+
+    def test_only_a_directory_counts_as_deployed(self):
+        """A stray file, or a symlink (to a directory or nowhere), at the tenant's path is not a deployed tenant."""
+        target = self.dir / "elsewhere"
+        target.mkdir()
+        for label, make in (("file", lambda p: p.write_text("stray\n")), ("symlink to a directory", lambda p: p.symlink_to(target)),
+                            ("dangling symlink", lambda p: p.symlink_to(self.dir / "missing"))):
+            with self.subTest(label):
+                path = self.dir / "edge/tenants/ok"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                make(path)
+                try:
+                    rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model,
+                                            {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+                finally:
+                    path.unlink()
+                self.assertNotEqual(rc, 0, out)
+                self.assertNotIn(AFTER_PREFLIGHT, out)
+                self.assertIn("Tenants new to this edge have unusable secrets: ok: ok_internal_api_token", out)
 
     def test_usable_secrets_pass(self):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, FIXTURE_VALUES)

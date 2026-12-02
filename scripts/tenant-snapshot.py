@@ -24,8 +24,6 @@ import tenant_model  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "roles/stack/templates"
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
-# Tenants still wired by hand in roles/stack; a migrated tenant is read from the model instead.
-HAND_WIRED = ()
 SECTIONS = ("env", "caddy", "gatus", "oidc_clients", "sso_groups", "private_names", "backups", "compose")
 
 
@@ -104,36 +102,12 @@ def context():
     return ctx, text, native, model
 
 
-def tasks_with_vars(tasks, inherited=None):
-    """Every task, depth first through blocks, with the vars of its enclosing blocks and its own."""
+def all_tasks(tasks):
+    """Every task, depth first through blocks."""
     for t in tasks or []:
-        scope = {**(inherited or {}), **(t.get("vars") or {})}
-        yield t, scope
+        yield t
         for key in ("block", "rescue", "always"):
-            yield from tasks_with_vars(t.get(key), scope)
-
-
-def task_scope(scope: dict, ctx: dict, native) -> dict:
-    out = {**ctx, **scope}
-    for _ in range(tenant_model.MAX_DEPTH):  # Ansible resolves task vars lazily, in any order
-        nxt = {**out, **{k: native_resolve(v, out, native) for k, v in scope.items()}}
-        if nxt == out:
-            break
-        out = nxt
-    return out
-
-
-def native_resolve(value, ctx, native):
-    try:
-        if isinstance(value, str) and "{{" in value:
-            return native.from_string(value.strip()).render(**ctx)
-        if isinstance(value, dict):
-            return {k: native_resolve(v, ctx, native) for k, v in value.items()}
-        if isinstance(value, list):
-            return [native_resolve(v, ctx, native) for v in value]
-    except jinja2.UndefinedError:
-        return value  # resolved on a later pass, once the var it reads is resolved
-    return value
+            yield from all_tasks(t.get(key))
 
 
 # ---------- env ----------
@@ -184,7 +158,7 @@ def short_service(tenant: str, service: str) -> str:
 def tenant_files(text, ctx: dict, tenant: dict, rendered: dict) -> dict:
     """What roles/tenant writes in a tenant's directory, by file name: its compose file and one env file per service."""
     tasks = yaml.safe_load(TENANT_TASKS.read_text())
-    env_task = next(t for t, _ in tasks_with_vars(tasks) if t.get("name") == "Env files")["ansible.builtin.copy"]
+    env_task = next(t for t in all_tasks(tasks) if t.get("name") == "Env files")["ansible.builtin.copy"]
     out = {"compose.yml": text.get_template("roles/tenant/templates/compose.yml.j2").render(**{**ctx, "tenant": tenant})}
     for s in tenant["services"]:
         scope = {**ctx, "_tenant_rendered": rendered, "item": s, "_dir": "."}
@@ -192,31 +166,9 @@ def tenant_files(text, ctx: dict, tenant: dict, rendered: dict) -> dict:
     return out
 
 
-def capture_env(ctx, text, native, model, compose, tenants) -> dict:
-    out = {}
-
-    def put(key, value):
-        if key in out:
-            raise ValueError(f"env {key} is written twice")
-        out[key] = value
-
-    tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
-    for task, scope in tasks_with_vars(tasks):
-        copy = task.get("ansible.builtin.copy") or {}
-        m = re.fullmatch(r"\{\{ edge_root \}\}/([^/]+)/([^/]+\.env)", str(copy.get("dest", "")))
-        if not m or m.group(1) not in HAND_WIRED:
-            continue
-        tenant, ref = m.group(1), f"./{m.group(1)}/{m.group(2)}"
-        services = [n for n, s in compose["services"].items() if ref in (s.get("env_file") or [])]
-        if not services:
-            raise ValueError(f"no compose service reads {ref}")
-        values = parse_dotenv(text.from_string(copy["content"]).render(**task_scope(scope, ctx, native)))
-        for name in services:
-            put(f"{tenant}/{short_service(tenant, name)}", values)
-    for t in model["tenants"]:
-        for s in t["services"]:
-            put(f"{t['name']}/{s['key']}", parse_dotenv(tenants[t["name"]][f"{s['name']}.env"]))
-    return out
+def capture_env(model, tenants) -> dict:
+    return {f"{t['name']}/{s['key']}": parse_dotenv(tenants[t["name"]][f"{s['name']}.env"])
+            for t in model["tenants"] for s in t["services"]}
 
 
 # ---------- caddy ----------
@@ -353,7 +305,7 @@ def capture_oidc_clients(oidc) -> dict:
 
 def capture_sso_groups(ctx, oidc, native) -> dict:
     tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
-    commands = (t["ansible.builtin.command"] for t, _ in tasks_with_vars(tasks) if isinstance(t.get("ansible.builtin.command"), dict))
+    commands = (t["ansible.builtin.command"] for t in all_tasks(tasks) if isinstance(t.get("ansible.builtin.command"), dict))
     argv = next(c["argv"] for c in commands if "'edge-sso-sync', 'ensure'" in str(c.get("argv", "")).replace("/usr/local/sbin/", ""))
     args = native.from_string(argv.strip()).render(**ctx)
     groups = args[args.index("--groups") + 1:args.index("--bind-user")]
@@ -362,7 +314,7 @@ def capture_sso_groups(ctx, oidc, native) -> dict:
 
 def capture_private_names(ctx, native) -> list:
     tasks = yaml.safe_load((ROOT / "roles/tailscale/tasks/main.yml").read_text())
-    expr = next(s["_names"] for _, s in tasks_with_vars(tasks) if "_names" in s)
+    expr = next(t["vars"]["_names"] for t in all_tasks(tasks) if "_names" in (t.get("vars") or {}))
     return sorted(native.from_string(expr.strip()).render(**ctx))
 
 
@@ -401,20 +353,14 @@ def compose_services(compose: dict, tenants) -> dict:
     return out
 
 
-def capture_compose(compose: dict, tenants: dict) -> dict:
-    """The core compose file's hand-wired tenants, then each tenant's own compose file as roles/tenant renders it."""
-    out = compose_services(compose, HAND_WIRED)
-    for name, files in tenants.items():
-        for key, value in compose_services(yaml.safe_load(files["compose.yml"]), [name]).items():
-            if key in out:
-                raise ValueError(f"compose {key} is declared twice")
-            out[key] = value
-    return out
+def capture_compose(tenants: dict) -> dict:
+    """Each tenant's own compose file as roles/tenant renders it."""
+    return {k: v for name, files in tenants.items()
+            for k, v in compose_services(yaml.safe_load(files["compose.yml"]), [name]).items()}
 
 
 def capture() -> dict:
     ctx, text, native, model = context()
-    compose = yaml.safe_load(text.get_template("compose.yml.j2").render(**ctx))
     secrets = ctx["edge_secrets"]
     tenants = {}
     for t in model["tenants"]:
@@ -424,14 +370,14 @@ def capture() -> dict:
         tenants[t["name"]] = tenant_files(text, ctx, t, tenant_model.render(t, secrets, ctx))
     oidc = authelia(ctx, text)
     return {
-        "env": capture_env(ctx, text, native, model, compose, tenants),
+        "env": capture_env(model, tenants),
         "caddy": capture_caddy(ctx, text),
         "gatus": capture_gatus(ctx, text),
         "oidc_clients": capture_oidc_clients(oidc),
         "sso_groups": capture_sso_groups(ctx, oidc, native),
         "private_names": capture_private_names(ctx, native),
         "backups": capture_backups(ctx, text),
-        "compose": capture_compose(compose, tenants),
+        "compose": capture_compose(tenants),
     }
 
 

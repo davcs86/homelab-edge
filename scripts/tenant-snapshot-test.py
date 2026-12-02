@@ -154,7 +154,7 @@ class TenantFiles(unittest.TestCase):
                 self.assertEqual(snap.parse_dotenv(self.files[t["name"]][f"{s['name']}.env"]), env[s["name"]], s["name"])
 
     def test_compose_section(self):
-        got = snap.capture_compose({"services": {}}, self.files)
+        got = snap.capture_compose(self.files)
         self.assertEqual(got["ok/ui"], {
             "image": mt.VARS["ok_ui_image"], "ports": ["127.0.0.1:9312:9212"], "mem_limit": "192m", "stop_grace_period": None,
             "depends_on": ["ok-api"], "extra_hosts": ["auth.public.example.com:host-gateway"], "profiles": [], "volumes": []})

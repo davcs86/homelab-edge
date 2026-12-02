@@ -1,6 +1,6 @@
 ---
-# Runs before any role changes the edge: a tenant without a directory is new here (a first deploy, or services moving out
-# of the core in this same deploy), so its secrets must be usable first. A deployed tenant fails alone, in tenant.yml.
+# Runs before any role changes the edge: a tenant without a directory (a file or a symlink is not one) is new here, so its
+# secrets must be usable first. A deployed tenant fails alone, in tenant.yml.
 - name: Check the edge root
   ansible.builtin.import_tasks: edge_root.yml
 
@@ -17,9 +17,10 @@
     _tenant_preflight: "{{ (_tenant_preflight | default([])) + ([item.item.name ~ ': ' ~ (_problems | join(', '))] if _problems else []) }}"
   vars:
     _problems: "{{ item.item | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
-  loop: "{{ _tenant_dirs_now.results | rejectattr('stat.exists') | list }}"
+  loop: "{{ _tenant_dirs_now.results }}"
   loop_control:
     label: "{{ item.item.name }}"
+  when: not (item.stat.isdir | default(false))
   no_log: true
 
 # The list names tenants and keys only, so it is shown.

@@ -477,6 +477,17 @@ class StackAssertions(unittest.TestCase):
             with self.subTest(repr(bad)):
                 self.assertEqual(first_failure(stack_secrets(commsgun_app_key_authelia=bad)), msg)
 
+    def test_the_smtp_password_is_checked_before_authelias_env_file_is_written(self):
+        def flat(tasks):
+            for t in tasks:
+                yield t.get("name")
+                yield from flat(t.get("block", []))
+        names = list(flat(TASKS))
+        check = "Authelia's SMTP password fits a single-quoted env line"
+        self.assertEqual(names.count(check), 1)
+        self.assertIn("{{ sso_smtp.password }}", find_task(TASKS, AUTHELIA_ENV_TASK)["ansible.builtin.copy"]["content"])
+        self.assertLess(names.index(check), names.index(AUTHELIA_ENV_TASK))
+
     def test_the_jwks_key_must_be_a_pkcs8_pem(self):
         key = "authelia_oidc_jwks_key"
         for bad in (None, 7, "", "fake-key", "-----BEGIN RSA PRIVATE KEY-----\nZmFrZQ==\n-----END RSA PRIVATE KEY-----\n"):

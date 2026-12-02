@@ -101,7 +101,7 @@ journal of the PVE host for OOM kills, and tune from there.
 
 Every task is idempotent. A role password is set only when logging in with the SOPS value fails, so a rotated secret converges and a
 steady state changes nothing. `pg_hba.conf` is rewritten whole from the template; a workload is added by adding it to `db_workloads`
-(with a `password_key` that you also add to `GENERATED` in `scripts/init_secrets.py`, then `fill_missing`); see `onboard-service.md`.
+(with a `password_key` that you also add to `CORE_GENERATED` in `scripts/init_secrets.py`, then `fill_missing`); see `onboard-service.md`.
 
 ## Constraints worth knowing
 

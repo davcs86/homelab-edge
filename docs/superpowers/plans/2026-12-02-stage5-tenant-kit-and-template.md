@@ -174,6 +174,11 @@ testdata/configs/                       the covering set of `nodekit.yaml` files
 - [ ] **Step 2: Run.** FAIL. **Step 3: Implement both sides.** **Step 4: Run:** pass.
 - [ ] **Step 5: Commit** in each repo.
 
+**The two halves meet at the manifest schema.** The kit generates `roles` and `oidc[].groups: true` only when its vendored copy of `schemas/tenant-manifest.schema.json` (`go/scaffold/edgeschema`, with its source commit in `SOURCE`) defines them. A test in `go/scaffold` asserts one of two things, with no skip: the vendored schema defines both keys and a generated SSO tenant's manifest carries them and validates; or it defines neither, the manifest carries neither, and the generated notes say what to add by hand. Until Step 6 the "defines both" branch runs against a labelled preview copy under the test's data.
+
+- [ ] **Step 6: Re-vendor after the platform half is on the platform's `main`.** Replace `go/scaffold/edgeschema/tenant-manifest.schema.json` with the copy at that commit and record the commit in `SOURCE`; delete the preview copy and the line in `SOURCE` that names the awaited change; run the `generate` matrix. Expected: the test's "defines both" branch now runs against the vendored file, and every SSO tenant's generated `edge-tenant.yml` carries `roles` and `groups: true` and validates.
+- [ ] **Step 7: Follow a platform release, not a commit (with stage 4).** Once `davcs86/homelab-node-edge` publishes releases, `SOURCE` records a release tag and the kit's refresh takes the schema from the newest release; the tenant-side `scripts/edge-manifest-test.sh` (stage 4, Task 5) keeps proving a tenant's manifest against the platform's published schema.
+
 ### Task 9: LDAP identity, with its platform change
 
 **Files (kit):** `go/identity/ldap/`, scaffold templates
