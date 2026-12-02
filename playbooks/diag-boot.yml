@@ -6,6 +6,8 @@
   gather_facts: false
   vars:
     _compose: docker compose -f {{ edge_root }}/compose.yml
+    # Each tenant project too; the registry names them, so this play builds no tenant model and never fails on one.
+    _tenants: "{{ edge_root }}/tenants"
   tasks:
     - name: Collect evidence
       ansible.builtin.shell: |
@@ -16,8 +18,12 @@
         echo "## services expected vs running"
         echo "expected: $({{ _compose }} config --services | sort | paste -sd' ')"
         echo "running:  $({{ _compose }} ps --status running --services | sort | paste -sd' ')"
+        {% for t in edge_tenants %}
+        echo "{{ t.name }} expected: $(docker compose -f {{ _tenants }}/{{ t.name }}/compose.yml config --services | sort | paste -sd' ')"
+        echo "{{ t.name }} running:  $(docker compose -f {{ _tenants }}/{{ t.name }}/compose.yml ps --status running --services | sort | paste -sd' ')"
+        {% endfor %}
         echo "## containers"
-        for c in $({{ _compose }} ps -a -q); do
+        for c in $({{ _compose }} ps -a -q{% for t in edge_tenants %}; docker compose -f {{ _tenants }}/{{ t.name }}/compose.yml ps -a -q{% endfor %}); do
           docker inspect "$c" | jq -r '.[0] | [.Name, "status=\(.State.Status)", "exit=\(.State.ExitCode)",
             "restarts=\(.RestartCount)", "created=\(.Created)", "started=\(.State.StartedAt)",
             "finished=\(.State.FinishedAt)", "oom=\(.State.OOMKilled)", "health=\(.State.Health.Status // "-")",
