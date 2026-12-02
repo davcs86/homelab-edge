@@ -632,7 +632,7 @@ class Commsgun(RealModel):
     def fake(key):
         return f"fake-{key}-".ljust(48, "x")
 
-    def secrets(self, **over):
+    def fixture_values(self, **over):
         s = {k: self.fake(k) for k in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS,
                                         "authelia_client_secret_commsgun"]}
         s |= {"resend_api_key": "re_fake_resend_key", "commsgun_senders": copy.deepcopy(self.SENDERS), **self.PEM}
@@ -646,12 +646,12 @@ class Commsgun(RealModel):
         self.enqueue_origin = f"https://comms.{self.v['private_zone']}"
 
     def problems(self, **over):
-        return " | ".join(tenant_model.secret_problems(self.t, self.secrets(**over), self.v))
+        return " | ".join(tenant_model.secret_problems(self.t, self.fixture_values(**over), self.v))
 
     def test_commsgun_config_json_equals_todays(self):
         """Equal as parsed JSON to what commsgun-config.json.j2 rendered on main for these secrets (key order and spacing
         carry no meaning: commsgun parses the value)."""
-        config = tenant_model.render(self.t, self.secrets(), self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
+        config = tenant_model.render(self.t, self.fixture_values(), self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
         self.assertEqual(json.loads(config), json.loads((FIXTURES / "commsgun-config.json").read_text()))
         self.assertEqual((len(config.splitlines()), "'" in config), (1, False))  # one single-quoted env line
         self.assertEqual(json.loads(config)["apps"][2]["channels"]["email"]["senders"], [self.TRICKY, self.BACKSLASH])
@@ -683,7 +683,7 @@ class Commsgun(RealModel):
         self.assertEqual(self.s["api"]["files"], [
             {"path": "/smtp-tls/server.crt", "source": "files/api/server.crt", "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"},
             {"path": "/smtp-tls/server.key", "source": "files/api/server.key", "secret": "smtp_tls.server_key", "uid": 10001, "mode": "0400"}])
-        files = tenant_model.render(self.t, self.secrets(), self.v)["files"]
+        files = tenant_model.render(self.t, self.fixture_values(), self.v)["files"]
         self.assertEqual([(f["path"], f["content"], f["uid"], f["mode"], f["service"]) for f in files],
                          [("files/api/server.crt", self.PEM["commsgun_smtp_tls_server_crt"], 10001, "0444", "commsgun-api"),
                           ("files/api/server.key", self.PEM["commsgun_smtp_tls_server_key"], 10001, "0400", "commsgun-api")])
@@ -735,7 +735,7 @@ class Commsgun(RealModel):
         self.assertNotIn("commsgun_admin_password", secret_keys.used_keys(ROOT))  # retired: the UI ignores it while users exist
 
     def test_env_files_hold_exactly_the_contracted_variables(self):
-        s = self.secrets()
+        s = self.fixture_values()
         env = tenant_model.render(self.t, s, self.v)["env"]
         api = env["commsgun-api"]
         self.assertEqual(list(api), ["COMMSGUN_CONFIG", "RESEND_API_KEY", "ADMIN_API_TOKEN", "AUTH_MODE", "ENQUEUE_ADDR", "ADMIN_ADDR",
@@ -765,7 +765,7 @@ class Commsgun(RealModel):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
             t = next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "commsgun")
-            self.assertEqual(tenant_model.render(t, self.secrets(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
+            self.assertEqual(tenant_model.render(t, self.fixture_values(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
         for mode in ("", "OIDC", "sso", "both "):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
@@ -798,7 +798,7 @@ class Commsgun(RealModel):
                     self.assertNotIn(bad, problems)
         # In the tenant the app keys reach only the JSON value, which escapes ' and \; Authelia's own env line for
         # commsgun_app_key_authelia is checked by the core (sso_smtp.password, authelia-config-test).
-        s = self.secrets(commsgun_app_key_ops="k'\\" + "x" * 40)
+        s = self.fixture_values(commsgun_app_key_ops="k'\\" + "x" * 40)
         self.assertEqual(tenant_model.secret_problems(self.t, s, self.v), [])
         config = tenant_model.render(self.t, s, self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
         self.assertNotIn("'", config)
@@ -826,7 +826,7 @@ class Commsgun(RealModel):
     def test_an_email_app_without_senders_is_refused_by_key(self):
         senders = {k: v for k, v in self.SENDERS.items() if k != "ops"}
         with self.assertRaisesRegex(tenant_model.TenantError, r"^commsgun: commsgun_senders has no ops\.senders$"):
-            tenant_model.render(self.t, self.secrets(commsgun_senders=senders), self.v)
+            tenant_model.render(self.t, self.fixture_values(commsgun_senders=senders), self.v)
         # Reported before any file is written, as "Secrets are usable" shows it: the key and the path, never a value.
         self.assertEqual(self.problems(commsgun_senders=senders), "commsgun_senders has no ops.senders")
 

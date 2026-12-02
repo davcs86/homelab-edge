@@ -218,10 +218,10 @@ def issue(ca_crt: str, ca_key: str, cn: str, ext: str) -> tuple[str, str]:
                 f.write(pem)
         run("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", p("leaf.key"))
         run("openssl", "req", "-new", "-key", p("leaf.key"), "-subj", f"/CN={cn}", "-out", p("leaf.csr"))
-        with open(p("leaf.ext"), "w") as f:
-            f.write(ext + "\n")
+        # The extensions go on stdin: nothing but the CA's files and openssl's own output is written here.
         run("openssl", "x509", "-req", "-in", p("leaf.csr"), "-CA", p("ca.crt"), "-CAkey", p("ca.key"),
-            "-set_serial", "0x" + secrets.token_hex(8), "-days", "1095", "-extfile", p("leaf.ext"), "-out", p("leaf.crt"))
+            "-set_serial", "0x" + secrets.token_hex(8), "-days", "1095", "-extfile", "/dev/stdin", "-out", p("leaf.crt"),
+            stdin=(ext + "\n").encode())
         return Path(p("leaf.crt")).read_text(), Path(p("leaf.key")).read_text()
 
 

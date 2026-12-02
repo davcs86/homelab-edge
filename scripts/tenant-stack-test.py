@@ -117,8 +117,11 @@ def rendered_files(model, fixture_values=None):
 def write_files(base: Path, files):
     for tenant, by_name in files.items():
         (base / tenant).mkdir(parents=True, exist_ok=True)
-        for name, text in by_name.items():
-            (base / tenant / name).write_text(text)
+        for name, text in by_name.items():  # env files hold fixture values: owner-only from the start
+            path = base / tenant / name
+            path.unlink(missing_ok=True)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(text)
 
 
 def role_tasks():
@@ -1092,12 +1095,12 @@ class Commsgun(unittest.TestCase):
     def setUpClass(cls):
         cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
         cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "commsgun")
-        cls.secrets = mt.Commsgun().secrets()
+        cls.fixture_values = mt.Commsgun().fixture_values()
 
     def files(self):
         text, _ = snapshot.environments({})
         ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
-        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, self.secrets, self.v))
+        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, self.fixture_values, self.v))
 
     def test_the_compose_file_keeps_the_services_addresses_link_and_volume(self):
         c = yaml.safe_load(self.files()["compose.yml"])
@@ -1145,7 +1148,7 @@ class Commsgun(unittest.TestCase):
                     check=True)
             cfg = json.loads(r.stdout)
             svc = cfg["services"]
-            env = tenant_model.render(self.t, self.secrets, self.v)["env"]
+            env = tenant_model.render(self.t, self.fixture_values, self.v)["env"]
             # `config` prints a literal $ as $$ so its output stays interpolation-safe.
             got = {n: {k: v.replace("$$", "$") for k, v in (svc[n].get("environment") or {}).items()} for n in (CG_API, CG_UI, CG_ADMIN)}
             self.assertEqual(got, env)
