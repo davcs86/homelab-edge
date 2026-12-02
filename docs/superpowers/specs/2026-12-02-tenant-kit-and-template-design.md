@@ -101,7 +101,9 @@ the Go module through the public module proxy; the kit's protobuf files vendored
 codegen needs no registry.
 
 The template repo contains only: `AGENTS.md`, `edgekit.yaml` with defaults, the pinned kit version, the skills, and a
-README. Setup is `go run github.com/<owner>/edge-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
+README. The kit's release workflow refreshes its pin and skills on every release, so it is never maintained
+by hand. It is a convenience (one-click start, agent-ready from the first commit); `edgekit new` in an empty
+repository gives the same result. Setup is `go run github.com/<owner>/edge-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
 following the `setup-tenant` skill.
 
 ### 6.2 Choices (`edgekit.yaml`)
@@ -398,5 +400,4 @@ for a read-only bind account and group search; Authelia's configuration for rele
 2. MCP uses OAuth through SSO by default, and a personal access token in a bearer header when SSO is not used (6.5).
 3. Cross-tenant calls use per-caller keys through Caddy; mTLS waits for the home-VM kind. Agreed.
 4. Kit work may start in parallel with stage 1; only the template's manifest test waits on it. Agreed.
-
-Open: one kit version for all artifacts, or a version per artifact (6.1).
+5. One kit version for all artifacts, released as the tag pair of 6.1. Agreed.
