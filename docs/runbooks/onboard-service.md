@@ -114,8 +114,8 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    core link). Values are data: `${...}` references (`secret.`, `setting.`, `route.`, `service.`, `oidc.web.`,
    `platform.sso_issuer`), never Jinja. Every service needs a `mem_limit`; host ports, host paths, capabilities and uid 0
    cannot be written. Give each secret the `min_length` and `pattern` the app checks at start (EDGE-11), and declare a
-   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no inline
-   flags, `\A`/`\Z`, or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences). What the model refuses is listed
+   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no `\A`/`\Z`
+   or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences). What the model refuses is listed
    under "What a manifest may not hold or be named" below.
 2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
    `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
@@ -161,12 +161,14 @@ field and, for a clash, both sources; nothing on the edge changes:
   letters, digits and `. _ ~ / -`; a rate limit's `paths` may add `*`. A secret file's `path` and a backup's `sqlite` have no
   `.` or `..` component. A tenant, link, volume, adopted-volume or profile name must read back from YAML as itself
   (`null`, `true`, `on` and the like do not).
-- **Patterns.** A manifest pattern is at most 256 characters and may not repeat a group that holds an alternation or
-  an atom matched a variable number of times, `?` and `{0,n}` included (`(a+)+`, `(aa?)+`, `(a|aa)*`); a value longer
-  than 1024 characters is refused rather than checked against a pattern. Not refused: quantifiers side by side outside a
-  repeated group (`a*a*a*$`), whose cost grows as the value's length to the power of their number. The caps bound it,
-  but a pattern with several of them can still stall the deploy, and the check is by shape, not by time: keep patterns
-  simple.
+- **Patterns.** The guarantee is time: every match of a manifest-declared pattern (a secret's, a setting's, one inside
+  a declared schema) runs in a child process killed after 1 s (`MATCH_SECONDS`), and a pattern that has not answered
+  by then is refused for that value, naming the key or setting path, never the value. The rest is a courtesy that
+  refuses earlier and more readably: at most 256 characters; no `{,n}` and no inline flag group such as `(?i)` (ECMA-262
+  reads them differently); a value over 1024 characters is not checked; and no repeated group holding an alternation or
+  a variably counted atom. That last rule also refuses common hostname and IPv4 forms: write
+  `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` rather than `^([a-z0-9-]+\.)+[a-z]+$`, and
+  `^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$` rather than `^[0-9]{1,3}(\.[0-9]{1,3}){3}$`.
 - `mem_limit` has no upper bound in the model: the right ceiling depends on the droplet the owner picks, so the
   registry's reviewer checks it.
 

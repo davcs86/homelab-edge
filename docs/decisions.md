@@ -112,11 +112,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
   itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
   or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
-  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). Patterns are bounded by shape, not timed: a
-  repeated group holding an alternation or a variably counted atom (`?` and `{0,n}` included: `(aa?)+` took 16 s on
-  41 characters) is refused; quantifiers side by side outside such a group remain, their cost a power of the value's
-  length whose degree is their count, within the 256- and 1024-character caps: the accepted residue. `mem_limit` stays unbounded: its ceiling is the droplet's, an owner decision the registry review
-  makes.
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). A declared pattern runs in a child process
+  killed after `MATCH_SECONDS` (1 s), and a timeout or a dead child is a refusal: that is the guarantee. Shape checks
+  could not converge (each re-review found a new exponential form: `(aa?)+`, Python's `{,n}`, `(?x)` comments, and
+  `a*a*a*a*$` at n^k), and neither a signal nor a thread interrupts a backtracking `re` call in Ansible's worker. The
+  shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
+  droplet's, an owner decision the registry review makes.
 
 ## Known traps
 

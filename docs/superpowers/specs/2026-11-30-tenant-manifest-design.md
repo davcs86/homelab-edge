@@ -190,12 +190,14 @@ a declared schema may not use `patternProperties` (jsonschema matches it untrans
 pass the JSON Schema 2020-12 meta-schema when the manifest loads (array-form `items` does not), and each `$ref` in it
 must resolve within it (it may reference only itself, not even the meta-schema's URL); either failure refuses the
 manifest, naming the field. Other differences are not translated, so write patterns that read alike in both: Python
-honours inline flags such as `(?i)` (an ECMA syntax error), reads `\A` and `\Z` as anchors (ECMA: the letters), and
-gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs in a few code points. A manifest pattern is
-at most 256 characters and may not repeat a group holding an alternation or an atom matched a variable number of times,
-`?` and `{0,n}` included (exponential backtracking); a value longer than 1024 characters is refused rather than run
-against a pattern. Quantifiers side by side outside a repeated group (`a*a*a*$`) are not refused: their cost is a power
-of the value's length, bounded only by the two caps.
+reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII);
+`\s` differs in a few code points. Inline flag groups such as `(?i)` (an ECMA syntax error) and `{,n}` (an ECMA literal,
+a Python quantifier) are refused. Every match of a manifest-declared pattern runs in a child process killed after
+`MATCH_SECONDS` (1 s); a timeout or a dead child refuses the value, naming the key or setting path, never the value. That
+time bound is the guarantee against backtracking. As a courtesy the model also refuses a pattern over 256 characters,
+a value over 1024 characters, and a repeated group holding an alternation or a variably counted atom (`(a+)+`,
+`(aa?)+`), which refuses common hostname and IPv4 forms too: spell them without a repeated group (the onboarding
+runbook gives both).
 
 A manifest holds the line against a hostile author. A URL path (`redirect_path`, a route's, a probe's and a healthcheck's
 `path`) is `^/[A-Za-z0-9._~/-]*$`, and a rate limit's `paths` may add `*` (Caddy's matcher wildcard); a secret file's
