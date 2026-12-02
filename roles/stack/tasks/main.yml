@@ -231,12 +231,20 @@
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml build caddy
   register: _caddy_build
   changed_when: "'Built' in _caddy_build.stderr or 'naming to' in _caddy_build.stderr"
+  when: not ansible_check_mode
+
+- name: "Would run: Build the Caddy image (needed to validate the Caddyfile)"
+  ansible.builtin.debug:
+    msg: "would run: docker compose -f {{ edge_root }}/compose.yml build caddy"
+  when: ansible_check_mode
+  changed_when: true
 
 - name: Staging VM node, as headscale knows it
   ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
   register: _hs_nodes_caddy
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Tailnet addresses of the staging VM
   ansible.builtin.set_fact:
@@ -280,6 +288,7 @@
     executable: /bin/bash
   register: _sso_images
   changed_when: false
+  check_mode: false
 
 # Both migrate their databases on start, and rollback is a restore.
 - name: Back up, then stop Authelia, before an Authelia or lldap digest change
@@ -288,14 +297,35 @@
     - name: Back up before the digest change  # noqa: command-instead-of-module
       ansible.builtin.command: systemctl start edge-backup.service
       changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Back up before the digest change"
+      ansible.builtin.debug:
+        msg: "would run: systemctl start edge-backup.service"
+      when: ansible_check_mode
+      changed_when: true
 
     - name: Stop Authelia before the digest change
       ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml stop authelia
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Stop Authelia before the digest change"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ edge_root }}/compose.yml stop authelia"
+      when: ansible_check_mode
       changed_when: true
 
 # A fresh named volume is root-owned; Authelia and lldap run as uid 10001 on a read-only root.
 - name: Create the SSO containers and their volumes
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml create --no-recreate lldap authelia
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: "Would run: Create the SSO containers and their volumes"
+  ansible.builtin.debug:
+    msg: "would run: docker compose -f {{ edge_root }}/compose.yml create --no-recreate lldap authelia"
+  when: ansible_check_mode
   changed_when: true
 
 - name: SSO volumes belong to uid 10001
@@ -321,6 +351,13 @@
 - name: Start lldap first
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml up -d --wait lldap
   changed_when: true
+  when: not ansible_check_mode
+
+- name: "Would run: Start lldap first"
+  ansible.builtin.debug:
+    msg: "would run: docker compose -f {{ edge_root }}/compose.yml up -d --wait lldap"
+  when: ansible_check_mode
+  changed_when: true
 
 - name: SSO sync script
   ansible.builtin.copy:
@@ -344,6 +381,13 @@
   changed_when: true
   failed_when: false
   no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: Ensure lldap's SSO groups, its sso-sub attribute and Authelia's bind account"
+  ansible.builtin.debug:
+    msg: "would run: edge-sso-sync ensure (groups, the sso-sub attribute, the bind account)"
+  when: ansible_check_mode
+  changed_when: true
 
 - name: Lldap ensure summary
   ansible.builtin.debug:
@@ -352,7 +396,7 @@
 - name: Stop on a failed lldap ensure
   ansible.builtin.fail:
     msg: "sso_sync.py ensure exited {{ _sso_ensure.rc | default('without running') }}: see the summary above"
-  when: _sso_ensure.rc | default(1) != 0
+  when: _sso_ensure.rc | default(1) != 0 and not ansible_check_mode
 
 - name: Reconcile each sub between Authelia and lldap
   ansible.builtin.command:
@@ -365,6 +409,13 @@
     ((_sso_reconcile.stdout | from_json).copied_to_lldap + (_sso_reconcile.stdout | from_json).added_to_authelia) | length > 0
   failed_when: false
   no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: Reconcile each sub between Authelia and lldap"
+  ansible.builtin.debug:
+    msg: "would run: edge-sso-sync reconcile"
+  when: ansible_check_mode
+  changed_when: true
 
 - name: Sub reconcile summary
   ansible.builtin.debug:
@@ -373,7 +424,7 @@
 - name: Stop on a failed sub reconcile
   ansible.builtin.fail:
     msg: "sso_sync.py reconcile exited {{ _sso_reconcile.rc | default('without running') }}: see the summary above"
-  when: _sso_reconcile.rc | default(1) != 0
+  when: _sso_reconcile.rc | default(1) != 0 and not ansible_check_mode
 
 - name: Start the stack
   community.docker.docker_compose_v2:
@@ -397,12 +448,20 @@
     executable: /bin/bash
   register: _authelia_config_hash
   changed_when: false
+  check_mode: false
 
 - name: Restart Authelia on a configuration change
   when: _authelia_config_hash.stdout_lines[0] != _authelia_config_hash.stdout_lines[1]
   block:
     - name: Restart Authelia
       ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart authelia
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Restart Authelia"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ edge_root }}/compose.yml restart authelia"
+      when: ansible_check_mode
       changed_when: true
 
     - name: Authelia answers after the restart  # noqa: command-instead-of-module
@@ -412,6 +471,7 @@
       retries: 30
       delay: 2
       changed_when: false
+      when: not ansible_check_mode
 
     - name: Record the applied Authelia configuration
       ansible.builtin.copy:
@@ -429,12 +489,20 @@
   register: _caddy_file
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Restart Caddy that still reads a stale Caddyfile inode
   when: _caddy_file.rc != 0
   block:
     - name: Restart Caddy
       ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart caddy
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Restart Caddy"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ edge_root }}/compose.yml restart caddy"
+      when: ansible_check_mode
       changed_when: true
 
     - name: Caddy now reads the Caddyfile on disk
@@ -449,15 +517,25 @@
       retries: 10
       delay: 3
       changed_when: false
+      when: not ansible_check_mode
 
 - name: Headscale users
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale users list -o json
   register: _hs_users
   changed_when: false
+  check_mode: false
 
 - name: Create missing headscale users
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale users create {{ item }}
   loop: "{{ headscale_users | difference(_hs_users.stdout | from_json | map(attribute='name') | list) }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: "Would run: Create missing headscale users"
+  ansible.builtin.debug:
+    msg: "would run: docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale users create {{ item }}"
+  loop: "{{ headscale_users | difference(_hs_users.stdout | from_json | map(attribute='name') | list) }}"
+  when: ansible_check_mode
   changed_when: true
 
 - name: Publicly trusted certificates for every site, with ACME diagnostics on failure
@@ -475,6 +553,7 @@
       register: _cert_probe
       changed_when: false
       failed_when: false
+      check_mode: false
 
     - name: Certificate probe result
       ansible.builtin.debug:
@@ -485,7 +564,13 @@
     # Only done while some site has no certificate, i.e. while that site is already down.
     - name: Restart Caddy to restart issuance
       ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart caddy
-      when: _cert_probe.rc != 0
+      when: _cert_probe.rc != 0 and not ansible_check_mode
+      changed_when: true
+
+    - name: "Would run: Restart Caddy to restart issuance"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ edge_root }}/compose.yml restart caddy"
+      when: _cert_probe.rc != 0 and ansible_check_mode
       changed_when: true
 
     # The retry budget (~15 min) must outlast Caddy's DNS-01 propagation_delay + propagation_timeout.
@@ -498,6 +583,7 @@
       retries: 80
       delay: 10
       changed_when: false
+      check_mode: false
 
     - name: Certificates
       ansible.builtin.debug:
@@ -510,6 +596,7 @@
         --resolve {{ headscale_hostname }}:443:127.0.0.1 https://{{ headscale_hostname }}/health
       register: _hs_health
       changed_when: false
+      check_mode: false
   rescue:
     # deSEC accepts the ACME token only from allow-listed source addresses; these are the ones it sees.
     - name: Egress addresses as seen from outside  # noqa: command-instead-of-module
@@ -519,6 +606,7 @@
       register: _egress
       changed_when: false
       failed_when: false
+      check_mode: false
 
     # Unfiltered on purpose: two failed deploys printed nothing through a grep, so show what the commands return.
     - name: Caddy TLS/ACME log lines
@@ -537,6 +625,7 @@
       register: _caddy_acme_log
       changed_when: false
       failed_when: false
+      check_mode: false
 
     - name: Fail with the evidence
       ansible.builtin.fail:
@@ -548,6 +637,7 @@
     curl -fsS --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/api/health
   changed_when: false
+  check_mode: false
 
 - name: The portal's discovery names its public issuer exactly  # noqa: command-instead-of-module
   ansible.builtin.command: >-
@@ -555,6 +645,7 @@
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/.well-known/openid-configuration
   register: _authelia_discovery
   changed_when: false
+  check_mode: false
   failed_when: _authelia_discovery.rc != 0 or (_authelia_discovery.stdout | from_json).issuer != 'https://' ~ authelia_public_hostname
 
 - name: Show health

@@ -541,3 +541,40 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **ntfy upgrades are one-way without a manual step.** v2.31.1 moved the message database schema from 16 to 17 and v2.32.0 records the
   oldest schema each version still reads; going back to an older ntfy needs `UPDATE schema_version SET version = <n>` first (the v2.31.1
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
+- **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core
+  2.22): a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken
+  edge. A plan is supported for `site.yml` only. `scripts/check-mode-test.py` walks `site.yml`, the playbooks it imports
+  from `playbooks/` (`instance-check.yml` first), their `vars_files`, `playbooks/group_vars/`, the instance's inventory
+  with its `group_vars`/`host_vars` and its tenant registry (resolved by `scripts/instance.py`), and every role they reach (`roles:`, `include_role`/`import_role`, `meta/main.yml`
+  or `meta/main.yaml` dependencies) with its `tasks/`, `handlers/`, `defaults/`, `vars/` and `templates/` files and the task
+  files included by path, and fails closed on:
+  - `ansible.cfg` with any section, key or value other than the ones listed in the test;
+  - a directory under `playbooks/`, a directory named `roles` outside `roles/`, or a file Ansible may load that is not
+    `.yml`/`.yaml`, or that is templated, missing, or outside the repository (a playbook: outside `playbooks/`);
+  - a file in a reached role outside `tasks/`, `handlers/`, `defaults/`, `vars/`, `meta/`, `templates/` and `files/`, or
+    under `filter_plugins/`, that is not on the reviewed code list (only `*.pyc` is skipped); and, in each reviewed file
+    and every repo-local module it imports, an import outside that file's allow-list or a write, `os`, `subprocess`,
+    `socket`, `shutil`, `importlib`, `eval`/`exec`/`__import__` outside the functions the list names (checked on the AST).
+    That rule is a deny-list: it catches accidental and plain additions, not deliberately obfuscated code, which review
+    must catch;
+  - a `lookup`, `query`, `q` or `with_<plugin>` whose plugin is not on the read-only list or not a literal: in every YAML
+    string the walk reads (task values and conditions, play keywords, `vars_files` and role `defaults`/`vars` files) it is
+    found lexically, as the word followed by `(`, however Ansible evaluates the string; in role templates, by Jinja's parser;
+  - a role dependency carrying more than its name; a templated module name, key, `register` or loop variable; a condition
+    that is not one expression;
+  - `check_mode` false in any spelling and not on the reviewed read-only list, templated, or set on a play, role entry or
+    block or nested in a keyword; `ansible_check_mode` set as a variable, by `register`, `loop_control`, `vars_prompt`,
+    `include_vars` or `key=value`; a duplicate task name beside a reviewed or `check_mode` task;
+  - a command-type task (a module name ending in `command`, `shell`, `raw` or `script`, also through
+    `action`/`local_action`) neither on the list nor guarded by `not ansible_check_mode` as a top-level `and` operand,
+    except its two listed `creates:` tasks; a `Would run: <task>` debug not gated the same way on `ansible_check_mode`.
+
+  In the playbooks' `group_vars` and the instance's inventory and registry, a lookup, `ansible_check_mode` or `check_mode`
+  fails by the same rules, and so does a file there that is not `.yml`/`.yaml`. A symlinked directory under the playbooks'
+  `group_vars` or the instance's inventory, tenants or policy fails by name (the walk does not follow it, Ansible does), and
+  a symlinked file is read only when it resolves inside the instance or the repository. Those files load with `!vault` and
+  `!unsafe` scalars kept opaque, as neither is templated (ciphertext, and a value Ansible never evaluates); any other tag,
+  a second YAML document or an inventory `plugin:` fails. Outside the walk, and so trusted: the
+  operator's shell and the workflow's `ANSIBLE_*` variables, `-e` extra vars, the values in SOPS files, the tenant
+  manifests (read by the model in Python, not templated by Ansible), and the pinned collections (runbook: `recovery.md`
+  § Plan a deploy).

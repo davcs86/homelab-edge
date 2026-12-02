@@ -6,6 +6,7 @@
     docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale preauthkeys list -o json
   register: _pak
   changed_when: false
+  check_mode: false
 
 - name: Decide whether to rotate
   ansible.builtin.set_fact:
@@ -26,6 +27,13 @@
       register: _new_key
       changed_when: true
       no_log: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Mint"
+      ansible.builtin.debug:
+        msg: "would run: headscale preauthkeys create --tags tag:deploy --reusable --ephemeral --expiration {{ deploy_key_lifetime }}"
+      when: ansible_check_mode
+      changed_when: true
 
     - name: Encrypt into the instance (recipients come from its .sops.yaml)
       community.sops.sops_encrypt:
@@ -37,6 +45,7 @@
       delegate_to: localhost
       become: false
       no_log: true
+      when: not ansible_check_mode
 
     - name: Expire superseded deploy keys
       ansible.builtin.command: >-
@@ -45,4 +54,14 @@
       loop: "{{ _deploy_keys_valid }}"
       loop_control:
         label: "{{ item.id }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Expire superseded deploy keys"
+      ansible.builtin.debug:
+        msg: "would run: headscale preauthkeys expire --id {{ item.id }}"
+      loop: "{{ _deploy_keys_valid }}"
+      loop_control:
+        label: "{{ item.id }}"
+      when: ansible_check_mode
       changed_when: true

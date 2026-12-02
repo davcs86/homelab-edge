@@ -254,7 +254,8 @@ class ChildEnvironment(unittest.TestCase):
     # Suites that start ansible-playbook, a workflow step or a script against a copied tree.
     SUITES = ("scripts/instance-paths-test.py", "scripts/scratch_checkout.py", "scripts/sops-call-sites-test.py",
               "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py",
-              "scripts/bump-image-pin-test.py", "scripts/tenant-manifest-test.py")
+              "scripts/bump-image-pin-test.py", "scripts/tenant-manifest-test.py", "scripts/check-mode-test.py",
+              "scripts/plan-report-test.py")
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
