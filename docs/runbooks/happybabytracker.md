@@ -313,21 +313,33 @@ closed, so a rotated key is picked up within 300 s (`docs/runbooks/sso.md` § 9.
 The app runs as the tenant project `happybabytracker`; before that, its two services were part of the core project. On
 the way in, the cutover deploy removed the core's network `edge_happybabytracker` before the tenant started, and
 `/opt/edge/happybabytracker/` (the old env files) once it was up and healthy: the registry entry's `retire_networks`
-and `retire_paths`. Both, with the code that read them, were removed since by the pull request titled
-"refactor(tenant): drop the migrations' one-time retire settings and the old CA name". The order below is
-`docs/runbooks/onboard-service.md`'s "Roll back a move out of the core", which says why each step is where it is.
+and `retire_paths`. Both were removed since, with the code that read them (the change that drops `retire_networks`
+from `schemas/tenant-registry.schema.json`, titled "refactor(tenant): drop the migrations' one-time retire settings
+and the old CA name"). The order below is `docs/runbooks/onboard-service.md`'s "Roll back a move out of the core",
+which says why each step is where it is.
 
-1. **Rollback.** In one PR, revert that pull request's removal (its commit of the same subject), then the pull request
-   that moved the app; run **Actions → deploy** (`tailnet`). No manual step is needed. The move's revert takes the
-   manifest, the registry entry and the removed core wiring; the tenant role's departed-tenant tasks and the
-   dead-man's tenant check came in an earlier pull request and stay, and the deploy needs them here. Before the core
-   starts, the deploy brings down every tenant project that is no longer in the registry (`docker compose -p <name> -f
-   /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its directory, so port 9212 is free. The core
-   then recreates both containers on the same volume `edge_happybabytracker-data`, its network and
-   `/opt/edge/happybabytracker/`.
-2. **Moving it out again.** Revert step 1's revert of the move only (the removal stays reverted, so the registry entry
+Fix forward first: a failed tenant deploy leaves the core and the other tenants running, and a bad image is undone by
+reverting the last `bump-happybabytracker` pull request (`git revert -m 1 <merge>`; #184, the latest, reverted cleanly
+on 2026-12-02). Whatever you
+do, the data stays on `edge_happybabytracker-data`: nothing below removes or recreates it, and the tenant is brought
+down without `-v`.
+
+1. **Rollback.** On a branch, revert the removal as one commit (the newest commit
+   `git log -S retire_networks --oneline -- schemas/tenant-registry.schema.json` lists), then the move as another: pull
+   request #182, merge commit `3d70d4e`, so `git revert -m 1 3d70d4e`. That revert conflicts (tested 2026-12-02) in 18
+   files, listed in `docs/runbooks/onboard-service.md`: the core's Caddyfile, compose and Gatus templates and its tasks,
+   the backup role, the inventory and several tests and docs. Resolve toward happybabytracker's pre-move wiring in the core
+   (`git show 3d70d4e^1:<path>`) plus today's version of everything else; the branch must pass `ci` before you run
+   **Actions → deploy** (`tailnet`). The move's revert takes the manifest, the registry entry and the core wiring; the
+   tenant role's departed-tenant tasks and the dead-man's tenant check came in an earlier pull request and stay, and
+   the deploy needs them here. Before the core starts, the deploy brings down every tenant project that is no longer in
+   the registry (`docker compose -p <name> -f /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its
+   directory, so port 9212 is free. The core then recreates both containers on the same volume
+   `edge_happybabytracker-data`, its network and `/opt/edge/happybabytracker/`.
+2. **Moving it out again.** Revert step 1's move-revert commit only (the removal stays reverted, so the registry entry
    returns with its `retire_networks` and `retire_paths` and the code reads them); deploy. The tenant's deploy removes
    the core's network before the tenant starts and the env directory once it is healthy.
-3. **Clean up again**, in a later PR once step 2 is verified: re-apply the removal; deploy. Its tasks are then no-ops.
+3. **Clean up again**, in a later PR once step 2 is verified: revert step 1's removal-revert commit; deploy. Its tasks
+   are then no-ops.
 
 The edge dead-man (`edge-deadman`) and node-admin `diagnose-boot` check the tenant project the same way as the core one.

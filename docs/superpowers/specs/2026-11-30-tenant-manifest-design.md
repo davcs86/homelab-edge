@@ -187,10 +187,10 @@ as JSON Schema defines them, and are checked with Python's `re` after a translat
 `[]` matches nothing and `[^]` any character. A pattern Python cannot compile refuses the manifest, naming the field, and
 a declared schema may not use `patternProperties` (jsonschema matches it untranslated). A declared schema must also
 pass the JSON Schema 2020-12 meta-schema when the manifest loads (array-form `items` does not), and each `$ref` in it
-must resolve within it; either failure refuses the manifest, naming the field. Other differences are not translated,
-so write patterns that read alike in both: Python honours inline flags such as `(?i)` (an ECMA syntax error), reads `\A`
-and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs
-in a few code points.
+must resolve within it (it may reference only itself, not even the meta-schema's URL); either failure refuses the
+manifest, naming the field. Other differences are not translated, so write patterns that read alike in both: Python
+honours inline flags such as `(?i)` (an ECMA syntax error), reads `\A` and `\Z` as anchors (ECMA: the letters), and
+gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs in a few code points.
 
 ### 6.4 Interpolation
 
@@ -314,10 +314,12 @@ Per tenant, the cutover deploy:
 - The tenant project adopts the existing volume through `adopt_volumes` (`external: true`, `name: edge_<volume>`), so
   no data moves and the backup paths stay valid; the deploy creates it if it is missing (a rebuilt host).
 - Expected downtime is the seconds between the old container stopping and the new one passing its health check.
-- Rollback is reverting the PR and deploying: the tenant is stopped as a departed tenant before the core starts, and
-  the service returns to the core project on the same volume. Since the one-time settings were removed, that revert
-  goes with a revert of their removal, and moving out again is two more deploys in order: the move with its one-time
-  settings, then the removal again (`docs/runbooks/onboard-service.md`, "Roll back a move out of the core").
+- Rollback was designed as reverting the PR and deploying: the tenant is stopped as a departed tenant before the core
+  starts, and the service returns to the core project on the same volume. As built, each move is a merge commit
+  (`git revert -m 1`), later work built on all three, so the revert conflicts and is resolved by hand to pass `ci`, and
+  since the one-time settings were removed it goes with a revert of their removal; moving out again is two more
+  deploys in order. Fixing forward on the tenant path comes first (`docs/runbooks/onboard-service.md`, "Roll back a
+  move out of the core").
 
 commsgun's deploy kept the `authelia-smtp` network where it was: the link is a network of the core project with the
 Docker name it already had (6.7), so only commsgun's own network (`retire_networks`) was replaced.

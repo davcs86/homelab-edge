@@ -162,31 +162,69 @@ them. A leftover directory whose name is not a valid tenant name (lowercase lett
 pattern; `OK` and `ok.bak` are not) stops the deploy before anything is stopped or removed, naming it: remove it by hand
 (`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
 
-**Roll back a move out of the core** (happybabytracker, webhooks-mcp, commsgun). Each move's PR added one-time
-settings that removed what the core left behind: the registry's `retire_paths` (the service's hand-wired env
-directory, all three) and `retire_networks` (the core's network for the service: `edge_happybabytracker`,
-`edge_commsgun`; webhooks-mcp was on the core's default network, which stays), and for commsgun a stack task removing
-Authelia's CA under its old name, `certs/commsgun-smtp-ca.crt`. Once all three moves were deployed, the pull request
-titled "refactor(tenant): drop the migrations' one-time retire settings and the old CA name" removed them: the registry
-lines, the code that read them (the tenant role's tasks, the model, and the schema keys, so the schema now refuses
-them) and the CA task; its commit of that subject holds exactly that part. Going back is one deploy; going out again
-afterwards is two more, in order:
+**Roll back a move out of the core** (happybabytracker, pull request #182, merge commit `3d70d4e`; webhooks-mcp, #183,
+`fe4e7ca`; commsgun, #185, `4a851eb`).
 
-1. **Back to the core.** In one PR, revert that part (registry lines, code and CA task), then the move's PR; deploy.
-   The tenant leaves the registry, so it is stopped as above before the core's "Start the stack" starts the services
-   again on the same volume, and recreates the env directory and (happybabytracker, commsgun) the network. The other
-   tenants' restored entries find nothing to remove. The clean-up is reverted here, not later, so that step 2 is a
-   plain revert: without it the schema refuses the move's registry entry and the deploy stops at the model. Then the
-   tenant's runbook's own manual step, if any (`docs/runbooks/commsgun.md` § 11).
-2. **Out again.** Revert step 1's revert of the move only, so the move returns with its one-time settings (and, for
-   commsgun, the CA task) while the code that reads them is still present; deploy. The core drops the services but
-   keeps their network (happybabytracker, commsgun), which Compose `up` does not remove; the tenant's deploy removes it
-   before the tenant starts, then the env directory once the tenant is healthy, and the stack removes commsgun's old
-   CA file. Re-applying
-   the clean-up in this same deploy would leave all three behind; for commsgun it fails the move, since the core's
-   `edge_commsgun` holds the subnet its tenant takes (172.16.200.0/28) and the tenant's network then overlaps it.
-3. **Clean up again**, in a later PR once step 2's deploy is verified: re-apply the clean-up (revert step 1's revert of
-   it); deploy. Its tasks are then no-ops, as they were the first time.
+What holds whatever you do: the data is on the adopted volume (`edge_happybabytracker-data`, `edge_webhooks-data`,
+`edge_commsgun-data`) throughout, and neither a move nor a rollback removes or recreates it; a departed tenant is
+brought down without `-v`, and the core starts the service on the same volume.
+
+**Fix forward first.** A tenant that fails deploys alone: the core and the other tenants still converge, and the play
+names it at the end. A bad image is rolled back by reverting the tenant's last pin bump (its `bump-*` pull request: the
+pin lines in `versions.yml` and the row in `docs/versions.md`, so `git revert -m 1 <merge>`), which applies cleanly
+while it is the latest bump of that image (checked 2026-12-02: `git revert -m 1 4bafb02`, happybabytracker's bump #184,
+applies cleanly on top of the stage 1 clean-up). A secret or setting fault is fixed in SOPS, the registry or the
+manifest. Move a service back only when the tenant path itself cannot run it and no forward fix is at hand.
+
+**Moving back** takes hand work. Each move's pull request added one-time settings that removed what the core left
+behind: the registry's `retire_paths` (the service's hand-wired env directory, all three) and `retire_networks` (the
+core's network for the service: `edge_happybabytracker`, `edge_commsgun`; webhooks-mcp was on the core's default
+network, which stays), and for commsgun a stack task removing Authelia's CA under its old name,
+`certs/commsgun-smtp-ca.crt`. A later clean-up removed them with the code that read them (the tenant role's tasks, the
+model, the schema keys, which the schema now refuses). Find it by content, whatever the merge style:
+`git log -S retire_networks --oneline -- schemas/tenant-registry.schema.json` (the newest commit; its title was
+"refactor(tenant): drop the migrations' one-time retire settings and the old CA name"). Going back is one deploy; going
+out again afterwards is two more, in order:
+
+1. **Back to the core.** On a branch, revert the clean-up as one commit (`git revert <clean-up commit>`; it applied
+   cleanly on 2026-12-02), then the move as another (`git revert -m 1 <merge>`: the moves are merge commits). The
+   move's revert conflicts for all three, because later work built on each move (tested 2026-12-02; the files are
+   listed below and in the tenant's runbook). Resolve each conflict toward the service's pre-move wiring in the core
+   (`git show <merge>^1:<path>` shows it) plus today's version of everything else; keep the other tenants' registry
+   entries as they are after the clean-up's revert. The branch must pass `ci` before a deploy. Then deploy: the tenant
+   leaves the registry, so it is stopped as above before the core's "Start the stack" starts the services again on the
+   same volume, and recreates the env directory and (happybabytracker, commsgun) the network. The other tenants'
+   restored entries find nothing to remove. The clean-up is reverted here, not later, so that step 2 is a plain revert:
+   without it the schema refuses the move's registry entry and the deploy stops at the model. Then the tenant's
+   runbook's own manual step, if any (`docs/runbooks/commsgun.md` § 11).
+2. **Out again.** Revert step 1's move-revert commit only, so the move returns with its one-time settings (and, for
+   commsgun, the CA task) while the code that reads them is still present; check it passes `ci`; deploy. The core drops
+   the services but keeps their network (happybabytracker, commsgun), which Compose `up` does not remove; the tenant's
+   deploy removes it before the tenant starts, then the env directory once the tenant is healthy, and the stack removes
+   commsgun's old CA file. Re-applying the clean-up in this same deploy would leave all three behind; for commsgun it
+   fails the move, since the core's `edge_commsgun` holds the subnet its tenant takes (172.16.200.0/28) and the
+   tenant's network then overlaps it.
+3. **Clean up again**, in a later pull request once step 2's deploy is verified: revert step 1's clean-up-revert commit;
+   deploy. Its tasks are then no-ops, as they were the first time.
+
+Files where the move's revert conflicted on 2026-12-02 (after the clean-up's revert, on top of the stage 1 clean-up):
+- happybabytracker (#182): `.github/workflows/ci.yml`, `docs/context-constitution.md`, `docs/runbooks/happybabytracker.md`,
+  `docs/runbooks/sso.md`, `inventories/prod/group_vars/all/main.yml`, `inventories/prod/group_vars/all/tenants.yml`,
+  `roles/backup/tasks/main.yml`, `roles/backup/templates/edge-backup.sh.j2`, `roles/stack/tasks/main.yml`,
+  `roles/stack/templates/Caddyfile.j2`, `roles/stack/templates/compose.yml.j2`, `roles/stack/templates/gatus-config.yaml.j2`,
+  `scripts/authelia-config-test.py`, `scripts/edge-backup-test.py`, `scripts/init_secrets.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`.
+- webhooks-mcp (#183): `.github/workflows/ci.yml`, `CLAUDE.md`, `docs/context-constitution-findings.md`,
+  `docs/context-constitution.md`, `docs/decisions.md`, `docs/runbooks/onboard-service.md`,
+  `inventories/prod/group_vars/all/main.yml`, `inventories/prod/group_vars/all/tenants.yml`, `roles/stack/tasks/main.yml`,
+  `roles/stack/templates/compose.yml.j2`, `roles/stack/templates/gatus-config.yaml.j2`, `roles/tailscale/tasks/main.yml`,
+  `scripts/authelia-config-test.py`, `scripts/caddy-routing-test.sh`, `scripts/portal-zones-test.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`.
+- commsgun (#185): `CLAUDE.md`, `README.md`, `docs/context-constitution-findings.md`, `docs/context-constitution.md`,
+  `docs/runbooks/commsgun.md`, `docs/runbooks/onboard-service.md`, `roles/tenant/tasks/preflight.yml` (deleted by the
+  revert, changed since: keep it), `scripts/authelia-config-test.py`, `scripts/sso-stack-test.py`,
+  `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`. #185 also brought
+  the secrets pre-flight and the check of Authelia's SMTP password; keep both as they are today.
 
 ## 5. SSO (only if people log in)
 
