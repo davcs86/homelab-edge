@@ -6,12 +6,14 @@ internet name, signed in with SSO (§ 10):
 
 | Name | Container | Host port | Use |
 |---|---|---|---|
-| `happybaby.public.<domain>` (`happybabytracker_ui_public_hostname`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`), behind Caddy's `happybabytracker_general` and its two login zones on the six password routes (`POST` `/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`: 5 a minute, 30 an hour per address); also serves `/healthz` and `/healthz/api` for Gatus |
-| none (compose network `happybabytracker`) | `happybabytracker-api` | not published (9210) | reached by the UI only, as `http://happybabytracker-api:9210` |
+| `happybaby.public.<domain>` (route `ui`, label `happybaby`, in `inventories/prod/group_vars/all/tenants.yml`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`), behind Caddy's `happybabytracker_general` and its two login zones on the six password routes (`POST` `/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`: 5 a minute, 30 an hour per address); also serves `/healthz` and `/healthz/api` for Gatus |
+| none (the tenant's compose network `happybabytracker`) | `happybabytracker-api` | not published (9210) | reached by the UI only, as `http://happybabytracker-api:9210` |
 
 The UI answers `400` on every path except the health paths when the request's host is not its `ORIGIN`, so it is usable on
-one name at a time. `ORIGIN` and `PUBLIC_ORIGIN` (the host of the invite and reset links) are set in
-`roles/stack/tasks/main.yml` ("Happybabytracker API environment", "Happybabytracker UI environment").
+one name at a time. `ORIGIN` and `PUBLIC_ORIGIN` (the host of the invite and reset links), like every other variable of
+the two containers, are declared in `tenants/happybabytracker/manifest.yml`; the deploy's `tenant` role writes them to
+`/opt/edge/tenants/happybabytracker/happybabytracker-api.env` and `happybabytracker-ui.env`, beside the tenant's own
+compose file `/opt/edge/tenants/happybabytracker/compose.yml` (Compose project `happybabytracker`).
 `happybaby.private.<domain>` is retired: it no longer resolves on the tailnet, and the `*.private` site answers it `404`.
 
 The service's own docs: `README.md` and `docs/superpowers/specs/` in `davcs86/happybabytracker`. Traps: `docs/decisions.md`.
@@ -32,19 +34,22 @@ Before the deploy, in this repository:
    branch is allowed (`docs/runbooks/commsgun.md` § 2 step 3 describes the same constraint and what to read first).
 2. **No admin secret.** The admin lives in the app's database and the CLI creates it (step 4); SOPS holds no admin
    username or password since the env admin was retired (the app imported it once, SSO spec § 3).
-3. **Deploy.** Run **Actions → deploy** (`tailnet`). Merging the PR that brought the code deployed nothing. The stack role
+3. **Deploy.** Run **Actions → deploy** (`tailnet`). Merging the PR that brought the code deployed nothing. The tenant role
    starts the containers under `--wait`, but the API has no healthcheck and runs `restart: unless-stopped`, so a bad secret or a
    username that collides with a parent makes the API refuse to start and crash-loop while the deploy may still pass. After the
    deploy, check `curl http://127.0.0.1:9212/healthz/api` from the edge, the Gatus probe `happybabytracker-api-public`, and
-   `sudo docker compose -f /opt/edge/compose.yml logs happybabytracker-api`. If the deploy
-   fails anywhere in the stack role, follow `docs/runbooks/recovery.md` § "After a deploy that failed part-way" before
-   re-running.
-4. **Create the admin** (an empty database only). The API refuses to start while its database holds no admin, so on a
-   fresh volume it restarts until this runs. Choose the username: 3 to 32 of `a-z`, `0-9`, `.`, `_`, `-`, permanent, never
+   `sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml logs happybabytracker-api`. If the app's part
+   fails, the rest of the deploy still runs and the play ends with `Tenants that failed to deploy: happybabytracker…`
+   (the entry names unusable secrets by key, see below; otherwise read the tenant role's failing task above it), and a
+   re-run after the fix is enough. If the deploy fails in the stack role, follow `docs/runbooks/recovery.md` § "After a
+   deploy that failed part-way" before re-running.
+4. **Create the admin** (an empty database only). On a new host the deploy creates the volume `edge_happybabytracker-data`
+   itself (the registry adopts it by name); there is no manual volume step. The API refuses to start while its database
+   holds no admin, so on a fresh volume it restarts until this runs, or until a restore (§ 5) brings the database back. Choose the username: 3 to 32 of `a-z`, `0-9`, `.`, `_`, `-`, permanent, never
    a parent's. Then `read -rs PW`, type a password (16 to 256 characters), and:
 
    ```sh
-   printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/compose.yml run --rm -T happybabytracker-api admin create <username>"
+   printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml run --rm -T happybabytracker-api admin create <username>"
    unset PW
    ```
 
@@ -68,34 +73,39 @@ Each prints `200`. Then check:
   prints `404` (without `--resolve` it prints `000`: the name has no DNS record any more).
 - **Gatus.** `https://status.private.<domain>`, group `public`: `happybabytracker-ui-public` (`/healthz`, certificate
   lifetime too) and `happybabytracker-api-public` (`/healthz/api`) are green.
-- **The API is not published.** `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml ps happybabytracker-api happybabytracker-ui'`
+- **The API is not published.** `ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml ps happybabytracker-api happybabytracker-ui'`
   shows both running and a port mapping only for the UI (`127.0.0.1:9212->9212`).
 - **Backup.** `ssh david_admin@edge 'systemctl list-timers edge-backup.timer'` shows the next run at 00:00 or 12:00 UTC (up
   to 10 minutes later). To prove it now:
   `ssh david_admin@edge 'sudo systemctl start edge-backup.service; sudo journalctl -u edge-backup.service --since -15min --no-pager -o cat'`
-  ends with `happybabytracker database: integrity ok` and `restore drill OK`, and the service finishes without a failure
-  (it then pushes the heartbeat).
+  ends with `happybabytracker database happybabytracker.db: integrity ok` and `restore drill OK`, and the service finishes
+  without a failure (it then pushes the heartbeat).
 - **Sign in.** Open `https://happybaby.public.<domain>/login`: in `local` or `both` with the admin's username and password
   (step 4, or § 4 after a reset); in `oidc` with **Sign in with SSO** once the admin is linked (§ 10). The admin lands on
   the Parents page.
 
-If a deploy stops at one of the secret checks, Ansible 2.21 hides which key failed (the block runs under `no_log: true`, and
-the failing assert's message is censored with it); the task name still shows. Read it, then check the values without
-printing them (this prints each key's length and whether it holds a forbidden character):
+If a secret is missing or unusable, the tenant role refuses it at "Secrets are usable" before it writes any file for
+happybabytracker; the rest of the deploy goes on, and the play fails at its end with
+`Tenants that failed to deploy: happybabytracker: <problems>`. The problems name keys, never values. Check the values
+without printing them (this prints each key's length and whether it holds a forbidden character):
 
 ```sh
-for k in happybabytracker_internal_api_token happybabytracker_session_seal_key authelia_client_secret_happybabytracker; do
+for k in happybabytracker_internal_api_token happybabytracker_session_seal_key happybabytracker_vapid_private_key authelia_client_secret_happybabytracker; do
   printf '%s: ' "$k"
   sops decrypt --extract "[\"$k\"]" secrets/edge.sops.yaml | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
 done
 ```
 
-| Failing task | Cause | Limit |
+| Problem | Cause | Limit |
 |---|---|---|
-| "Happybabytracker secrets are present and fit a single-quoted env line" | a key is missing, empty, or holds a quote, backslash or line break | the three keys above |
-| "Happybabytracker auth mode is one the app accepts" | `happybabytracker_auth_mode` is not `local`, `oidc` or `both` | — |
-| "Happybabytracker secrets are as long as the app requires" | the internal token or the seal key is too short | 32 or more (generated ones are 48) |
-| "Happybabytracker VAPID key has the shape the app accepts" | `happybabytracker_vapid_private_key` is missing or is not 43 unpadded base64url characters | `^[A-Za-z0-9_-]{43}$` |
+| `secret <key> is missing` | a key is not in SOPS | the four keys above |
+| `<key> holds a character an env file cannot carry` | a quote, backslash or line break | — |
+| `secret <key> is shorter than 32 characters` | the internal token or the seal key is too short | 32 or more (generated ones are 48) |
+| `secret happybabytracker_vapid_private_key does not match its pattern` | not 43 unpadded base64url characters | `^[A-Za-z0-9_-]{43}$` |
+
+The limits are the manifest's (`secrets` in `tenants/happybabytracker/manifest.yml`). An `auth_mode` other than `local`,
+`oidc` or `both` (§ 10) stops the deploy earlier, at "Tenant model", before anything is written. The client secret's
+`_pbkdf2` twin, Authelia's copy, is checked by "OIDC client hashes are present and fit a single-quoted line" (SSO block).
 
 ## 2. Add a parent
 
@@ -123,7 +133,7 @@ Check: the parent opens the link, sets a new password and signs in with it; the 
 password (16 to 256 characters) and press Enter, then, with the admin's username (shown on the admin's **Account** page):
 
 ```sh
-printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/compose.yml run --rm -T happybabytracker-api admin reset-password <username>"
+printf '%s\n' "$PW" | ssh david_admin@edge "sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml run --rm -T happybabytracker-api admin reset-password <username>"
 unset PW
 ```
 
@@ -162,16 +172,16 @@ that host; a rebuilt backup VM needs its new key there (`docs/decisions.md`).
 
 ## 7. The VAPID key (Web Push)
 
-The deploy renders `happybabytracker_vapid_private_key` into `api.env` as `VAPID_PRIVATE_KEY`, with
-`VAPID_SUBJECT='https://<happybabytracker_ui_public_hostname>'`, always as a pair (the API refuses to start with only one of
-the two). Before it writes the file, "Happybabytracker VAPID key has the shape the app accepts" checks that the key is
+The deploy renders `happybabytracker_vapid_private_key` into `happybabytracker-api.env` as `VAPID_PRIVATE_KEY`, with
+`VAPID_SUBJECT` set to the UI's origin (`https://happybaby.public.<domain>`), always as a pair (the API refuses to start
+with only one of the two). Before it writes the file, the tenant role checks the key against the manifest's pattern:
 43 unpadded base64url characters. `HBT_ALLOW_FAKE_PUSH` is a test switch and is never rendered on the edge.
 
 An API image older than the app's reminders release (plan 6) does not read either variable, so Web Push stays off until
 that image is deployed. From then on the API logs a `channels` line with `push` `on` at every start:
 
 ```sh
-ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml logs happybabytracker-api | grep channels | tail -n 1'
+ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml logs happybabytracker-api | grep channels | tail -n 1'
 ```
 
 and a parent's **Account → Notifications** page (`/account/notifications`) no longer says "Web Push is not configured on this server.". Each
@@ -181,20 +191,21 @@ iPadOS 16.4 or later). The app's `docs/runbooks/reminders.md` covers a reminder 
 Changing the key stops delivery to every registered device: each parent must turn notifications off and on again on each
 device. `init-secrets` `fill_missing` never replaces it; `overwrite` does, so avoid `overwrite` once the app is live.
 
-To turn Web Push off, remove both `VAPID_*` lines (and the assert) from "Happybabytracker API environment" and deploy;
-devices stay registered.
+To turn Web Push off, remove both `VAPID_*` entries from service `api`'s `env` in `tenants/happybabytracker/manifest.yml`
+and deploy; devices stay registered.
 
 ## 7a. The US provider lookup (NPI_SEARCH)
 
-`happybabytracker_npi_search` in `inventories/prod/group_vars/all/main.yml` (default `true`) renders `NPI_SEARCH='1'`
-into `api.env`; `false` renders no line, which turns the lookup off. The API accepts only `1` or unset and refuses to start
-with any other value, so never set the variable another way. With it on, the API searches the US national provider
-registry (NPPES) at `https://npiregistry.cms.hhs.gov` over the droplet's open outbound HTTPS; no secret and no egress rule
-is needed. An API image older than happybabytracker #25 (plan 10) ignores the variable.
+The setting `npi_search` in happybabytracker's registry entry, `inventories/prod/group_vars/all/tenants.yml` (`true`
+there; the manifest's default is `false`), renders `NPI_SEARCH='1'` into `happybabytracker-api.env`; `false` renders no
+line, which turns the lookup off. The API accepts only `1` or unset and refuses to start with any other value, so never
+set the variable another way. With it on, the API searches the US national provider registry (NPPES) at
+`https://npiregistry.cms.hhs.gov` over the droplet's open outbound HTTPS; no secret and no egress rule is needed. An API
+image older than happybabytracker #25 (plan 10) ignores the variable.
 
-To turn it off: set `happybabytracker_npi_search: false`, merge, run **Actions → deploy** (`tailnet`); the deploy rewrites
-`api.env` and recreates the API container. After the first deploy with it on, check one search by hand in the visit form
-("Find a US provider"): the app's smoke test never calls the real registry.
+To turn it off: set `npi_search: false` there, merge, run **Actions → deploy** (`tailnet`); the deploy rewrites
+`happybabytracker-api.env` and recreates the API container. After the first deploy with it on, check one search by hand
+in the visit form ("Find a US provider"): the app's smoke test never calls the real registry.
 
 ## 8. Image updates
 
@@ -206,7 +217,7 @@ differ or are missing, so the API and the UI never ship from different commits. 
 changes nothing on the edge. Before the deploy that brings the first SSO-capable image (§ 4), take an `edge-backup` archive
 (section 1, Backup): its migration is forward-only, so once it has run never pin an older digest. Pin format and rationale:
 `docs/versions.md`. Check: after the deploy,
-`ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml ps happybabytracker-api happybabytracker-ui'` shows both
+`ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml ps happybabytracker-api happybabytracker-ui'` shows both
 running and the Gatus probes stay green.
 
 ## 9. Logs
@@ -214,7 +225,7 @@ running and the Gatus probes stay green.
 The containers log JSON lines of ids and enumerated facts, never a name, username, note, value or secret:
 
 ```sh
-ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml logs --since 1h happybabytracker-api happybabytracker-ui'
+ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml logs --since 1h happybabytracker-api happybabytracker-ui'
 ```
 
 Invite and reset tokens travel in the URL path (`/invite/<token>`, `/reset/<token>`). Since SSO P6 the name logs to the
@@ -234,8 +245,8 @@ ssh david_admin@edge "sudo jq -c 'select(.request.host==\"happybaby.public.<doma
 
 ## 10. SSO
 
-**Modes.** `happybabytracker_auth_mode` in `inventories/prod/group_vars/all/main.yml` (`local`, `both`, `oidc`; the deploy
-refuses anything else) becomes the API's `AUTH_MODE`. Switching is a one-line PR and **Actions → deploy**; no app login.
+**Modes.** The setting `auth_mode` in happybabytracker's registry entry, `inventories/prod/group_vars/all/tenants.yml`
+(`local`, `both`, `oidc`: the manifest's enum, so the deploy refuses anything else), becomes the API's `AUTH_MODE`. Switching is a one-line PR and **Actions → deploy**; no app login.
 What each mode allows (the app's spec 5.5):
 
 | | `local` | `both` | `oidc` |
@@ -253,8 +264,8 @@ password: the admin presses **Reset link**, which for them issues an invite (72 
 **The relying party.** The UI is Authelia's `happybabytracker` client (`https://auth.public.<domain>`, `client_secret_basic`
 + PKCE), with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` (SOPS `authelia_client_secret_happybabytracker`;
 rotation: `docs/runbooks/sso.md` § 9.9) and `SESSION_SEAL_KEY` (SOPS `happybabytracker_session_seal_key`, which encrypts
-the OIDC transaction cookie; rotating it only fails SSO attempts in flight) in `ui.env`. It reaches the portal through Caddy
-on the host (`extra_hosts`). The deploy never renders `OIDC_SCOPES` (the app's default `openid profile` is enough) or
+the OIDC transaction cookie; rotating it only fails SSO attempts in flight) in `happybabytracker-ui.env`. It reaches the
+portal through Caddy on the host (`extra_hosts`). The deploy never renders `OIDC_SCOPES` (the app's default `openid profile` is enough) or
 `OIDC_AUTO_PROVISION`, which the UI refuses even when empty.
 
 **Linking.** In `both` only, from **My profile → Link SSO** (a parent) or the admin's **Account → Link SSO**: enter the
@@ -277,9 +288,9 @@ removes the old installed app. A device enabled on the new origin whose old row 
 **Diagnose an SSO failure.** `/auth/callback` always answers 200, so its status in the access log proves nothing. Read, in order:
 
 ```sh
-C='sudo docker compose -f /opt/edge/compose.yml'
-$C logs --since 15m happybabytracker-ui | grep '"sso refused"'                 # the UI's code
-$C logs --since 15m happybabytracker-api | grep -E 'oidc|identities|reauth|redeem'   # route and status
+T='sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml' C='sudo docker compose -f /opt/edge/compose.yml'
+$T logs --since 15m happybabytracker-ui | grep '"sso refused"'                 # the UI's code
+$T logs --since 15m happybabytracker-api | grep -E 'oidc|identities|reauth|redeem'   # route and status
 $C logs --since 15m authelia | grep -iE 'happybabytracker|error' | tail          # token-endpoint errors
 ```
 
@@ -296,3 +307,17 @@ sudo docker exec "$(sudo docker ps -qf label=com.docker.compose.service=happybab
 
 It prints the issuer twice, exactly. Signing keys: the UI refetches the portal's key set once it is 300 s old and fails
 closed, so a rotated key is picked up within 300 s (`docs/runbooks/sso.md` § 9.8).
+
+## 11. Back to the core project (rollback)
+
+The app runs as the tenant project `happybabytracker`; before that, its two services were part of the core project. To go
+back, revert the pull request that moved it and run **Actions → deploy** (`tailnet`); no manual step is needed. That
+revert takes the manifest, the registry entry and the removed core wiring; the tenant role's retire tasks and the
+dead-man's tenant check came in an earlier pull request and stay, and the deploy needs them here. Before the core starts, the deploy brings down every tenant project that is no
+longer in the registry (`docker compose -f /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its
+directory, so port 9212 is free. The core then recreates both containers on the same volume `edge_happybabytracker-data`
+and rewrites `/opt/edge/happybabytracker/`.
+
+On the way in, the cutover deploy removed `/opt/edge/happybabytracker/` (the old env files) once the tenant was up and
+healthy: the registry entry's `retire_paths`. The edge dead-man (`edge-deadman`) and node-admin `diagnose-boot` check the
+tenant project the same way as the core one.

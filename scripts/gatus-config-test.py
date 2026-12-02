@@ -50,7 +50,8 @@ class Gatus(unittest.TestCase):
         got = {e["name"]: e for e in cfg["endpoints"]}
         self.assertEqual(set(got) - set(ENDPOINTS), {"ok-ui-public", "ok-api-public", "ok-mcp-portal-requires-auth",
                                                      "ok-mcp-ingest-private", "ok-files-backlog", "ok-files-smtp"})
-        self.assertEqual({k: v for k, v in got.items() if k in ENDPOINTS}, ENDPOINTS)
+        real = {p["name"] for p in V["edge_tenant_model"]["probes"]}  # the fixture registry replaces the real one
+        self.assertEqual({k: v for k, v in got.items() if k in ENDPOINTS}, {k: v for k, v in ENDPOINTS.items() if k not in real})
         self.assertEqual(cfg["external-endpoints"], CONFIG["external-endpoints"])
         pz, vz = fv["public_zone"], fv["private_zone"]
         # Each is the hand-written probe of the same kind but for its name and URL.
@@ -168,7 +169,7 @@ class Gatus(unittest.TestCase):
         self.assertEqual(e["conditions"], ["[CONNECTED] == true", "[CERTIFICATE_EXPIRATION] > 720h"])
 
     def test_the_happybabytracker_name_is_probed_on_its_public_name_from_the_internet_resolver(self):
-        host = V["happybabytracker_ui_public_hostname"]
+        host = f"happybaby.{V['public_zone']}"
         for name, path, conditions in (("happybabytracker-ui-public", "/healthz", ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"]),
                                        ("happybabytracker-api-public", "/healthz/api", ["[STATUS] == 200"])):
             e = ENDPOINTS[name]

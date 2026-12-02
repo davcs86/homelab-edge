@@ -121,12 +121,6 @@ commsgun_apps:
     channels:
       email: {per_minute: 5, per_day: 30}
 
-# ---------- happybabytracker (family tracker on *.public behind SSO; the API is never published) ----------
-happybabytracker_ui_public_hostname: "happybaby.{{ public_zone }}"   # the UI's ORIGIN from P6 on
-happybabytracker_auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
-happybabytracker_ui_port: 9212
-happybabytracker_npi_search: true   # renders NPI_SEARCH=1: the API's US provider lookup (NPPES); false renders nothing
-
 # Public hostnames on 443, all under the *.public wildcard certificate, one view for every client. `name`: rate-limit zone prefix.
 # kind app: MCP and OAuth routes (+ the whole UI with `ui_public`); bearer_mcp: one path and its metadata, behind the app's own auth.
 edge_sites:
@@ -160,7 +154,7 @@ sso_smtp:
   tls_server_name: "{{ commsgun_smtp_tls_server_name }}"
   ca_crt: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
 # Each name except sso_people is an Authelia authorization policy; a client's `group` must be one of them.
-sso_groups: [sso_people, xstockstrat, xstockstrat-staging, webhooks-mcp, commsgun, happybabytracker]
+sso_groups: [sso_people, xstockstrat, xstockstrat-staging, webhooks-mcp, commsgun]
 # `key` names the SOPS key holding the web client's pbkdf2 hash (init_secrets.OIDC_CLIENT_KEYS + _pbkdf2).
 authelia_oidc_clients:
   - {id: xstockstrat-web, kind: web, group: xstockstrat, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
@@ -169,8 +163,6 @@ authelia_oidc_clients:
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
   - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://{{ commsgun_ui_public_hostname }}/auth/callback",
      key: authelia_client_secret_commsgun_pbkdf2}
-  - {id: happybabytracker, kind: web, group: happybabytracker, redirect_uri: "https://{{ happybabytracker_ui_public_hostname }}/auth/callback",
-     key: authelia_client_secret_happybabytracker_pbkdf2}
   - {id: xstockstrat-mcp-claude, kind: mcp, group: xstockstrat, audience: "https://{{ public_app_hostname }}/agent",
      scopes: [xstockstrat.read, xstockstrat.write, xstockstrat.admin, xstockstrat.trade, offline_access]}
   - {id: xstockstrat-staging-mcp-claude, kind: mcp, group: xstockstrat-staging, audience: "https://{{ staging_public_hostname }}/agent",

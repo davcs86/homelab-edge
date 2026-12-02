@@ -13,17 +13,18 @@ commsgun databases with `PRAGMA integrity_check`; a failure alerts via ntfy.
 ## Restore happybabytracker
 
 Decrypt the same archive with the **offline** key (`age -d -i backup edge-….tar.age | tar -x`): the database is
-`happybabytracker/happybabytracker.db`. Copy it to `david_admin`'s home on the edge, then run there:
+`happybabytracker/happybabytracker.db`. On a rebuilt edge, deploy first: it creates the volume `edge_happybabytracker-data`
+(empty) and starts the app on it. Copy the database to `david_admin`'s home on the edge, then run there:
 
 ```sh
-sudo docker compose -f /opt/edge/compose.yml stop happybabytracker-ui happybabytracker-api
+sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml stop happybabytracker-ui happybabytracker-api
 V=/var/lib/docker/volumes/edge_happybabytracker-data/_data
 for f in happybabytracker.db happybabytracker.db-wal happybabytracker.db-shm; do
   if sudo test -e "$V/$f"; then sudo mv "$V/$f" "$V/$f.pre-restore"; fi
 done
 sudo cp ./happybabytracker.db "$V"/
 sudo chown 10001:10001 "$V"/happybabytracker.db
-sudo docker compose -f /opt/edge/compose.yml start happybabytracker-api happybabytracker-ui
+sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml start happybabytracker-api happybabytracker-ui
 curl -fsS http://127.0.0.1:9212/healthz/api
 ```
 
@@ -33,12 +34,12 @@ renamed to `*.pre-restore`, the API no longer sees them beside the restored file
 start them again:
 
 ```sh
-sudo docker compose -f /opt/edge/compose.yml stop happybabytracker-ui happybabytracker-api
+sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml stop happybabytracker-ui happybabytracker-api
 sudo rm -f "$V"/happybabytracker.db-wal "$V"/happybabytracker.db-shm
 for f in happybabytracker.db happybabytracker.db-wal happybabytracker.db-shm; do
   if sudo test -e "$V/$f.pre-restore"; then sudo mv "$V/$f.pre-restore" "$V/$f"; fi
 done
-sudo docker compose -f /opt/edge/compose.yml start happybabytracker-api happybabytracker-ui
+sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml start happybabytracker-api happybabytracker-ui
 ```
 
 Once the health check passes and you can sign in, remove them (only then; they are the only copy of anything

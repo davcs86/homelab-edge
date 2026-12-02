@@ -80,9 +80,7 @@ CORE_GENERATED = {
     "db_role_xstockstrat_staging_password": lambda: secrets.token_urlsafe(32),
     **{k: lambda: secrets.token_urlsafe(36) for k in (
         "commsgun_session_secret", "commsgun_admin_api_token",
-        "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia",
-        "happybabytracker_internal_api_token", "happybabytracker_session_seal_key")},
-    "happybabytracker_vapid_private_key": generate_vapid_private_key,
+        "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia")},
     **{k: lambda: secrets.token_urlsafe(48) for k in (
         "authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
         "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password")},
@@ -90,7 +88,7 @@ CORE_GENERATED = {
 }
 # Each is created whole with its `<key>_pbkdf2` hash (Authelia's copy); fill-missing refuses half a pair.
 CORE_OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_client_secret_xstockstrat_staging_web",
-                         "authelia_client_secret_commsgun", "authelia_client_secret_happybabytracker"]
+                         "authelia_client_secret_commsgun"]
 OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_david_password_bcrypt"]
 PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
 # Values the owner adds with `sops set` (gate public keys, Resend key, sender map); neither mode writes them, fill-missing

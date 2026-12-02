@@ -88,7 +88,7 @@
     - name: edge-backup.service
       content: |
         [Unit]
-        Description=Encrypted headscale, happybabytracker, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
+        Description=Encrypted headscale, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
         {%- endfor %} and commsgun backup to the home backup host, then restore drill
         Wants=network-online.target
         After=network-online.target docker.service tailscaled.service
@@ -107,7 +107,7 @@
     - name: edge-backup.timer
       content: |
         [Unit]
-        Description=Headscale, happybabytracker, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
+        Description=Headscale, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
         {%- endfor %} and commsgun backup
 
         [Timer]

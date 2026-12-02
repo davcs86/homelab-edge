@@ -25,8 +25,10 @@ OTHER_UID = 10002  # a tenant whose app runs as another uid
 AS_ARG_UID = 'setpriv --reuid="$5" --regid="$5" --clear-groups'
 SRC_DIR = "$vol_root/$1/_data"
 # (Docker volume, database file, archive dir): each snapshotted as uid 10001 (the calls' fourth argument) by snapshot_as_app.
-DATABASES = [("edge_happybabytracker-data", "happybabytracker.db", "happybabytracker"), ("edge_authelia-data", "db.sqlite3", "authelia"),
-             ("edge_lldap-data", "users.db", "lldap"), ("edge_commsgun-data", "commsgun.db", "commsgun")]
+# The core's, written in the templates; the tenants' lines follow them, from the model (DATABASES below).
+CORE_DATABASES = [("edge_authelia-data", "db.sqlite3", "authelia"), ("edge_lldap-data", "users.db", "lldap"),
+                  ("edge_commsgun-data", "commsgun.db", "commsgun")]
+APP_DATABASE = ("edge_happybabytracker-data", "happybabytracker.db", "happybabytracker")  # the root test's stand-in app
 SNAPSHOT_FN = [
     "snapshot_as_app() {",
     f'local src_dir="{SRC_DIR}" dir',
@@ -60,6 +62,8 @@ def load_vars():
 
 V = tenant_test_vars.with_model(load_vars())
 J = jinja2.Environment(undefined=jinja2.StrictUndefined)
+TENANT_DATABASES = [(b["volume"], b["file"], b["tenant"]) for b in V["edge_tenant_model"]["backups"]]
+DATABASES = CORE_DATABASES + TENANT_DATABASES
 
 
 def render(text, vars=None):
@@ -134,7 +138,7 @@ class Structure(unittest.TestCase):
         self.assertIn("find headscale " + " ".join(d for _, _, d in DATABASES) + " -type f", manifest[0])
         self.assertLess(ls.index(f"snapshot_as_app {' '.join(DATABASES[-1])} {APP_UID}"), ls.index(manifest[0]))
         header = next(ln for ln in BACKUP_RAW.splitlines()[:4] if ln.startswith("# ") and "->" in ln).lower()
-        for _, _, d in DATABASES:
+        for _, _, d in CORE_DATABASES:
             self.assertIn(d, header)
         self.assertNotIn("Nightly", BACKUP_RAW)
         self.assertNotIn("notification.txt", BACKUP)
@@ -145,12 +149,13 @@ class Structure(unittest.TestCase):
         sql = [ln for ln in ls if "sqlite3" in ln]
         self.assertEqual(len(sql), len(DATABASES), sql)
         manifest = next(i for i, ln in enumerate(ls) if "sha256sum -c MANIFEST.sha256" in ln)
-        for (_, db, d), ln in zip(DATABASES, sql):
+        for (vol, db, d), ln in zip(DATABASES, sql):
             with self.subTest(d):
+                named = f"{d} database" if (vol, db, d) in CORE_DATABASES else f"{d} database {db}"  # a tenant may list several files
                 self.assertEqual(ln, f"sqlite3 \"$work/{d}/{db}\" 'PRAGMA integrity_check;' | grep -qx ok "
-                                     f"|| {{ echo \"FAIL {d} database integrity\"; exit 1; }}")
+                                     f"|| {{ echo \"FAIL {named} integrity\"; exit 1; }}")
                 self.assertLess(manifest, ls.index(ln))
-                self.assertEqual(ls.count(f'echo "{d} database: integrity ok"'), 1)
+                self.assertEqual(ls.count(f'echo "{named}: integrity ok"'), 1)
         for ln in (ln for ln in ls if "sqlite3" in ln or any(d in ln for _, _, d in DATABASES)):
             self.assertIsNone(re.search(r"select|\.dump|count|\.tables|\.schema", ln, re.I), ln)
         for needle in ("FAIL noise key differs", "persistent nodes missing", "restore drill OK"):
@@ -218,20 +223,21 @@ class Structure(unittest.TestCase):
         fixture = [("edge_ok-data", "ok.db", "ok"), ("ok-files_data", "ok-files.db", "ok-files")]
         ls = lines(render(BACKUP_RAW, fv))
         calls = [ln for ln in ls if ln.startswith("snapshot_as_app ")]
-        self.assertEqual(calls, [f"snapshot_as_app {v} {f} {d} {APP_UID}" for v, f, d in DATABASES + fixture[:1]]
+        self.assertEqual(calls, [f"snapshot_as_app {v} {f} {d} {APP_UID}" for v, f, d in CORE_DATABASES + fixture[:1]]
                          + [f"snapshot_as_app ok-files_data ok-files.db ok-files {OTHER_UID}"])
         manifest = next(ln for ln in ls if "MANIFEST.sha256" in ln)
-        self.assertIn("find headscale " + " ".join(d for _, _, d in DATABASES + fixture) + " -type f", manifest)
+        self.assertIn("find headscale " + " ".join(d for _, _, d in CORE_DATABASES + fixture) + " -type f", manifest)
         verify = lines(render((ROOT / "roles/backup/templates/edge-backup-verify.sh.j2").read_text(), fv))
         for _, db, d in fixture:
             with self.subTest(d):
                 self.assertIn(f"sqlite3 \"$work/{d}/{db}\" 'PRAGMA integrity_check;' | grep -qx ok "
                               f"|| {{ echo \"FAIL {d} database {db} integrity\"; exit 1; }}", verify)
                 self.assertEqual(verify.count(f'echo "{d} database {db}: integrity ok"'), 1)
+        real = "".join(f", {t}" for t in dict.fromkeys(d for _, _, d in TENANT_DATABASES))  # the fixtures replace them
         for name, item in ((i["name"], i) for i in UNITS_TASK["loop"]):
             desc = next(ln for ln in lines(render(item["content"], fv)) if ln.startswith("Description="))
             self.assertEqual(desc, next(ln for ln in lines(UNITS[name]) if ln.startswith("Description=")).replace(
-                "lldap and commsgun", "lldap, ok, ok-files and commsgun"), name)
+                f"lldap{real} and commsgun", "lldap, ok, ok-files and commsgun"), name)
 
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], r"^backup\.ts\.\S+ ssh-ed25519 [A-Za-z0-9+/]{40,}$")
@@ -306,12 +312,12 @@ class Snapshot(unittest.TestCase):
         self.appdata.mkdir(mode=0o755)
         self.app([sys.executable, "-I", "-c", CREATE])
         # A second database whose file name differs from its dir, so one run calls snapshot_as_app twice.
-        self.auth = self.volumes / f"{DATABASES[1][0]}/_data"
+        self.auth = self.volumes / f"{CORE_DATABASES[0][0]}/_data"
         self.auth.mkdir(parents=True)
         os.chmod(self.auth.parent, 0o701)
-        subprocess.run(["sqlite3", str(self.auth / DATABASES[1][1]), "CREATE TABLE s (k TEXT); INSERT INTO s VALUES ('a');"],
+        subprocess.run(["sqlite3", str(self.auth / CORE_DATABASES[0][1]), "CREATE TABLE s (k TEXT); INSERT INTO s VALUES ('a');"],
                        check=True)
-        for f in (self.auth, self.auth / DATABASES[1][1]):
+        for f in (self.auth, self.auth / CORE_DATABASES[0][1]):
             os.chown(f, OTHER_UID, OTHER_UID)
         os.chmod(self.auth, 0o700)
         self.tmp = self.base / "tmp"
@@ -345,9 +351,9 @@ class Snapshot(unittest.TestCase):
         script = "\n".join([
             "#!/usr/bin/env bash", "set -euo pipefail", "umask 077", f"vol_root={self.volumes}", a,
             f'stat -c "%u %g %a" "$snap" > {self.out}/snapdir', f'echo "$mnt" > {self.out}/mnt', b,
-            f"snapshot_as_app {' '.join(DATABASES[0])} {APP_UID}", f"snapshot_as_app {' '.join(DATABASES[1])} {OTHER_UID}",
+            f"snapshot_as_app {' '.join(APP_DATABASE)} {APP_UID}", f"snapshot_as_app {' '.join(CORE_DATABASES[0])} {OTHER_UID}",
             f'cp -p "$work/happybabytracker/happybabytracker.db" {self.out}/',
-            f'cp -p "$work/{DATABASES[1][2]}/{DATABASES[1][1]}" {self.out}/', ""])
+            f'cp -p "$work/{CORE_DATABASES[0][2]}/{CORE_DATABASES[0][1]}" {self.out}/', ""])
         (self.base / "snapshot.sh").write_text(script)
         r = subprocess.run(["bash", str(self.base / "snapshot.sh")], capture_output=True, text=True,
                            env={**os.environ, "TMPDIR": str(self.tmp), "PATH": self.path})
@@ -363,11 +369,11 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(cap, [f"uid={uid} CapEff=0000000000000000" for uid in (APP_UID, OTHER_UID)])
         self.assertEqual((self.out / "snapdir").read_text().split(), ["0", "0", "711"])
         self.assertEqual(list(self.tmp.iterdir()), [], "both temp dirs are removed on exit")
-        auth = self.out / DATABASES[1][1]
+        auth = self.out / CORE_DATABASES[0][1]
         ok = subprocess.run(["sqlite3", str(auth), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True)
         self.assertEqual(ok.stdout.strip(), "ok")
         auth.unlink()
-        self.assertEqual(self.owners(self.auth), {DATABASES[1][1]: (OTHER_UID, OTHER_UID)})
+        self.assertEqual(self.owners(self.auth), {CORE_DATABASES[0][1]: (OTHER_UID, OTHER_UID)})
         copy = self.out / "happybabytracker.db"
         ok = subprocess.run(["sqlite3", str(copy), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True)
         self.assertEqual(ok.stdout.strip(), "ok")

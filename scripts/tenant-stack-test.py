@@ -5,8 +5,12 @@ Without a Docker daemon: the compose template's structure and hardening, `docker
 (the CLI alone), the secret-file hash command, a role run with an empty registry, and a role run whose every tenant
 fails (DOCKER_HOST points nowhere). With a daemon: the role against real projects on stand-in images (the pinned lldap
 image, its entrypoint replaced by sleep), a tenant with a digest that does not exist beside healthy ones, network
-retirement, the running containers' hardening and uid, and the restart on a secret-file change.
+retirement, the running containers' hardening and uid, and the restart on a secret-file change. For the real
+happybabytracker tenant: its compose file as `docker compose config` reads it, and, with a daemon, its pinned images
+answering health in each AUTH_MODE.
 TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure."""
+import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -16,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -819,6 +824,118 @@ class Stack(unittest.TestCase):
         cmd, env = as_root(["cat", str(record)], {})
         self.assertEqual(run(*cmd, env=env, check=True).stdout.strip(),
                          hashlib.sha256((self.fixture_values["ok_files_smtp_tls_server_crt"] + key).encode()).hexdigest())
+
+
+# ---------- the real happybabytracker tenant ----------
+
+P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+HBT_SECRETS = {"happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
+               "happybabytracker_session_seal_key": "fake-session-seal-key-".ljust(48, "x"),
+               "happybabytracker_vapid_private_key": "fake-vapid-key-".ljust(43, "x"),
+               "authelia_client_secret_happybabytracker": "fake-oidc-client-secret-".ljust(64, "x")}
+HBT_API, HBT_UI = "happybabytracker-api", "happybabytracker-ui"
+
+
+def real_vapid_key():
+    """A key the API accepts at start (a P-256 scalar), as init_secrets.py makes it."""
+    while True:
+        raw = os.urandom(32)
+        if 1 <= int.from_bytes(raw, "big") < P256_ORDER:
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+class Happybabytracker(unittest.TestCase):
+    """The tenant as the real registry and manifest render it through roles/tenant."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "happybabytracker")
+
+    def files(self, tenant=None, secrets=None):
+        text, _ = snapshot.environments({})
+        t = tenant or self.t
+        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
+        return snapshot.tenant_files(text, ctx, t, tenant_model.render(t, secrets or HBT_SECRETS, self.v))
+
+    def test_the_compose_file_adopts_the_volume_and_publishes_only_the_ui(self):
+        c = yaml.safe_load(self.files()["compose.yml"])
+        self.assertEqual((c["name"], list(c["services"])), ("happybabytracker", [HBT_API, HBT_UI]))
+        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_happybabytracker-data"}})
+        self.assertEqual(c["networks"], {"happybabytracker": {"ipam": {"config": [{"subnet": "172.16.200.32/28",
+                                                                                     "ip_range": "172.16.200.32/29"}]}}})
+        api, ui = c["services"][HBT_API], c["services"][HBT_UI]
+        self.assertEqual((api["volumes"], api["networks"], ui["networks"]), (["data:/data"], ["happybabytracker"], ["happybabytracker"]))
+        self.assertEqual(ui["ports"], ["127.0.0.1:9212:9212"])
+        self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])
+        for absent in ("ports", "healthcheck", "extra_hosts"):  # distroless API: no shell, no node
+            self.assertNotIn(absent, api)
+        self.assertEqual((api["read_only"], ui["read_only"]), (True, True))
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"]), ("96m", "192m", "30s"))
+        self.assertEqual(ui["healthcheck"], {
+            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9212/healthz").then(r => process.exit(r.ok ? 0 : 1), '
+                                         "() => process.exit(1))"],
+            "interval": "30s", "timeout": "5s", "retries": 3})
+        for svc in (api, ui):
+            self.assertNotIn("environment", svc)
+
+    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
+    def test_docker_compose_reads_back_env_ports_volume_and_network(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            write_files(d, {"happybabytracker": self.files()})
+            r = run("docker", "compose", "-f", str(d / "happybabytracker/compose.yml"), "config", "--format", "json", check=True)
+            cfg = json.loads(r.stdout)
+            svc = cfg["services"]
+            env = tenant_model.render(self.t, HBT_SECRETS, self.v)["env"]
+            self.assertEqual({n: svc[n]["environment"] for n in (HBT_API, HBT_UI)}, env)
+            self.assertNotIn("ports", svc[HBT_API])
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[HBT_UI]["ports"]], [("127.0.0.1", "9212", 9212)])
+            self.assertEqual([(v["source"], v["target"]) for v in svc[HBT_API]["volumes"]], [("data", "/data")])
+            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_happybabytracker-data", "external": True})
+            self.assertEqual((list(svc[HBT_API]["networks"]), list(svc[HBT_UI]["networks"])), (["happybabytracker"], ["happybabytracker"]))
+        finally:
+            shutil.rmtree(d)
+
+    @unittest.skipUnless(REQUIRE or docker_ready(), "a Docker daemon is required")
+    def test_the_pinned_images_answer_health_in_each_auth_mode(self):
+        """A start-up refusal (partial OIDC set, short seal key, unknown AUTH_MODE) fails CI, not the deploy.
+        The issuer is never contacted at start; the volume is the project's own, never the adopted one."""
+        secrets = {**HBT_SECRETS, "happybabytracker_vapid_private_key": real_vapid_key()}
+        for mode in ("local", "oidc", "both"):
+            with self.subTest(mode=mode):
+                t = copy.deepcopy(self.t)
+                t["settings"]["auth_mode"] = mode
+                d = Path(tempfile.mkdtemp())
+                compose = ["docker", "compose", "-p", f"hbt-start-{os.getpid()}-{mode}", "-f", str(d / "compose.yml")]
+                try:
+                    files = self.files(t, secrets)
+                    c = yaml.safe_load(files.pop("compose.yml"))
+                    c["volumes"] = {"data": None}
+                    del c["services"][HBT_UI]["ports"]  # nothing published on the runner
+                    for name, text in files.items():
+                        (d / name).write_text(text)
+                    (d / "compose.yml").write_text(yaml.safe_dump(c))
+                    # A fresh database has no admin and no env admin: the CLI creates it first (the runbook's § 1 step 4).
+                    made = run(*compose, "run", "--rm", "-T", HBT_API, "admin", "create", "ci-admin",
+                               input="ci-admin-password-0123456789\n")
+                    self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+                    up = run(*compose, "up", "-d", "--wait", "--wait-timeout", "90")
+                    logs = run(*compose, "logs", "--no-color").stdout
+                    self.assertEqual(up.returncode, 0, f"{up.stderr[-2000:]}\n{logs[-3000:]}")
+                    probe = "Promise.all(['/healthz','/healthz/api'].map(p=>fetch('http://127.0.0.1:9212'+p).then(r=>r.status)))" \
+                            ".then(c=>{console.log(c.join(' '));process.exit(c.every(x=>x===200)?0:1)},()=>process.exit(1))"
+                    ok = None
+                    for _ in range(30):  # the API's worker ticks within its first seconds
+                        ok = run(*compose, "exec", "-T", HBT_UI, "node", "-e", probe)
+                        if ok.returncode == 0:
+                            break
+                        time.sleep(2)
+                    logs = run(*compose, "logs", "--no-color").stdout
+                    self.assertEqual(ok.returncode, 0, f"health {ok.stdout.strip()} {ok.stderr[-500:]}\n{logs[-3000:]}")
+                finally:
+                    run(*compose, "down", "-v", "--remove-orphans")
+                    shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

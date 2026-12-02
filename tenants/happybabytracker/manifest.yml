@@ -1,0 +1,59 @@
+---
+# Env names and values, the API service name and ports 9210/9212 are the app's contract (EDGE-11); 9210 is never
+# published, only the UI reaches the API.
+schema: 1
+name: happybabytracker
+images:
+  api: {repository: ghcr.io/davcs86/happybabytracker-api}
+  ui: {repository: ghcr.io/davcs86/happybabytracker-ui}
+secrets:
+  internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+  session_seal_key: {source: generated, kind: token, length: 48, min_length: 32}
+  vapid_private_key: {source: generated, kind: p256_scalar, pattern: '^[A-Za-z0-9_-]{43}$'}
+settings:
+  npi_search: {type: boolean, default: false}
+  auth_mode: {type: string, enum: [local, oidc, both]}
+routes:
+  # The UI derives its origin and login rate-limit key from Caddy's default X-Forwarded-*; never trust a proxy (EDGE-02).
+  ui:
+    service: ui
+    port: 9212
+    strip_sso_cookie: true
+    # The six password POSTs (the app's spec 5.5); these zones and the app's limiter are their only throttle.
+    rate_limits:
+      - {name: login, methods: [POST], paths: [/login, /invite/*, /reset/*, /account, /account/link-sso, /admin/account/link-sso]}
+      - {name: login_hourly, methods: [POST], paths: [/login, /invite/*, /reset/*, /account, /account/link-sso, /admin/account/link-sso]}
+oidc:
+  - {client: web, route: ui, redirect_path: /auth/callback}
+services:
+  api:
+    image: api
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      PUBLIC_ORIGIN: "${route.ui.origin}"
+      VAPID_PRIVATE_KEY: "${secret.vapid_private_key}"
+      VAPID_SUBJECT: "${route.ui.origin}"
+      NPI_SEARCH: {value: "1", when: settings.npi_search}
+      AUTH_MODE: "${setting.auth_mode}"
+    volumes: {data: /data}
+    mem_limit: 96m
+    stop_grace_period: 30s
+  ui:
+    image: ui
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+      API_BASE_URL: "http://${service.api.host}:9210"
+      ORIGIN: "${route.ui.origin}"
+      OIDC_ISSUER: "${platform.sso_issuer}"
+      OIDC_CLIENT_ID: "${oidc.web.id}"
+      OIDC_CLIENT_SECRET: "${oidc.web.secret}"
+      SESSION_SEAL_KEY: "${secret.session_seal_key}"
+    depends_on: [api]
+    needs_sso_issuer: true
+    mem_limit: 192m
+    healthcheck: {http: {port: 9212, path: /healthz, runtime: node}}
+probes:
+  - {name: ui-public, route: ui, path: /healthz, status: 200, certificate: true}
+  - {name: api-public, route: ui, path: /healthz/api, status: 200}
+backup:
+  - {volume: data, sqlite: happybabytracker.db, uid: 10001}
