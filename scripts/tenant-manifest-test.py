@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import jinja2
 import yaml
 from jsonschema import Draft202012Validator
 
@@ -28,6 +29,12 @@ PLATFORM = {
     "public_zone": "public.example.com",
     "private_zone": "private.example.com",
     "authelia_public_hostname": "auth.public.example.com",
+    # What else the model compares tenants with (tenant_model.CORE_INPUT_VARS), in the inventory's shape.
+    "headscale_hostname": "hs.example.com", "status_private_hostname": "status.private.example.com",
+    "ntfy_private_hostname": "ntfy.private.example.com", "lldap_ui_private_hostname": "lldap.private.example.com",
+    "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
+    "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_portal_web"}],
+    "sso_groups": ["sso_people", "portal"],
     "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
                   "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
 }
@@ -609,6 +616,122 @@ class DerivedNames(unittest.TestCase):
     def test_the_real_registry_and_the_fixtures_beside_it_pass(self):
         tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
                                                    tenant_test_vars.FIXTURE_REGISTRY)
+
+
+def renamed_ok(to, manifest_edit=None):
+    """with_edited_fixtures arguments renaming tenant ok to `to` (and applying `manifest_edit` to its manifest)."""
+    def manifest(m):
+        m["name"] = to
+        if manifest_edit:
+            manifest_edit(m)
+    return {"ok": manifest}, lambda v: v["edge_tenants"][0].update(name=to)
+
+
+class CoreNames(unittest.TestCase):
+    """The core's names, read from the code that defines them, are no tenant's and no link's."""
+
+    def refused(self, message, manifests=None, registry=None, vars=None):
+        with self.assertRaisesRegex(tenant_model.TenantError, message):
+            tenant_test_vars.with_edited_fixtures(vars or VARS, manifests, registry)
+
+    def test_a_tenant_takes_no_core_compose_name(self):
+        """`edge` would let remove_orphans and the retire tasks act on the core's project; a service's name is its
+        backup directory and the prefix of its SOPS keys."""
+        self.assertEqual(tenant_model.CORE_COMPOSE["project"], "edge")
+        for name, source in ([("edge", r"the core Compose project \(roles/stack/templates/compose\.yml\.j2\)")]
+                             + [(s, f"core service {s}") for s in tenant_model.CORE_COMPOSE["services"]] + [("default", "core network default")]):
+            with self.subTest(name):
+                reg, files = rename_ok_files(name)
+                self.refused(rf"^{name}: name {name} is tenant {name} and {source}$", {"ok-files": files}, reg)
+
+    def test_a_link_takes_no_core_network_or_service_name(self):
+        for name, source in (("default", "core network default"), ("authelia", "core service authelia"), ("lldap", "core service lldap"),
+                             ("edge", r"the core Compose project .*")):
+            with self.subTest(name):
+                self.refused(rf"^link {name}: network name {name} is link {name} and {source}$", None,
+                             lambda v, n=name: v["edge_links"][0].update(name=n))
+
+    def test_a_tenant_key_is_no_core_key(self):
+        for key, keyset in tenant_model.core_secret_keys.core_keys().items():
+            with self.subTest(key):
+                self.refused(rf"^ok: SOPS key {key} is already claimed by the core \({keyset}, scripts/core_secret_keys\.py\)$", None,
+                             lambda v, k=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=k))
+        reg, files = rename_ok_files("lldap-jwt")  # tenant lldap-jwt's secret `secret` is lldap_jwt_secret
+        self.refused(r"^lldap-jwt: SOPS key lldap_jwt_secret is already claimed by the core \(CORE_GENERATED, ",
+                     {"ok-files": lambda m: (files(m), m["secrets"].update(secret={"source": "generated", "kind": "token", "length": 32}))}, reg)
+        self.refused(r"^xstockstrat-web: SOPS key authelia_client_secret_xstockstrat_web is already claimed by the core \(CORE_OIDC_CLIENT_KEYS, ",
+                     *renamed_ok("xstockstrat-web"))
+
+    def test_a_route_takes_no_core_hostname(self):
+        for zone, label, source in (("public", "auth", "authelia_public_hostname"), ("public", "app", "edge site portal"),
+                                    ("private", "status", "status_private_hostname"), ("private", "ntfy", "ntfy_private_hostname"),
+                                    ("private", "lldap", "lldap_ui_private_hostname")):
+            with self.subTest(label):
+                self.refused(rf"^ok: hostname {label}\.{zone}\.example\.com is already used by the core \({source}\)$", None,
+                             lambda v, z=zone, x=label: v["edge_tenants"][0]["routes"]["ui"].update(zone=z, label=x))
+
+        def default_label(v):
+            del v["edge_tenants"][0]["routes"]["ui"]["label"]
+        self.refused(r"^ok: hostname auth\.public\.example\.com is already used by the core \(authelia_public_hostname\)$",
+                     {"ok": set_path(("routes", "ui", "default_label"), "auth")}, default_label)
+
+    def test_a_rate_limit_zone_is_no_core_zone(self):  # an edge site's public_routes zones are <site>_<suffix>
+        self.assertEqual(tenant_model.CORE_CADDY["site_zone_suffixes"], ["_general", "_mcp", "_oauth", "_register", "_login", "_login_hourly"])
+        self.refused(r"^portal: rate-limit zone portal_general is already used by the core \(edge site portal\)$", *renamed_ok("portal"))
+        manifests, rename = renamed_ok("portal")
+
+        def private(v):  # no general zone: the first is the route's own rate limit
+            rename(v)
+            v["edge_tenants"][0]["routes"]["ui"]["zone"] = "private"
+        self.refused(r"^portal: rate-limit zone portal_login is already used by the core \(edge site portal\)$", manifests, private)
+
+    def test_an_oidc_client_gatus_endpoint_and_volume_are_no_cores(self):
+        self.refused(r"^portal-web: OIDC client id portal-web is the web client of tenant portal-web and core client portal-web "
+                     r"\(authelia_oidc_clients\)$", *renamed_ok("portal-web"))
+        self.refused(r"^proxmox: Gatus endpoint proxmox-host is probe host of tenant proxmox and core endpoint proxmox-host "
+                     r"\(gatus-config\.yaml\.j2\)$",
+                     *renamed_ok("proxmox", lambda m: m["probes"].append({"name": "host", "route": "ui", "path": "/", "status": 200})))
+        self.refused(r"^ok: volume edge_caddy-data is volume data of tenant ok and core volume caddy-data$", None,
+                     lambda v: v["edge_tenants"][0].update(adopt_volumes={"data": "edge_caddy-data"}))
+
+    def test_each_core_input_is_required(self):
+        for var in tenant_model.CORE_INPUT_VARS:
+            with self.subTest(var), self.assertRaisesRegex(tenant_model.TenantError, rf"^registry: core variables missing: {var}$"):
+                build_with(registry_edit=lambda v, x=var: v.pop(x))
+
+    def test_the_parsed_compose_names_are_the_rendered_files(self):
+        """A service, network or volume added to the core's compose file is reserved without a list to keep."""
+        env = jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True)
+        rendered = yaml.safe_load(env.from_string((ROOT / "roles/stack/templates/compose.yml.j2").read_text()).render(
+            edge_tenant_model={"links": []}))
+        core = tenant_model.CORE_COMPOSE
+        self.assertEqual((core["project"], core["services"], core["networks"], core["volumes"]),
+                         (rendered["name"], list(rendered["services"]), ["default", *rendered["networks"]], list(rendered["volumes"])))
+
+    def test_the_parsed_caddy_names_cover_every_core_host_and_zone(self):
+        text = (ROOT / "roles/stack/templates/Caddyfile.j2").read_text()
+        hosts = re.findall(r"\bhost \{\{ ([\w.]+) \}\}", text) + re.findall(r"^\{\{ ([\w.]+) \}\}.*\{$", text, re.M)
+        self.assertEqual(set(hosts) - set(tenant_model.CORE_CADDY["hostname_vars"]), {"site.hostname", "r.hostname"})
+        self.assertFalse(re.findall(r"^[^\t#({\n*%][^\n]*\{$", text, re.M))  # every other site block is a wildcard zone
+        zones = re.findall(r"\bzone (\{\{ [\w.]+ \}\}|\S+) \{", text)
+        self.assertEqual([z for z in zones if z not in tenant_model.CORE_CADDY["zones"]
+                          and z[len("{args[1]}"):] not in tenant_model.CORE_CADDY["site_zone_suffixes"]],
+                         ["{{ r.general_zone }}", "{{ z.zone }}"])
+
+    def test_the_parsed_gatus_names_cover_every_core_endpoint(self):
+        text = (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()
+        names = re.findall(r"^\s*- name: (.+)$", text, re.M)
+        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ p.name }}"])
+
+    def test_site_passes_every_core_input_and_the_real_registry_builds_from_them(self):
+        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        task = next(t for t in site["pre_tasks"] if t.get("name") == "Tenant model")
+        passed = dict(re.findall(r"'(\w+)': (\w+)", task["vars"]["_tenant_inputs"]))
+        self.assertEqual({k: v for k, v in passed.items() if k != v}, {})
+        self.assertLessEqual(set(tenant_model.CORE_INPUT_VARS), set(passed))
+        real = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        pins = {e["images"][k]["pin"] for e in real["edge_tenants"] for k in e["images"]}
+        tenant_model.build({k: real[k] for k in set(passed) | pins}, ROOT)
 
 
 def set_path(path, value):

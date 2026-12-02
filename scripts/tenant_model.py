@@ -12,6 +12,8 @@ from pathlib import Path
 
 import jinja2
 import yaml
+
+import core_secret_keys
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError, best_match
 from referencing import Registry
@@ -19,6 +21,7 @@ from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
+CORE_TEMPLATES = Path(__file__).resolve().parent.parent / "roles/stack/templates"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
 SUBNET_PREFIX = 28
 CERTIFICATE_HOURS = 336
@@ -73,6 +76,39 @@ def _pattern(validator, pattern, instance, schema):
 # Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
 # is not translated, so the manifest schema refuses it in a declared schema.
 Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
+
+
+def _core_compose() -> dict:
+    """The core project's name and its service, network and volume keys, as roles/stack/templates/compose.yml.j2 writes
+    them (Jinja lines, the links among them, are skipped); `default` is the network Compose adds."""
+    core, section = {"project": None, "services": [], "networks": ["default"], "volumes": []}, None
+    for line in (CORE_TEMPLATES / "compose.yml.j2").read_text().splitlines():
+        top = re.fullmatch(r"([a-z][a-z0-9_-]*):( .*)?", line)
+        if top:
+            section = top.group(1)
+            core["project"] = top.group(2).strip() if section == "name" else core["project"]
+            continue
+        key = re.fullmatch(r"  ([a-z][a-z0-9_-]*):.*", line)
+        if key and section in ("services", "networks", "volumes"):
+            core[section].append(key.group(1))
+    return core
+
+
+def _core_caddy() -> dict:
+    """From roles/stack/templates/Caddyfile.j2: the inventory variables naming a host the core serves (a site address or a
+    `host` matcher), its literal rate-limit zones, and the zone suffixes every edge site gets (`{args[1]}_<suffix>`)."""
+    text = (CORE_TEMPLATES / "Caddyfile.j2").read_text()
+    hosts = set(re.findall(r"^\{\{ ([a-z_]+) \}\} \{$", text, re.M)) | set(re.findall(r"\bhost \{\{ ([a-z_]+) \}\}$", text, re.M))
+    return {"hostname_vars": tuple(sorted(hosts)), "zones": re.findall(r"\bzone ([a-z0-9_]+) \{", text),
+            "site_zone_suffixes": re.findall(r"\bzone \{args\[1\]\}(_[a-z0-9_]+) \{", text)}
+
+
+# What the core owns, read from the files that define it; a tenant or link takes none of it.
+CORE_COMPOSE = _core_compose()
+CORE_CADDY = _core_caddy()
+CORE_GATUS_ENDPOINTS = re.findall(r"^  - name: ([a-z0-9][a-z0-9-]*)$", (CORE_TEMPLATES / "gatus-config.yaml.j2").read_text(), re.M)
+# The inventory variables the model reads to compare tenants with the core; site.yml's "Tenant model" passes each.
+CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "authelia_oidc_clients", "sso_groups")
 
 
 class TenantError(Exception):
@@ -484,11 +520,42 @@ def _check_references(tenant: dict, setting_decl: dict) -> None:
                     raise TenantError(tenant["name"], f"services.{s['key']}.env.{var}: when names {v['when']}, not a boolean setting")
 
 
-def _core_ports(vars: dict) -> dict:
-    missing = [n for n in CORE_PORT_VARS if n not in vars]
+def _core(vars: dict) -> dict:
+    """What the core owns, by class, each with the source a refusal names (never a value but a name)."""
+    missing = [n for n in CORE_INPUT_VARS if n not in vars]
     if missing:
-        raise TenantError("registry", f"core port variables missing: {', '.join(missing)}")
-    return {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}
+        raise TenantError("registry", f"core variables missing: {', '.join(missing)}")
+    sites, project = vars["edge_sites"], CORE_COMPOSE["project"]
+    hostnames = {vars[v].lower(): f"the core ({v})" for v in CORE_CADDY["hostname_vars"]}
+    hostnames |= {s["hostname"].lower(): f"the core (edge site {s['name']})" for s in sites}
+    zones = {z: "the core (Caddyfile.j2)" for z in CORE_CADDY["zones"]}
+    zones |= {f"{s['name']}{x}": f"the core (edge site {s['name']})" for s in sites for x in CORE_CADDY["site_zone_suffixes"]}
+    return {
+        "ports": {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}, "hostnames": hostnames, "zones": zones,
+        "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()},
+        "derived": {
+            "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
+            "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS},
+            "Compose container": {f"{project}-{s}-1": f"core service {s}" for s in CORE_COMPOSE["services"]},
+            "volume": {f"{project}_{v}": f"core volume {v}" for v in CORE_COMPOSE["volumes"]}},
+    }
+
+
+def _check_names(registry: dict) -> None:
+    """Tenant and link names: each written bare into YAML reads back as itself, none is the core's (its Compose project,
+    a service or a network of it), and a link's (a network key in the core's and its tenant's Compose files) is unique."""
+    reserved = {CORE_COMPOSE["project"]: "the core Compose project (roles/stack/templates/compose.yml.j2)",
+                **{n: f"core network {n}" for n in CORE_COMPOSE["networks"]}, **{s: f"core service {s}" for s in CORE_COMPOSE["services"]}}
+    tenants, links = dict(reserved), dict(reserved)
+    for label, name, table in [(n["name"], n["name"], tenants) for n in registry["edge_tenants"]] + [
+            (f"link {lk['name']}", lk["name"], links) for lk in registry["edge_links"]]:
+        problem = _bare_yaml_problem("name", name)
+        if problem:
+            raise TenantError(label, problem)
+        _claim(table, "name" if table is tenants else "network name", name, label, f"tenant {name}" if table is tenants else label)
+    for lk in registry["edge_links"]:
+        if lk["name"] == lk["tenant"]:
+            raise TenantError(f"link {lk['name']}", f"network name {lk['name']} is link {lk['name']} and the network of tenant {lk['tenant']}")
 
 
 def _check_groups(built: list[dict], core_groups: list) -> None:
@@ -510,9 +577,9 @@ def _claim(table: dict, what: str, value: str, label: str, source: str) -> None:
     table[value] = source
 
 
-def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
-    """One owner per subnet, host port, hostname, rate-limit zone, SOPS key and derived name (Caddy matcher, Gatus
-    endpoint, OIDC client id, Compose service, container and network, volume)."""
+def _check_collisions(built: list[dict], links: list[dict], core: dict) -> None:
+    """One owner, the core included, per subnet, host port, hostname, rate-limit zone, SOPS key and derived name (Caddy
+    matcher, Gatus endpoint, OIDC client id, Compose service and container, volume)."""
     networks = []
     for label, subnet in [(b["tenant"]["name"], b["tenant"]["subnet"]) for b in built] + [(f"link {lk['name']}", lk["subnet"]) for lk in links]:
         net = ipaddress.ip_network(subnet)
@@ -520,7 +587,7 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
             if net.overlaps(other):
                 raise TenantError(label, f"subnet {net} overlaps the subnet of {other_label} ({other})")
         networks.append((label, net))
-    ports, hostnames, zones, keys = {}, {}, {}, {}
+    ports, hostnames, zones, keys = {}, dict(core["hostnames"]), dict(core["zones"]), dict(core["keys"])
     for b in built:
         name = b["tenant"]["name"]
         claimed = list(b["tenant"]["secret_keys"].values()) + [f"{k}_pbkdf2" for k in b["oidc_pairs"]]
@@ -533,24 +600,18 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
                 raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
             zones[zone] = name
         for r in b["routes"]:
-            if r["host_port"] in core_ports:
-                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core_ports[r['host_port']]})")
+            if r["host_port"] in core["ports"]:
+                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core['ports'][r['host_port']]})")
             if r["host_port"] in ports:
                 raise TenantError(name, f"host port {r['host_port']} is already used by {ports[r['host_port']]}")
             ports[r["host_port"]] = name
-            if r["hostname"] in hostnames:
-                raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname']]}")
-            hostnames[r["hostname"]] = name
-    derived = {}
+            if r["hostname"].lower() in hostnames:
+                raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname'].lower()]}")
+            hostnames[r["hostname"].lower()] = name
+    derived = {what: dict(table) for what, table in core["derived"].items()}
     for b in built:
         for what, value, source in b["claims"]:
             _claim(derived.setdefault(what, {}), what, value, b["tenant"]["name"], source)
-    link_names = {}
-    for lk in links:
-        label = f"link {lk['name']}"
-        _claim(link_names, "network name", lk["name"], label, label)
-        if lk["name"] == lk["tenant"]:
-            raise TenantError(label, f"network name {lk['name']} is {label} and the network of tenant {lk['tenant']}")
 
 
 def build(vars: dict, root: Path) -> dict:
@@ -559,11 +620,8 @@ def build(vars: dict, root: Path) -> dict:
     names = [e["name"] for e in registry["edge_tenants"]]
     if len(set(names)) != len(names):
         raise TenantError("registry", "a tenant name repeats")
-    for label, name in [(n, n) for n in names] + [(f"link {lk['name']}", lk["name"]) for lk in registry["edge_links"]]:
-        problem = _bare_yaml_problem("name", name)
-        if problem:
-            raise TenantError(label, problem)
-    core_ports = _core_ports(vars) if registry["edge_tenants"] else {}
+    _check_names(registry)
+    core = _core(vars) if registry["edge_tenants"] else None
 
     links_by_tenant = {}
     for lk in registry["edge_links"]:
@@ -579,7 +637,8 @@ def build(vars: dict, root: Path) -> dict:
         links_by_tenant[lk["tenant"]][lk["provides"]] = lk
 
     built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
-    _check_collisions(built, registry["edge_links"], core_ports)
+    if built:  # no tenant, no link: nothing to compare with the core
+        _check_collisions(built, registry["edge_links"], core)
     _check_groups(built, vars.get("sso_groups") or [])
 
     model_links = []
