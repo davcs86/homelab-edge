@@ -430,6 +430,16 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
 
+    # Names other tenants' (and, for some, the core's) can meet, each in the form it is finally used.
+    of = f"of tenant {name}"
+    claims = ([("OIDC client id", c["id"], f"the web client {of}" if c["kind"] == "web" else f"client {c['id'][len(name) + 1:]} {of}")
+               for c in oidc_clients]
+              + [("Gatus endpoint", p["name"].replace("_", "-"), f"probe {p['name'][len(name) + 1:]} {of}") for p in probes]
+              + [("Caddy matcher", f"tenant_{name}_{r['name']}".replace("-", "_"), f"route {r['name']} {of}") for r in routes]
+              + [("Compose service", s["name"], f"service {s['key']} {of}") for s in services]
+              + [("Compose container", f"{name}-{s['name']}-1", f"service {s['key']} {of}") for s in services]
+              + [("volume", v["name"], f"volume {v['key']} {of}") for v in volumes])
+
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
@@ -440,7 +450,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for r in routes:
         del r["service"], r["container_port"]
     return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
-            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups}
+            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups,
+            "claims": claims}
 
 
 def _check_reference(tenant: dict, ref: str) -> bool:
@@ -493,7 +504,15 @@ def _check_groups(built: list[dict], core_groups: list) -> None:
             sources[group.lower()] = source
 
 
+def _claim(table: dict, what: str, value: str, label: str, source: str) -> None:
+    if value in table:
+        raise TenantError(label, f"{what} {value} is {source} and {table[value]}")
+    table[value] = source
+
+
 def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
+    """One owner per subnet, host port, hostname, rate-limit zone, SOPS key and derived name (Caddy matcher, Gatus
+    endpoint, OIDC client id, Compose service, container and network, volume)."""
     networks = []
     for label, subnet in [(b["tenant"]["name"], b["tenant"]["subnet"]) for b in built] + [(f"link {lk['name']}", lk["subnet"]) for lk in links]:
         net = ipaddress.ip_network(subnet)
@@ -522,6 +541,16 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
             if r["hostname"] in hostnames:
                 raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname']]}")
             hostnames[r["hostname"]] = name
+    derived = {}
+    for b in built:
+        for what, value, source in b["claims"]:
+            _claim(derived.setdefault(what, {}), what, value, b["tenant"]["name"], source)
+    link_names = {}
+    for lk in links:
+        label = f"link {lk['name']}"
+        _claim(link_names, "network name", lk["name"], label, label)
+        if lk["name"] == lk["tenant"]:
+            raise TenantError(label, f"network name {lk['name']} is {label} and the network of tenant {lk['tenant']}")
 
 
 def build(vars: dict, root: Path) -> dict:

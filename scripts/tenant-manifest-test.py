@@ -543,6 +543,74 @@ class Refusals(unittest.TestCase):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
 
 
+def rename_ok_files(to):
+    """Registry and manifest edits that rename tenant ok-files (and its link's tenant) to `to`."""
+    def registry(v):
+        v["edge_tenants"][2]["name"] = to
+        v["edge_links"][0]["tenant"] = to
+    return registry, lambda m: m.update(name=to)
+
+
+class DerivedNames(unittest.TestCase):
+    """Names built as <tenant><separator><inner> meet across tenants; each is compared as it is finally used."""
+
+    def refused(self, message, manifests=None, registry=None):
+        with self.assertRaisesRegex(tenant_model.TenantError, message):
+            tenant_test_vars.with_edited_fixtures(VARS, manifests, registry)
+
+    def test_an_oidc_client_id_has_one_source(self):
+        def ok(m):
+            m["oidc"].append({"client": "mcp", "name": "mcp-claude", "route": "ui", "scopes": ["x"]})
+        self.refused(r"^ok-mcp: OIDC client id ok-mcp-claude is client claude of tenant ok-mcp and client mcp-claude of tenant ok$", {"ok": ok})
+        reg, files = rename_ok_files("ok-mcp-claude-roles")
+        self.refused(r"^ok-mcp-claude-roles: OIDC client id ok-mcp-claude-roles is the web client of tenant ok-mcp-claude-roles "
+                     r"and client claude-roles of tenant ok-mcp$",
+                     {"ok-files": lambda m: (files(m), m.setdefault("oidc", []).append(
+                         {"client": "web", "route": "enqueue", "redirect_path": "/cb"}))}, reg)
+
+    def test_a_gatus_endpoint_name_has_one_source_as_gatus_keys_it(self):
+        for probe in ("mcp-ingest-private", "mcp_ingest-private", "mcp-ingest_private"):  # Gatus folds _ to -
+            with self.subTest(probe):
+                self.refused(rf"^ok-mcp: Gatus endpoint ok-mcp-ingest-private is probe ingest-private of tenant ok-mcp and probe {probe} of tenant ok$",
+                             {"ok": lambda m, p=probe: m["probes"].append({"name": p, "route": "ui", "path": "/x", "status": 200})})
+
+    def test_a_caddy_matcher_has_one_source_as_caddy_names_it(self):
+        def ok(m):
+            m["routes"]["mcp_mcp"] = {"service": "ui", "port": 9213}
+
+        def reg(v):
+            v["edge_tenants"][0]["routes"]["mcp_mcp"] = {"zone": "public", "label": "okx", "host_port": 9399}
+        self.refused(r"^ok-mcp: Caddy matcher tenant_ok_mcp_mcp is route mcp of tenant ok-mcp and route mcp_mcp of tenant ok$", {"ok": ok}, reg)
+
+    def test_a_compose_service_and_container_name_have_one_source(self):
+        def service(key):
+            return lambda m: m["services"].update({key: {"image": "api", "mem_limit": "32m"}})
+        self.refused(r"^ok-mcp: Compose service ok-mcp-app is service app of tenant ok-mcp and service mcp-app of tenant ok$",
+                     {"ok": service("mcp-app")})
+        reg, files = rename_ok_files("ok-ok")  # services ok-ok-ok-b and ok-ok-b differ; their containers do not
+        self.refused(r"^ok-ok: Compose container ok-ok-ok-ok-b-1 is service b of tenant ok-ok and service ok-ok-b of tenant ok$",
+                     {"ok": service("ok-ok-b"), "ok-files": lambda m: (files(m), service("b")(m))}, reg)
+
+    def test_a_volume_name_has_one_source(self):
+        self.refused(r"^ok-mcp: volume ok-mcp_data is volume data of tenant ok-mcp and volume data of tenant ok$", None,
+                     lambda v: v["edge_tenants"][0].update(adopt_volumes={"data": "ok-mcp_data"}))
+        self.refused(r"^ok-files: volume edge_ok-data is volume data of tenant ok-files and volume data of tenant ok$", None,
+                     lambda v: v["edge_tenants"][2].update(adopt_volumes={"data": "edge_ok-data"}))
+
+    def test_a_link_name_has_one_source(self):
+        def twice(v):
+            v["edge_links"].append({**v["edge_links"][0], "subnet": "172.16.201.64/28", "address": "172.16.201.74", "provides": "smtp2"})
+        self.refused(r"^link core-smtp: network name core-smtp is link core-smtp and link core-smtp$",
+                     {"ok-files": lambda m: m["provides"].update(smtp2={"service": "api", "port": 9204})}, twice)
+        # The tenant's Compose file holds its own network and its links' under one key each.
+        self.refused(r"^link ok-files: network name ok-files is link ok-files and the network of tenant ok-files$", None,
+                     lambda v: v["edge_links"][0].update(name="ok-files"))
+
+    def test_the_real_registry_and_the_fixtures_beside_it_pass(self):
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+                                                   tenant_test_vars.FIXTURE_REGISTRY)
+
+
 def set_path(path, value):
     """A manifest edit setting the value at `path` (keys and list indexes) to `value`."""
     def edit(m):
