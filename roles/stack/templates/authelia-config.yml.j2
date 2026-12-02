@@ -109,6 +109,7 @@ identity_providers:
 {% endfor %}
     clients:
 {# Only a tenant manifest asks for the groups claim. #}
+{# Values are JSON strings; Authelia's text/template pass reads this file first, so a brace is \u007b. #}
 {% macro oidc_client(client, groups=false) %}
       - client_id: '{{ client.id }}'
         authorization_policy: '{{ client.group }}'
@@ -119,7 +120,7 @@ identity_providers:
         public: false
         client_secret: '{{ edge_secrets[client.key] }}'
         token_endpoint_auth_method: client_secret_basic
-        redirect_uris: ['{{ client.redirect_uri }}']
+        redirect_uris: [{{ client.redirect_uri | to_json | replace('{', '\\u007b') }}]
         scopes: [openid, profile, email{{ ', groups' if groups else '' }}]
         grant_types: [authorization_code]
         claims_policy: web{{ '_groups' if groups else '' }}
@@ -127,8 +128,8 @@ identity_providers:
         public: true
         token_endpoint_auth_method: none
         redirect_uris: ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']
-        scopes: [{{ (client.scopes + (['groups'] if groups else [])) | join(', ') }}]
-        audience: ['{{ client.audience }}']
+        scopes: {{ (client.scopes + (['groups'] if groups else [])) | to_json | replace('{', '\\u007b') }}
+        audience: [{{ client.audience | to_json | replace('{', '\\u007b') }}]
         requested_audience_mode: implicit
         access_token_signed_response_alg: RS256
         grant_types: [authorization_code, refresh_token]

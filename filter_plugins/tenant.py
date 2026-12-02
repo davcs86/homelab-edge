@@ -1,5 +1,5 @@
 """Ansible filters over scripts/tenant_model.py: tenant_model builds the model, tenant_render one tenant's env and files,
-tenant_secret_problems what render would refuse in its secrets, by key."""
+tenant_secret_problems what render would refuse in its secrets and settings, by key and setting path."""
 import sys
 from pathlib import Path
 

@@ -114,8 +114,9 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    core link). Values are data: `${...}` references (`secret.`, `setting.`, `route.`, `service.`, `oidc.web.`,
    `platform.sso_issuer`), never Jinja. Every service needs a `mem_limit`; host ports, host paths, capabilities and uid 0
    cannot be written. Give each secret the `min_length` and `pattern` the app checks at start (EDGE-11), and declare a
-   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no inline
-   flags, `\A`/`\Z`, or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences).
+   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no `\A`/`\Z`
+   or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences). What the model refuses is listed
+   under "What a manifest may not hold or be named" below.
 2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
    `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
 3. **Registry entry.** `name` (the manifest's), `source` (the tenant's GitHub repository, `<owner>/<repo>`), `manifest`,
@@ -142,17 +143,52 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    (`<name>-<probe name>`) on `status.private.<domain>` and its log with
    `sudo docker compose -f /opt/edge/tenants/<name>/compose.yml logs`.
 
+**What a manifest may not hold or be named.** The model refuses each of these at "Tenant model", naming the tenant, the
+field and, for a clash, both sources; nothing on the edge changes:
+
+- **The core's names.** A tenant or link may not be named after the core's Compose project (`edge`), one of its services
+  or networks (`default` included): the model reads them from `roles/stack/templates/compose.yml.j2`. A hostname may not
+  be one the core serves (the `host` matchers and site addresses of `Caddyfile.j2`, the `edge_sites` names), a rate-limit
+  zone not one of the core's (`authelia_*`, `<site>_<zone>`), a SOPS key not one of the core's sets
+  (`scripts/core_secret_keys.py`; a tenant `lldap-jwt` with a secret `secret` would be `lldap_jwt_secret`), an OIDC
+  client id not an `authelia_oidc_clients` id, a Gatus endpoint not one of `gatus-config.yaml.j2`'s, a volume not
+  `edge_<core volume>`.
+- **Another tenant's derived names.** Names built from the tenant's name are compared as they are used: OIDC client ids,
+  Gatus endpoints (`_` read as `-`), Caddy matchers (`-` read as `_`), Compose service and container names
+  (`<tenant>-<service key>`, `<tenant>-<tenant>-<service key>-1`), volumes, link names (unique, and not the bound tenant's
+  own name), besides the subnets, host ports, hostnames, zones, SOPS keys and groups checked before.
+- **Values outside their syntax.** A URL path (`redirect_path`, a route's `path`, a probe's and a healthcheck's `path`) is
+  letters, digits and `. _ ~ / -`; a rate limit's `paths` may add `*`. A secret file's `path` and a backup's `sqlite` have no
+  `.` or `..` component. A tenant, link, volume, adopted-volume or profile name must read back from YAML as itself
+  (`null`, `true`, `on` and the like do not).
+- **Patterns.** The guarantee is time: every match of a manifest-declared pattern (a secret's, a setting's, one inside
+  a declared schema) runs in a child process killed after 1 s (`MATCH_SECONDS`), and a pattern that has not answered
+  by then is refused for that value, naming the key or setting path, never the value; the later checks of that build,
+  pre-flight call or render are then refused unrun, and all of one call's checking stops at 5 s
+  (`PATTERN_SECONDS_TOTAL`). A child that does not start, dies, answers out of turn, or cannot run the pattern is a
+  refusal too, in its own words. The child is per process and its matches are serialised by a lock; a budget assumes
+  one thread runs the model at a time, as each Ansible worker does. The rest is a courtesy that
+  refuses earlier and more readably: at most 256 characters; no `{,n}` and no inline flag group such as `(?i)` (ECMA-262
+  reads them differently); a value over 1024 characters is not checked; and no repeated group holding an alternation or
+  a variably counted atom. That last rule also refuses common hostname and IPv4 forms: write
+  `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` rather than `^([a-z0-9-]+\.)+[a-z]+$`, and
+  `^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$` rather than `^[0-9]{1,3}(\.[0-9]{1,3}){3}$`.
+- `mem_limit` has no upper bound in the model: the right ceiling depends on the droplet the owner picks, so the
+  registry's reviewer checks it.
+
 **What the deploy does with it:**
 
 - **Pre-flight.** A tenant with no directory on the edge yet (its first deploy, a move out of the core, a rebuilt edge)
   has its secrets checked before any role changes the edge: a secret that is missing, too short, off its pattern or
-  schema, or holding a character an env file cannot carry stops the deploy there, naming the tenant and the keys, never
-  a value. A first deploy that failed after creating the tenant's directory counts as deployed on the re-run, so then
+  schema, or holding a character an env file cannot carry, or an object setting that does not match its declared schema
+  once resolved, stops the deploy there, naming the tenant and the keys (the setting, path and failed rule), never a
+  value. A first deploy that failed after creating the tenant's directory counts as deployed on the re-run, so then
   only that tenant fails.
 - **Failure isolation.** Once deployed, each tenant runs alone: a secret problem, or an image that does not start or is
   not healthy within 300 s, fails only that tenant. The core, the other tenants and the later roles (monitoring, backup)
-  still converge, and the play then fails at its end with `Tenants that failed to deploy: <name>…` (followed by the keys
-  at fault for a secret problem). Fix and re-run.
+  still converge, and the play then fails at its end with `Tenants that failed to deploy: <name>…` (followed by the keys,
+  or the setting path and rule, at fault). A setting that fails its schema is caught before the tenant's directory is
+  written. Fix and re-run.
 - `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
   when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
   holds no data, so restore it from the backup.
@@ -160,7 +196,8 @@ client and group, backup lines and `tls-check` entries. No role or template is e
 **Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
 `docs/versions.md` rows (rule 4) and its `bump-*` workflow, its runbook and its rows in `CLAUDE.md` and `README.md`, and
 the step 4 test entries; then deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
-`-f <its compose file>` when there is one, from a fixed working directory) for each directory under `/opt/edge/tenants/`
+`-f <its compose file>` when there is one; without one, from `/`, after checking `/` holds no compose file or `.env`,
+which Compose would read) for each directory under `/opt/edge/tenants/`
 whose name is not a registered tenant, then removes the directory. The directory's name always names the project,
 never the file's own `name:`. Its volumes stay, and so do its keys in `secrets/edge.sops.yaml` until you `sops unset`
 them. A leftover directory whose name is not a valid tenant name (lowercase letters, digits and `-`, the registry's
@@ -250,7 +287,7 @@ The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 t
    app: an `authelia_oidc_clients` entry in `inventories/prod/group_vars/all/main.yml`, `kind: web` (`redirect_uri` and
    `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`), with its `group`, which goes in
    `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's key also goes in
-   `CORE_OIDC_CLIENT_KEYS` in `scripts/init_secrets.py`, and **init-secrets** `fill_missing` on the branch creates the
+   `CORE_OIDC_CLIENT_KEYS` in `scripts/core_secret_keys.py`, and **init-secrets** `fill_missing` on the branch creates the
    pair. Either way, extend the client table in `scripts/authelia-config-test.py`.
 3. **Edge.** A `*.public` name. A tenant service sets `needs_sso_issuer: true` (`auth.public.<domain>` at `host-gateway`)
    and its route `strip_sso_cookie: true` (drops `authelia_session` before the app; the `edge_sites` upstreams do it
