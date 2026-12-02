@@ -570,7 +570,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     except its two listed `creates:` tasks; a `Would run: <task>` debug not gated the same way on `ansible_check_mode`.
 
   In the playbooks' `group_vars` and the instance's inventory and registry, a lookup, `ansible_check_mode` or `check_mode`
-  fails by the same rules, and so does a file there that is not `.yml`/`.yaml`. Outside the walk, and so trusted: the
+  fails by the same rules, and so does a file there that is not `.yml`/`.yaml`. A symlinked directory under the playbooks'
+  `group_vars` or the instance's inventory, tenants or policy fails by name (the walk does not follow it, Ansible does), and
+  a symlinked file is read only when it resolves inside the instance or the repository. Those files load with `!vault` and
+  `!unsafe` scalars kept opaque, as neither is templated (ciphertext, and a value Ansible never evaluates); any other tag,
+  a second YAML document or an inventory `plugin:` fails. Outside the walk, and so trusted: the
   operator's shell and the workflow's `ANSIBLE_*` variables, `-e` extra vars, the values in SOPS files, the tenant
   manifests (read by the model in Python, not templated by Ansible), and the pinned collections (runbook: `recovery.md`
   § Plan a deploy).

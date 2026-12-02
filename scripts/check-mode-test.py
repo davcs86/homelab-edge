@@ -140,15 +140,18 @@ READ_ONLY_LOOKUPS = {"env", "file", "fileglob", "first_found", "template", "vars
                      "indexed_items", "nested", "sequence", "subelements", "together"}
 # Each reviewed file and repo-local module it imports: allowed imports, and functions where the banned calls are allowed.
 CODE_RULES = {
-    "filter_plugins/tenant.py": {"imports": {"sys", "pathlib", "ansible.errors", "tenant_model"}, "call_sites": set()},
+    "filter_plugins/tenant.py": {"imports": {"sys", "pathlib", "ansible.errors", "tenant_model"}, "call_sites": {}},
     "scripts/tenant_model.py": {"imports": {"argparse", "atexit", "contextlib", "functools", "ipaddress", "json", "os",
                                             "posixpath", "re", "select", "subprocess", "sys", "threading", "time",
                                             "collections.abc", "pathlib", "jinja2", "yaml", "core_secret_keys", "jsonschema",
                                             "jsonschema.exceptions", "referencing", "referencing.exceptions",
                                             "referencing.jsonschema", "instance"},
-                                "call_sites": {"_Matcher.stop", "_Matcher.search"}},  # start, feed and stop the match child
-    "scripts/core_secret_keys.py": {"imports": set(), "call_sites": set()},
-    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir"}},  # reads EDGE_INSTANCE_DIR
+                                # The match child: started and fed in search, stopped in stop, each only by its own process.
+                                "call_sites": {"_Matcher.stop": {"os.getpid"},
+                                               "_Matcher.search": {"os.getpid", "subprocess.Popen", "subprocess.PIPE",
+                                                                   "subprocess.DEVNULL"}}},
+    "scripts/core_secret_keys.py": {"imports": set(), "call_sites": {}},
+    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir": {"os.environ"}}},
 }
 BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
 BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
@@ -159,6 +162,34 @@ WRITE_METHODS = {"write_text", "write_bytes", "mkdir", "unlink", "rename", "touc
 
 LOOKUP_CALL = re.compile(r"\b(lookup|query|q)\s*\(")
 LITERAL_ARG = re.compile(r"\s*(['\"])([^'\"]*)\1\s*[,)]")
+
+
+class Opaque:
+    """A !vault (ciphertext) or !unsafe (never templated) value: nothing in it is evaluated as Jinja."""
+
+
+class SettingsLoader(yaml.SafeLoader):
+    pass
+
+
+for _tag in ("!vault", "!unsafe"):
+    SettingsLoader.add_constructor(_tag, lambda loader, node: Opaque())
+
+
+def expressions_set(args):
+    """load_vars evaluates the SOPS values unless `expressions` is absent or `ignore`."""
+    if isinstance(args, dict):
+        return args.get("expressions", "ignore") != "ignore"
+    found = re.search(r"\bexpressions=(\S+)", args) if isinstance(args, str) else None
+    return bool(found) and found.group(1) != "ignore"
+
+
+def defaults_set_expressions(defaults):
+    for d in defaults if isinstance(defaults, list) else [defaults]:
+        if isinstance(d, dict) and any((str(k).endswith("sops.load_vars") or str(k).startswith("group/")) and expressions_set(v)
+                                       for k, v in d.items()):
+            return True
+    return False
 
 
 def lookup_problems(text, expression=False, lexical=True):
@@ -204,10 +235,24 @@ def code_problems(root, rel, rules):
     tree = ast.parse(f.read_text(), filename=rel)
     out, local = [], []
 
+    defined = []
+
     def visit(node, fn):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            outer = [*node.decorator_list, *(node.bases + node.keywords if isinstance(node, ast.ClassDef) else [node.args])]
+            for child in outer:  # evaluated where the definition stands, not inside it
+                visit(child, fn)
             fn = f"{fn}.{node.name}" if fn else node.name
+            defined.append((fn, node.lineno))
+            for child in node.body + ([node.returns] if getattr(node, "returns", None) else []):
+                visit(child, fn)
+            return
         line = f"{rel}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Import):
+            out.extend(f"{line}: import {a.name} as {a.asname} hides the module from the call check" for a in node.names
+                       if a.asname and a.name.split(".")[0] in BANNED_MODULES)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in BANNED_MODULES:
+            out.append(f"{line}: from {node.module} import ... hides the module from the call check")
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else [("." * node.level) + (node.module or "")]
             for name in names:
@@ -217,8 +262,9 @@ def code_problems(root, rel, rules):
                     top = name.split(".")[0]
                     local.extend(str(m.relative_to(root)) for d in (f.parent, root / "scripts")
                                  for m in (d / f"{top}.py", d / top / "__init__.py") if m.is_file())
-        elif fn not in rules["call_sites"]:
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in BANNED_MODULES:
+        else:
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in BANNED_MODULES
+                    and f"{node.value.id}.{node.attr}" not in rules["call_sites"].get(fn, set())):
                 out.append(f"{line}: {node.value.id}.{node.attr} is not allowed")
             elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
                 out.append(f"{line}: {node.id} is not allowed")
@@ -236,6 +282,9 @@ def code_problems(root, rel, rules):
             visit(child, fn)
 
     visit(tree, None)
+    names = [name for name, _ in defined]
+    out += [f"{rel}:{n}: {name} is defined more than once, so its call-site exception is ambiguous"
+            for name, n in defined if name in rules["call_sites"] and names.count(name) > 1]
     return out, local
 
 
@@ -291,8 +340,14 @@ def site_tasks(root, inst):
             if f.suffix not in (".yml", ".yaml"):
                 problems.append(f"file the walk cannot read: {rel}")
 
-    def settings_file(f, label):
-        data = yaml.safe_load(f.read_text())
+    def settings_file(f, label, inventory=False):
+        try:
+            data = yaml.load(f.read_text(), Loader=SettingsLoader)
+        except yaml.YAMLError:
+            problems.append(f"YAML the walk cannot read (one document; !vault and !unsafe only): {label}")
+            return
+        if inventory and isinstance(data, dict) and "plugin" in data:
+            problems.append(f"inventory plugin configuration in {label}")
         for key in ("ansible_check_mode", "check_mode"):
             if has_key(data, key):
                 problems.append(f"{key} set in {label}")
@@ -347,7 +402,8 @@ def site_tasks(root, inst):
             out.append((rel, t))
             if "check_mode" in t and any(k in t for k in ("block", "rescue", "always")):
                 problems.append(f"check_mode on a block in {rel}: {t.get('name')}")
-            if any(n.endswith("sops.load_vars") and "expressions" in (t[n] or {}) for n in module_names(t)):
+            if any(n.endswith("sops.load_vars") and expressions_set(t[n] if n in t else t.get("action", t.get("local_action")))
+                   for n in module_names(t)) or defaults_set_expressions(t.get("module_defaults")):
                 problems.append(f"load_vars evaluates the SOPS values, which the walk cannot read, in {rel}: {t.get('name')}")
             if any(templated(n) for n in module_names(t)):
                 problems.append(f"templated module name cannot be judged statically in {rel}: {t.get('name')}")
@@ -378,6 +434,8 @@ def site_tasks(root, inst):
                     continue
                 if key == "check_mode" or has_key(value, "check_mode"):
                     problems.append(f"check_mode on the play or in its {key}")
+                if key == "module_defaults" and defaults_set_expressions(value):
+                    problems.append(f"load_vars evaluates the SOPS values, which the walk cannot read, in the play's {key}")
                 if has_key(value, "ansible_check_mode"):
                     problems.append(f"ansible_check_mode set in the play's {key}")
                 values(f"the play in {inside(path)}", key, value)
@@ -440,16 +498,32 @@ def site_tasks(root, inst):
     for d in sorted(x for x in (root / "playbooks").iterdir() if x.is_dir()):
         if d.name != "group_vars":
             problems.append(f"directory under playbooks/: {d.relative_to(root)}")
+    def symlinks(top, base, label):
+        """A symlinked directory, or a symlink that leaves the instance and the repository, fails by name."""
+        entries = [top] + [Path(d) / n for d, dirs, files in os.walk(top) for n in dirs + files]
+        for e in entries:
+            if not e.is_symlink():
+                continue
+            target = e.resolve()
+            where = f"{e.relative_to(base)}{label}"
+            if target.is_dir():
+                problems.append(f"symlinked directory: {where}")
+            elif not any(target.is_relative_to(r) for r in (inst.resolve(), root)):
+                problems.append(f"symlink outside the instance and the repository: {where}")
+
     unreadable(root / "playbooks")
+    symlinks(root / "playbooks/group_vars", root, "")
     for f in yaml_files(root / "playbooks/group_vars"):
         settings_file(f, str(f.relative_to(root)))
     inventory = instance.vars_dir(inst).parent.parent
+    for top in (inventory, instance.tenants_dir(inst), instance.policy_file(inst).parent):
+        symlinks(top, inst, " in the instance")
     for f in sorted(x for x in inventory.rglob("*") if x.is_file() and x.parent != inventory):
         if f.suffix not in (".yml", ".yaml"):
             problems.append(f"file the walk cannot read: {f.relative_to(inst)} in the instance")
     for f in [instance.inventory_file(inst), *yaml_files(inventory), instance.registry_file(inst)]:
         if f.is_file():
-            settings_file(f, f"{f.relative_to(inst)} in the instance")
+            settings_file(f, f"{f.relative_to(inst)} in the instance", inventory=f == instance.inventory_file(inst))
         else:
             problems.append(f"instance file not found: {f.relative_to(inst)}")
     playbook(root / "playbooks/site.yml")
@@ -1093,6 +1167,116 @@ class ClassificationBites(unittest.TestCase):
         path = self.root / "playbooks/site.yml"
         path.write_text(path.read_text().replace("        name: edge_secrets\n", "        name: edge_secrets\n        expressions: evaluate-on-load\n", 1))
         self.assertProblem(r"^load_vars evaluates the SOPS values")
+
+    def outside(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        return d
+
+    def test_symlinks_in_the_instance_and_the_playbooks_vars(self):
+        pipe = "x: \"{{ lookup('pipe', 'touch /x') }}\"\n"
+
+        def linked_group(inv):
+            out = self.outside()
+            (out / "a.yml").write_text(pipe)
+            (inv / "group_vars/linked").symlink_to(out)
+
+        def whole_group_vars(inv):
+            out = self.outside() / "gv"
+            shutil.copytree(inv / "group_vars", out)
+            shutil.rmtree(inv / "group_vars")
+            (inv / "group_vars").symlink_to(out)
+
+        def host_vars(inv):
+            out = self.outside()
+            (out / "h.yml").write_text("check_mode: false\n")
+            (inv / "host_vars").symlink_to(out)
+
+        def file_outside(inv):
+            out = self.outside() / "f.yml"
+            out.write_text("x: 1\n")
+            (instance.vars_dir(self.inst) / "s.yml").symlink_to(out)
+
+        def playbook_vars_dir(inv):
+            out = self.outside()
+            (out / "z.yml").write_text(pipe)
+            (self.root / "playbooks/group_vars/all/sub").symlink_to(out)
+
+        for label, edit in (("group_vars/linked -> dir", linked_group), ("the whole group_vars", whole_group_vars),
+                            ("host_vars -> dir", host_vars), ("a file outside the instance and repository", file_outside),
+                            ("a directory in the playbooks' group_vars", playbook_vars_dir)):
+            with self.subTest(label):
+                self.setUp()
+                edit(instance.vars_dir(self.inst).parent.parent)
+                self.assertProblem(r"^symlink")
+
+    def test_tagged_scalars_and_documents_in_the_instance(self):
+        vars_file = lambda: instance.vars_dir(self.inst) / "v.yml"
+        for text in ("x: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n", "x: !unsafe \"{{ lookup('pipe', 'id') }}\"\n"):
+            with self.subTest(text.split()[1]):
+                self.setUp()
+                vars_file().write_text(text)
+                self.assertEqual(problems(self.root, self.inst), [])
+        for label, edit, pattern in (
+                ("an unknown tag", lambda: vars_file().write_text("x: !python/name:os.system\n"), r"^YAML the walk cannot read"),
+                ("a second document", lambda: vars_file().write_text("a: 1\n---\nb: 2\n"), r"^YAML the walk cannot read"),
+                ("an inventory plugin", lambda: instance.inventory_file(self.inst).write_text(
+                    "plugin: ansible.builtin.script\n" + instance.inventory_file(self.inst).read_text().removeprefix("---\n")),
+                 r"^inventory plugin configuration")):
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(pattern)
+
+    def test_load_vars_expressions_by_every_route(self):
+        site = lambda: self.root / "playbooks/site.yml"
+        cases = {
+            "play module_defaults": lambda: self.site(lambda play: play.update(
+                module_defaults={"community.sops.load_vars": {"expressions": "evaluate-on-load"}})),
+            "task module_defaults": lambda: site().write_text(site().read_text().replace(
+                "      no_log: true\n    - name: Tenant registry",
+                "      no_log: true\n      module_defaults:\n        community.sops.load_vars: {expressions: evaluate-on-load}\n"
+                "    - name: Tenant registry", 1)),
+            "templated": lambda: site().write_text(site().read_text().replace(
+                "        name: edge_secrets\n", "        name: edge_secrets\n        expressions: \"{{ x }}\"\n", 1)),
+            "action:": lambda: self.append(R("base"), [{"name": "L", "action": {
+                "module": "community.sops.load_vars", "file": "x", "expressions": "evaluate-on-load"}}]),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"^load_vars evaluates the SOPS values")
+        self.setUp()
+        site().write_text(site().read_text().replace("        name: edge_secrets\n", "        name: edge_secrets\n        expressions: ignore\n", 1))
+        self.assertEqual(problems(self.root, self.inst), [])
+
+    def test_banned_modules_by_alias_or_from_import(self):
+        for text, pattern in (("from subprocess import run as _r\n", r"from subprocess import"),
+                              ("import os as _o\n", r"import os as _o"), ("from os import system as _s\n", r"from os import")):
+            with self.subTest(text):
+                self.setUp()
+                self.append_text("scripts/tenant_model.py", text)
+                self.assertProblem(r"^scripts/tenant_model\.py:\d+: .*" + pattern)
+
+    def test_the_match_child_exceptions_are_exact(self):
+        tm = lambda: self.root / "scripts/tenant_model.py"
+        def inject(old, new):
+            return lambda: tm().write_text(tm().read_text().replace(old, new, 1))
+        lock = "        with self.lock:\n"
+        cases = {
+            "subprocess.run in search": inject(lock, lock + "            subprocess.run(['rm', '/x'])\n"),
+            "os.remove in stop": inject("    def stop(self):\n", "    def stop(self):\n        os.remove('/x')\n"),
+            "a lambda in search": inject(lock, lock + "            (lambda: subprocess.run(['rm', '/x']))()\n"),
+            "a decorator on search": inject("    def search(self", "    @(os.getpid() and (lambda f: f))\n    def search(self"),
+            "a second _Matcher.stop": lambda: self.append_text(
+                "scripts/tenant_model.py", "\n\nclass _Matcher:\n    def stop(self):\n        os.getpid()\n"),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"^scripts/tenant_model\.py:\d+: ")
 
     def add(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
