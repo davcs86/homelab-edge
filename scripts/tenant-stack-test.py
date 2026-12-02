@@ -365,6 +365,12 @@ class RoleTasks(unittest.TestCase):
             self.assertEqual(lines(), [want, want])
             (d / "files/api/server.key").write_text("KEY2\n")
             self.assertNotEqual(lines()[0], want)
+            # An empty or malformed record is no applied hash: no restart, and the next record replaces it.
+            now = lines()[0]
+            for record in ("", "\n", "garbage\n", want[:-1] + "\n", f"{want}\n{want}\n", want.upper() + "\n"):
+                with self.subTest(repr(record)):
+                    (d / "ok-files-api.files.applied.sha256").write_text(record)
+                    self.assertEqual(lines(), [now, "none"])
         finally:
             shutil.rmtree(d)
 
