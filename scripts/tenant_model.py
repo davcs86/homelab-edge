@@ -74,8 +74,11 @@ def _subnet(label: str, value: str) -> ipaddress.IPv4Network:
 
 
 def _upper_half(label: str, what: str, address: str, subnet: ipaddress.IPv4Network) -> str:
-    if ipaddress.ip_address(address) not in _halves(subnet)[1]:
+    ip = ipaddress.ip_address(address)
+    if ip not in _halves(subnet)[1]:
         raise TenantError(label, f"{what}: address {address} is not in the upper half of {subnet}")
+    if ip == subnet.broadcast_address:
+        raise TenantError(label, f"{what}: address {address} is the broadcast address of {subnet}")
     return address
 
 
@@ -172,8 +175,6 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             if like not in vars.get("ratelimit", {}):
                 raise fail(f"route {rname}: rate limit {rl['name']} is like ratelimit.{like}, which the inventory lacks")
             rate_limits.append({"zone": f"{name}_{rl['name']}", "like": like, "methods": rl.get("methods", []), "paths": rl.get("paths", [])})
-        if len({z["zone"] for z in rate_limits}) != len(rate_limits):
-            raise fail(f"route {rname}: rate limit names repeat")
         hostname = f"{label}.{vars[reg['zone'] + '_zone']}"
         routes.append({"tenant": name, "name": rname, "zone": reg["zone"], "hostname": hostname, "host_port": reg["host_port"],
                        "kind": r.get("kind", "proxy"), "path": r.get("path"), "body_limit": r.get("body_limit"),
@@ -221,6 +222,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         addresses = {}
         if "default" in s.get("addresses", {}):
             addresses["default"] = _upper_half(name, where, s["addresses"]["default"], subnet)
+            other = next((x["key"] for x in services if x["addresses"].get("default") == addresses["default"]), None)
+            if other:
+                raise fail(f"address {addresses['default']} is claimed by both service {other} and service {skey}")
         svc_links = []
         for pname, link in links.items():
             if provides[pname]["service"] == skey:
@@ -343,9 +347,18 @@ def _check_collisions(built: list[dict], links: list[dict]) -> None:
             if net.overlaps(other):
                 raise TenantError(label, f"subnet {net} overlaps the subnet of {other_label} ({other})")
         networks.append((label, net))
-    ports, hostnames = {}, {}
+    ports, hostnames, zones, keys = {}, {}, {}, {}
     for b in built:
         name = b["tenant"]["name"]
+        claimed = list(b["tenant"]["secret_keys"].values()) + [f"{k}_pbkdf2" for k in b["oidc_pairs"]]
+        for key in claimed:
+            if key in keys:
+                raise TenantError(name, f"SOPS key {key} is already claimed by {keys[key]}")
+            keys[key] = name
+        for zone in (z["zone"] for r in b["routes"] for z in r["rate_limits"]):
+            if zone in zones:
+                raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
+            zones[zone] = name
         for r in b["routes"]:
             if r["host_port"] in ports:
                 raise TenantError(name, f"host port {r['host_port']} is already used by {ports[r['host_port']]}")

@@ -23,7 +23,7 @@ PLATFORM = {
                   "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
 }
 VARS = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
-M = tenant_model.build(VARS, FIXTURES)
+M = None  # built in FixtureModel.setUpClass, so a build failure fails tests, not the import
 PEM = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
 SECRETS = {
     "ok_admin_login": "owner.name", "ok_internal_api_token": "t" * 40, "authelia_client_secret_ok": "c" * 40,
@@ -32,8 +32,8 @@ SECRETS = {
 }
 
 
-def tenant(name, model=M):
-    return next(t for t in model["tenants"] if t["name"] == name)
+def tenant(name):
+    return next(t for t in M["tenants"] if t["name"] == name)
 
 
 def route(t, name):
@@ -64,7 +64,14 @@ def render_with(name="ok", **overrides):
     return tenant_model.render(tenant(name), {**SECRETS, **overrides}, VARS)
 
 
-class Model(unittest.TestCase):
+class FixtureModel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global M
+        M = tenant_model.build(VARS, FIXTURES)
+
+
+class Model(FixtureModel):
     def test_builds_the_fixture_model(self):
         m = tenant_model.build(VARS, FIXTURES)
         self.assertEqual([t["name"] for t in m["tenants"]], ["ok", "ok-mcp", "ok-files"])
@@ -206,6 +213,47 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"172\.16\.201\.50.*upper half"):
             build_with(registry_edit=link_low)
 
+    def test_rate_limit_zones_are_unique_across_the_model(self):  # EDGE-12
+        def second_route(m):
+            m["routes"]["api"] = {"service": "api", "port": 9210, "rate_limits": [{"name": "login"}]}
+            m["routes"]["ui"]["rate_limits"].append({"name": "login"})
+
+        def registry(v):
+            v["edge_tenants"][0]["routes"]["api"] = {"zone": "public", "label": "ok-api", "host_port": 9313}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_login .* ok\b"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "login"}))
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_login .* ok\b"):
+            build_with(manifest_edit=second_route, registry_edit=registry)
+
+    def test_a_sops_key_has_one_owner(self):
+        def clash(m):
+            m["secrets"]["files_senders"] = {"source": "owner"}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: SOPS key ok_files_senders is already claimed by ok\b"):
+            build_with(manifest_edit=clash)
+        for key in ("ok_files_app_key_a", "ok_files_smtp_tls_ca_key", "authelia_client_secret_ok_pbkdf2", "ok_internal_api_token"):
+            with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, f"SOPS key {key} .*claimed by ok\\b"):
+                build_with(registry_edit=lambda v, key=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=key))
+
+    def test_fixed_addresses_are_usable_and_unique(self):
+        def broadcast(m):
+            m["services"]["api"]["addresses"]["default"] = "172.16.201.47"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.47 is the broadcast address"):
+            build_with("ok-files", manifest_edit=broadcast)
+
+        def link_broadcast(v):
+            v["edge_links"][0]["address"] = "172.16.201.63"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: .*172\.16\.201\.63 is the broadcast address"):
+            build_with(registry_edit=link_broadcast)
+
+        def twin(m):
+            m["services"]["worker"] = {"image": "api", "mem_limit": "32m", "addresses": {"default": "172.16.201.42"}}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: .*172\.16\.201\.42 .*api.*worker"):
+            build_with("ok-files", manifest_edit=twin)
+
+    def test_provides_cannot_be_named_default(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: provides"):
+            build_with("ok-files", manifest_edit=lambda m: m["provides"].update(default={"service": "api", "port": 1}))
+
     def test_unpinned_or_foreign_image_is_refused(self):
         for value in ("ghcr.io/example/ok-api:latest", "ghcr.io/example/other@sha256:" + "1" * 64):
             with self.subTest(value), self.assertRaisesRegex(tenant_model.TenantError, "^ok: image api"):
@@ -220,7 +268,7 @@ class Refusals(unittest.TestCase):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
 
 
-class Render(unittest.TestCase):
+class Render(FixtureModel):
     def test_env_values(self):
         env = render_with()["env"]
         self.assertEqual(env["ok-api"], {"ADMIN_USERNAME": "owner.name", "INTERNAL_API_TOKEN": "t" * 40,
@@ -242,7 +290,7 @@ class Render(unittest.TestCase):
                 render_with(ok_internal_api_token=bad + "x" * 40)
             self.assertNotIn(bad, str(e.exception))
 
-    def test_json_env_matches_ansible_tojson(self):
+    def test_json_env_is_compact_and_quote_safe(self):
         t = copy.deepcopy(tenant("ok-mcp"))
         t["services"][0]["env"]["X"] = {"json": {"a": "x'y"}}
         env = tenant_model.render(t, SECRETS, VARS)["env"]["ok-mcp-app"]

@@ -57,7 +57,7 @@
     },
     "provides": {
       "type": "object",
-      "propertyNames": {"$ref": "#/$defs/key"},
+      "propertyNames": {"$ref": "#/$defs/key", "not": {"const": "default"}},
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
