@@ -21,21 +21,24 @@ import scratch_checkout  # noqa: E402
 import test_env  # noqa: E402
 
 # A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
-# paths ({{ edge_root }}/tenants/<n>/compose.yml) and the playbooks' own group_vars are not the instance's.
+# paths (/opt/edge/…, {{ edge_root }}/…) and the playbooks' own group_vars are not the instance's.
+ON_EDGE = r"(?<!edge/)(?<!\}\}/)"
 FORBIDDEN = {
     "old inventory": r"inventories/prod",
     "instance path": r"(?<![\w-])instance/(?:inventory|secrets|tenants|policy|docs|\.sops\.yaml)",
-    "SOPS file": r"(?<![\w.}-])secrets/[\w-]+\.(?:sops\.yaml|md)",
+    "SOPS file": ON_EDGE + r"(?<![\w.}-])secrets/[\w-]+\.(?:sops\.yaml|md)",
     "climb into the instance": r"\.\./(?:secrets|tenants|policy|inventor|\.sops\.yaml)",
     "SOPS config": r"(?:[\"'`]|--config\s+)\.sops\.yaml",
-    "manifest or registry": r"(?<![\w.}-])tenants/(?:[\w<>*{}.-]+/manifest\.yml|registry\.yml)",
-    "policy": r"(?<![\w.}-])policy/[\w.-]+\.hujson",
+    "manifest or registry": ON_EDGE + r"(?<![\w.}-])tenants/(?:[\w<>*{}.-]+/manifest\.yml|registry\.yml)",
+    "policy": ON_EDGE + r"(?<![\w.}-])policy/[\w.-]+\.hujson",
     "inventory group_vars": r"(?<!playbooks/)group_vars/(?:all|apps)/[\w-]+\.ya?ml",
     "known_hosts": r"(?:inventory|prod)/known_hosts",
-    # pathlib's / anywhere; a comma only inside a join( or Path( call, where it is a path and not a tuple of names
-    "quoted components": r"[\"'](?:instance|inventories|secrets|policy)[\"']\s*/\s*[\"'][\w.-]+[\"']"
-                         r"|(?:join|Path)\([^)]*[\"'](?:instance|inventories|secrets|policy)[\"']\s*,\s*[\"'][\w.-]+[\"']"
-                         r"|[\"']tenants[\"']\s*[/,]\s*[\"']registry\.yml[\"']",
+    # pathlib's / anywhere; a comma only inside a join(, joinpath( or Path( call, where it is a path and not a tuple of names
+    "quoted components": r"[\"']instance[\"']\s*\)?\s*/"
+                         r"|[\"'](?:inventories|secrets|policy)[\"']\s*\)?\s*/\s*[\"'][\w.-]+[\"']"
+                         r"|(?:join|Path)\([^)]*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']\s*,"
+                         r"|joinpath\(\s*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']"
+                         r"|[\"']tenants[\"']\s*\)?\s*[/,][^\n]*[\"'](?:manifest|registry)\.yml[\"']",
 }
 # Markdown is prose; only its commands are checked: fenced code blocks, and inline code that starts with a command.
 COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|test|awk|grep|cat)\b")
@@ -61,6 +64,27 @@ def tracked_files():
 
 def forbidden(text):
     return [f"{name}: {m.group(0)}" for name, pattern in FORBIDDEN.items() for m in re.finditer(pattern, text)]
+
+
+SITE_MODEL_INPUT = "'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}"  # site.yml hands the model its inputs
+REGISTRY_KEY = (re.compile(r"^\s*(?:-\s+)?[\"']?edge_(?:tenants|links)[\"']?\s*:", re.M),  # a block key, quoted or not
+                re.compile(r"[{,]\s*[\"']?edge_(?:tenants|links)[\"']?\s*:"))  # a key in a flow mapping or JSON
+REGISTRY_ASSIGN = (re.compile(r"\bedge_(?:tenants|links)="),  # k=v, as set_fact or -e take it
+                   re.compile(r"(?:\s-e\s*|--extra-vars[ =])[^\n]*\bedge_(?:tenants|links)\b"))  # -e on one line
+EXTRA_FILE = re.compile(r"(?:\s-e\s*|--extra-vars[ =])[\"']?@")
+
+
+def registry_definitions(rel, text):
+    """edge_tenants or edge_links defined in a file. Python's dict literals are the model's inputs, not Ansible variables,
+    so a .py file is checked only for the k=v and one-line -e forms (tenant_test_vars.py's -e @FILE holds only the model);
+    site.yml's line handing the model its inputs is spared."""
+    if rel == "playbooks/site.yml":
+        text = "\n".join(ln for ln in text.splitlines() if ln.strip() != SITE_MODEL_INPUT)
+    patterns = REGISTRY_ASSIGN if rel.endswith(".py") else REGISTRY_KEY + REGISTRY_ASSIGN
+    hits = [m.group(0).strip() for rx in patterns for m in rx.finditer(text)]
+    if not rel.endswith(".py") and EXTRA_FILE.search(text) and re.search(r"\bedge_(?:tenants|links)\b", text):
+        hits.append("an -e @file beside a mention of edge_tenants or edge_links")
+    return hits
 
 
 def commands(markdown):
@@ -118,8 +142,6 @@ class Paths(unittest.TestCase):
     def test_only_the_registry_defines_edge_tenants_and_edge_links(self):
         """The registry reaches the plays through include_vars, which outranks inventory, role and play vars: any other
         definition would be silently overridden, or override it from -e. The fixture registry feeds the model in Python only."""
-        key = re.compile(r"^\s*(?:-\s+)?edge_(?:tenants|links)\s*:", re.M)  # a YAML key: inventory, vars, set_fact
-        extra = re.compile(r"(?:\s-e\s|--extra-vars).*\bedge_(?:tenants|links)\b")
         allowed = {str(instance.registry_file().relative_to(ROOT)), "scripts/instance-paths-test.py"}
         offenders = []
         for rel in tracked_files():
@@ -127,13 +149,22 @@ class Paths(unittest.TestCase):
                 continue
             path = ROOT / rel
             if path.is_file() and not path.is_symlink():
-                text = path.read_text(errors="replace")
-                offenders += [f"{rel}: {m.group(0).strip()}" for rx in (key, extra) for m in rx.finditer(text)]
+                offenders += [f"{rel}: {hit}" for hit in registry_definitions(rel, path.read_text(errors="replace"))]
         self.assertEqual(offenders, [])
-        for sample in ("edge_tenants: []\n", "  - edge_links: x\n", "      edge_tenants: \"{{ x }}\"\n"):
-            self.assertTrue(key.search(sample), sample)
-        self.assertTrue(extra.search("ansible-playbook playbooks/site.yml -e '{\"edge_links\": []}'"))
-        self.assertFalse(key.search("                        'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}\n"))
+
+    def test_the_registry_patterns_catch_each_form(self):
+        for text in ("edge_tenants: []\n", "  - edge_links: x\n", "      edge_tenants: \"{{ x }}\"\n", '{"edge_tenants": []}\n',
+                     "  \"edge_links\": []\n", "  ansible.builtin.set_fact: {edge_tenants: []}\n", "  vars: {edge_links: []}\n",
+                     "  ansible.builtin.set_fact: edge_links=[]\n", "ansible-playbook site.yml -e '{\"edge_links\": []}'\n",
+                     "jq -n '{edge_tenants: []}' > x.json\nansible-playbook site.yml -e @x.json\n"):
+            with self.subTest(text):
+                self.assertTrue(registry_definitions("roles/x/tasks/main.yml", text))
+        site = (ROOT / "playbooks/site.yml").read_text()
+        self.assertIn(SITE_MODEL_INPUT, site)
+        self.assertEqual(registry_definitions("playbooks/site.yml", site), [])
+        self.assertTrue(registry_definitions("roles/x/tasks/main.yml", "  " + SITE_MODEL_INPUT + "\n"))  # only site.yml's line
+        self.assertEqual(registry_definitions("x.yml", "edge_tenant_model: \"{{ x }}\"\nansible-playbook p.yml -e @vars.json\n"), [])
+        self.assertEqual(registry_definitions("scripts/x.py", 'build({"edge_tenants": [], "edge_links": []}, root)\n'), [])
 
     def test_no_command_in_the_docs_names_a_path_the_move_broke(self):
         offenders = []
@@ -148,13 +179,15 @@ class Paths(unittest.TestCase):
                      "policy/policy.hujson", "group_vars/all/generated.yml", "group_vars/apps/main.yml",
                      "inventory/known_hosts", "instance/secrets/edge.sops.yaml", "../tenants/x",
                      '"$GITHUB_WORKSPACE/secrets/edge.sops.yaml"', "$ROOT/policy/policy.hujson",
-                     'ROOT / "secrets" / "edge.sops.yaml"', 'os.path.join("instance", "tenants")', 'root / "tenants" / "registry.yml"'):
+                     'ROOT / "secrets" / "edge.sops.yaml"', 'os.path.join("instance", "tenants")', 'root / "tenants" / "registry.yml"',
+                     'ROOT / "instance" / name', 'Path("tenants") / name / "manifest.yml"', 'root.joinpath("secrets", name)'):
             with self.subTest(text):
                 self.assertTrue(forbidden(text))
         for text in ("{{ edge_root }}/tenants/{{ t.name }}/compose.yml", "/opt/edge/tenants/ok/compose.yml", 'f"tenants/{name}"',
                      "playbooks/group_vars/all/versions.yml", "{{ inventory_dir }}/known_hosts", "*.sops.yaml",
                      "path_regex: secrets/.*\\.sops\\.yaml$", "{{ instance_secrets_dir }}/edge.sops.yaml",
-                     'self.edge / "tenants" / name', '"$EDGE_SECRETS_DIR/edge.sops.yaml"', 'for section in ("secrets", "settings"):'):
+                     'self.edge / "tenants" / name', '"$EDGE_SECRETS_DIR/edge.sops.yaml"', 'for section in ("secrets", "settings"):',
+                     "/opt/edge/secrets/edge.sops.yaml", "{{ edge_root }}/secrets/backup.sops.yaml", "/opt/edge/policy/policy.hujson"):
             with self.subTest(text):
                 self.assertFalse(forbidden(text))
         doc = "Run `sops set secrets/edge.sops.yaml x` or\n```\ncd x && sops set instance/secrets/edge.sops.yaml x\n```\n`secrets/` is prose\n"
