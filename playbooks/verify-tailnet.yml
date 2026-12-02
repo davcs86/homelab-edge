@@ -1,4 +1,7 @@
 ---
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Verify tailnet behaviour
   hosts: edge
   become: true

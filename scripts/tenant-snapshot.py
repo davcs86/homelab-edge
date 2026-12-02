@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Captures what the tree renders for tenants (env files, Caddy handles, Gatus endpoints, OIDC clients, SSO groups,
-private names, backup lines, compose services) from the prod inventory and fake secrets, and diffs two captures.
+private names, backup lines, compose services) from the instance's inventory and fake secrets, and diffs two captures.
 
   tenant-snapshot.py capture <out.json>
   tenant-snapshot.py diff <before.json> <after.json> [--allow <renames.yml>]
@@ -19,6 +19,7 @@ import jinja2.nativetypes
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import tenant_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +49,7 @@ def fake_secrets() -> FakeSecrets:
         if isinstance(value, list):
             return [leaf(v, f"{path}[{i}]") for i, v in enumerate(value)]
         return f"{fake(path)}@example.com" if "." in path else fake(path)
-    doc = yaml.safe_load((ROOT / "secrets/edge.sops.yaml").read_text())
+    doc = yaml.safe_load((instance.secrets_dir() / "edge.sops.yaml").read_text())
     return FakeSecrets({k: leaf(v, k) for k, v in doc.items() if k != "sops"})
 
 
@@ -86,8 +87,8 @@ def environments(ctx: dict):
 
 
 def context():
-    raw = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-    model = tenant_model.build(raw, ROOT)
+    raw = tenant_model.load_vars(*instance.edge_vars_files())
+    model = tenant_model.build(raw, instance.instance_dir())
     # Deploy sets staging_vm_ips from headscale; a placeholder makes the staging guard's position part of the capture.
     ctx = {**raw, "ansible_managed": "tenant-snapshot", "staging_vm_ips": ["192.0.2.10"], "edge_secrets": fake_secrets(),
            "edge_tenant_model": model}

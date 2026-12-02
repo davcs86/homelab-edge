@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import tenant_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +24,7 @@ FIXTURE_REGISTRY = ROOT / "scripts/tenant-fixtures/registry.yml"
 
 
 def with_model(vars: dict, registry: Path | None = None) -> dict:
-    root = ROOT
+    root = instance.instance_dir()
     if registry is not None:
         vars = {**vars, **yaml.safe_load(Path(registry).read_text())}
         root = Path(registry).parent
@@ -35,8 +36,8 @@ def with_fixtures_beside_real(vars: dict, registry: Path) -> dict:
     d = Path(tempfile.mkdtemp())
     try:
         shutil.copytree(Path(registry).parent, d, dirs_exist_ok=True)
-        if (ROOT / "tenants").is_dir():
-            shutil.copytree(ROOT / "tenants", d / "tenants", dirs_exist_ok=True)
+        if instance.tenants_dir().is_dir():
+            shutil.copytree(instance.tenants_dir(), d / "tenants", dirs_exist_ok=True)
         fixture = yaml.safe_load(Path(registry).read_text())
         merged = {**vars, **fixture, **{k: (vars.get(k) or []) + (fixture.get(k) or []) for k in ("edge_tenants", "edge_links")}}
         return {**merged, "edge_tenant_model": tenant_model.build(merged, d)}
@@ -71,7 +72,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.beside_real and not args.registry:
         ap.error("--beside-real needs a registry file")
-    v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+    v = tenant_model.load_vars(*instance.edge_vars_files())
     built = with_fixtures_beside_real(v, Path(args.registry)) if args.beside_real else with_model(
         v, Path(args.registry) if args.registry else None)
     model = built["edge_tenant_model"]

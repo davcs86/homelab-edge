@@ -36,13 +36,13 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
 1. **Gate key.** On your laptop: `ssh-keygen -t ed25519 -N '' -C gha-deploy-xstockstrat-<env> -f gate-<env>`. The private half
    becomes the app repo's `DEPLOY_SSH_KEY` for that environment (section 3); delete the local copy afterwards. Add the public half
    to SOPS in a PR (CI fails until both environments' keys are there):
-   `sops set secrets/edge.sops.yaml '["app_gate_xstockstrat_<env>_public_key"]' "\"$(cat gate-<env>.pub)\""`.
+   `sops set instance/secrets/edge.sops.yaml '["app_gate_xstockstrat_<env>_public_key"]' "\"$(cat gate-<env>.pub)\""`.
 2. **VM.** On the PVE host: `python3 pve-setup.py vm-template` once (a Debian 13 `genericcloud` image and its published SHA-256,
    cloud-init user of your choice, your key), then `vm-create`: name `xstockstrat-staging` (or `xstockstrat`), **4** cores,
    **8192** MiB, disk **40G**, start at boot. The template's CPU type must be `host` (`qm config <id> | grep ^cpu`): the `kvm64`
    default lacks x86-64-v2 and NumPy 2.4 (indicators, analysis, ingest) will not import. For a template or VM made without it:
    `qm set <id> --cpu host`, then `qm shutdown <id> && qm start <id>` (a guest reboot does not apply it).
-3. **Host key.** The playbook pins it under the VM's name in `inventories/prod/known_hosts`. Read it on the VM's console
+3. **Host key.** The playbook pins it under the VM's name in `instance/inventory/known_hosts`. Read it on the VM's console
    (`qm terminal <id>`): `cat /etc/ssh/ssh_host_ed25519_key.pub` and `ssh-keygen -lf` of it; add the line
    `xstockstrat-staging <key>` to `known_hosts` in a PR.
 4. **Bootstrap** (once, from an admin machine with the SOPS key, over the LAN): mint a one-hour key with
@@ -70,7 +70,7 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
 ## 2. Tailnet side (this repo)
 
 - The VM's tailnet hostname follows its tag, and a new workload needs its own tag and grants (`docs/runbooks/onboard-service.md`).
-- `policy/policy.hujson` needs `{"src": ["tag:ci"], "dst": ["tag:<workload>"], "ip": ["tcp:22"]}` plus a test that `tag:ci` reaches `<workload>:22` and nothing else.
+- `instance/policy/policy.hujson` needs `{"src": ["tag:ci"], "dst": ["tag:<workload>"], "ip": ["tcp:22"]}` plus a test that `tag:ci` reaches `<workload>:22` and nothing else.
   Both `tag:xstockstrat` and `tag:xstockstrat-staging` have it.
 - A reusable, ephemeral key that outlives one job: on the edge, `sudo docker compose -f /opt/edge/compose.yml exec -T headscale headscale preauthkeys create --tags tag:ci --reusable --ephemeral --expiration 2160h` (90 days). The `node-admin` workflow's 24 h key is for this repo's own CI. Put the key in the GitHub secret `TS_AUTHKEY` and its expiry date in the variable `TS_AUTHKEY_EXPIRES`; do not commit it.
 - One shared `tag:ci` key means every app repo holding it can join as `tag:ci`. The SSH key is per app and forced to one gate, so the key alone reaches nothing, but rotate it if any repo is compromised.
@@ -150,7 +150,7 @@ Extra inputs per environment, both in GitHub (environment secret) and 1Password 
 
 Create `mtls-ca` with the other four items: one missing item sends every secret to the GitHub fallback.
 
-- `DB_PASSWORD` is the role's SOPS value, `sops decrypt --extract '["db_role_xstockstrat_<env>_password"]' secrets/edge.sops.yaml`.
+- `DB_PASSWORD` is the role's SOPS value, `sops decrypt --extract '["db_role_xstockstrat_<env>_password"]' instance/secrets/edge.sops.yaml`.
   It must be URL- and dotenv-safe: no `$`, `@`, `:`, `/` or `#` (hex is).
 - `APP_URL` is `https://xstockstrat.public.natanddavehouse.com` (production) or `https://xstockstrat-staging.public.natanddavehouse.com`
   (staging), the edge name and not the VM's node name. `AGENT_PUBLIC_URL` and `UI_BASE_URL` are derived from it; do not set them.
@@ -169,7 +169,7 @@ checks only that both ports answer; to prove the role can log in, run from the V
 
 ```sh
 read -rs PGPASSWORD && export PGPASSWORD   # the role password, typed, not on the command line
-img='<db_probe_image from inventories/prod/group_vars/all/versions.yml>'
+img='<db_probe_image from versions.yml>'
 docker network create dbprobe
 for port in 5432 6432; do
   docker run --rm --network dbprobe -e PGPASSWORD "$img" \

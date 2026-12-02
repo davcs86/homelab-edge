@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders roles/stack/templates/gatus-config.yaml.j2 with the prod group_vars and checks the endpoint set, URLs and alerts."""
+"""Renders roles/stack/templates/gatus-config.yaml.j2 with the instance's group_vars and checks the endpoint set, URLs and alerts."""
 import json
 import subprocess
 import sys
@@ -9,15 +9,15 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import instance
 import tenant_test_vars
 
 ROOT = Path(__file__).resolve().parent.parent
-VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 
 
 def load_vars():
     raw = {}
-    for f in sorted(VARS_DIR.glob("*.yml")):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     resolved = dict(raw)
@@ -254,7 +254,7 @@ class Gatus(unittest.TestCase):
             self.assertEqual(e["alerts"], [{"type": "ntfy"}], name)
 
     def test_probed_ports_are_ones_the_edge_may_reach_on_both_tags(self):
-        policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(ROOT / "policy/policy.hujson")],
+        policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(instance.policy_file())],
                                            capture_output=True, text=True, check=True).stdout)
         accepted = {a for t in policy["tests"] if t["src"] == "tag:edge" for a in t["accept"]}
         for tag in ("tag:xstockstrat", "tag:xstockstrat-staging"):

@@ -3,8 +3,10 @@
 # TENANT_JSON and DIGESTS are data: parsed and checked, never evaluated. The digest lookup supports ghcr.io only.
 set -euo pipefail
 
-versions=inventories/prod/group_vars/all/versions.yml
-docs=docs/versions.md
+# shellcheck source=scripts/instance.sh
+. "$(dirname "$0")/instance.sh"
+versions="$EDGE_TENANT_VERSIONS"
+docs="$EDGE_TENANT_VERSIONS_DOC"
 
 tenant_re='^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
 source_re='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$'
@@ -132,7 +134,7 @@ pinned_digest() {
 if [ "${#names[@]}" = 1 ]; then
   REVISION="${revision[0]}"
 else
-  # An unchanged image prints no revision, so its pinned commit is read from docs/versions.md.
+  # An unchanged image prints no revision, so its pinned commit is read from the instance's docs/tenant-versions.md.
   full=""
   for i in "${!names[@]}"; do
     revision[i]="${revision[i]:-$(pinned_commit "${pins[i]}")}"

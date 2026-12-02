@@ -43,7 +43,7 @@ JOB_PREFIX = "pve-setup-"
 USER_COMMENT = "created by pve-setup"
 
 NODE_NAME = "pve"  # Gatus probes tcp://pve.ts.<domain>:8006; the heartbeat endpoint is named for it
-TAILSCALE_VERSION = "1.98.10"  # keep in step with tailscale_package_version in inventories/prod/group_vars/all/versions.yml
+TAILSCALE_VERSION = "1.98.10"  # keep in step with tailscale_package_version in versions.yml
 ARC_MAX_BYTES = 3 * 2**30  # the guide's ZFS ARC cap (section 5.2)
 AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"  # a symlink into the cluster filesystem on Proxmox
 SSHD_CONFIG = "/etc/ssh/sshd_config"

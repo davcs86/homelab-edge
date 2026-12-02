@@ -30,7 +30,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
 import tenant_model  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 
 def _load(name, path):
@@ -47,7 +49,7 @@ REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
 PLATFORM = mt.PLATFORM
 FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
-STANDIN = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/versions.yml").read_text())["lldap_image"]
+STANDIN = yaml.safe_load(instance.core_versions().read_text())["lldap_image"]
 STANDIN_REPO = STANDIN.split("@")[0].rsplit(":", 1)[0]
 MISSING_DIGEST = STANDIN.split("@")[0] + "@sha256:" + "0" * 64
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
@@ -76,7 +78,7 @@ def can_be_root():
 
 def as_root(cmd, env):
     if os.geteuid() == 0:
-        return cmd, {**os.environ, **env}
+        return cmd, child_env(env)
     return ["sudo", "-n", "env", f"PATH={os.environ['PATH']}", *(f"{k}={v}" for k, v in env.items()), *cmd], None
 
 
@@ -146,7 +148,7 @@ def run_role(work: Path, edge_root: Path, model, fixture_values, env=None):
     vars_json.unlink(missing_ok=True)
     with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump(extra, f)
-    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
     play = [{"name": "Tenants", "hosts": "localhost", "gather_facts": False, "roles": ["tenant", "after"],
              "post_tasks": site["post_tasks"]}]
     (work / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
@@ -510,7 +512,7 @@ def run_retire(work: Path, edge_root, names, env=None):
 
 class RetireOrder(unittest.TestCase):
     def test_site_retires_departed_tenants_after_the_model_and_before_the_core_starts(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
         names = [t.get("name") for t in site["pre_tasks"]]
         at = names.index("Stop tenants that left the registry")
         self.assertLess(names.index("Tenant model"), at)
@@ -572,7 +574,7 @@ def run_preflight(work: Path, edge_root: Path, model, fixture_values):
     with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": fixture_values,
                    "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}, f)
-    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
     preflight = next(t for t in site["pre_tasks"] if t.get("name") == "Tenants new to this edge have usable secrets")
     play = [{"name": "Preflight", "hosts": "localhost", "gather_facts": False,
              "tasks": [preflight, {"name": "After", "ansible.builtin.debug": {"msg": AFTER_PREFLIGHT}}]}]
@@ -588,7 +590,7 @@ def run_preflight(work: Path, edge_root: Path, model, fixture_values):
 
 class PreflightOrder(unittest.TestCase):
     def test_site_checks_new_tenants_after_the_model_and_before_anything_changes(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
         names = [t.get("name") for t in site["pre_tasks"]]
         at = names.index("Tenants new to this edge have usable secrets")
         self.assertLess(names.index("Tenant model"), at)
@@ -861,8 +863,8 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
         with os.fdopen(os.open(d / "vars.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             json.dump({"tenant_inputs": mt.VARS, "fixture_root": str(d / "fixtures"), "control": JINJA,
                        "edge_secrets": FIXTURE_VALUES, "ansible_python_interpreter": sys.executable}, f)
-        env = {**os.environ, "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
-               "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+        env = child_env({"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
+                         "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         r = run(ansible_playbook(), "-c", "local", str(d / "play.yml"), "-e", f"@{d / 'vars.json'}", env=env, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((out / "control").read_text(), "42 yes ")  # a trusted var is a template
@@ -1012,8 +1014,8 @@ class Happybabytracker(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "happybabytracker")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "happybabytracker")
 
     def files(self, tenant=None, secrets=None):
         text, _ = snapshot.environments({})
@@ -1111,8 +1113,8 @@ class WebhooksMcp(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "webhooks-mcp")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "webhooks-mcp")
 
     def files(self):
         text, _ = snapshot.environments({})
@@ -1164,8 +1166,8 @@ class Commsgun(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "commsgun")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "commsgun")
         cls.fixture_values = mt.Commsgun().fixture_values()
 
     def files(self):

@@ -21,9 +21,12 @@ SCRIPT = ROOT / "scripts/init_secrets.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import core_secret_keys  # noqa: E402
 import init_secrets  # noqa: E402
+import instance  # noqa: E402
+import scratch_checkout  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
@@ -61,11 +64,12 @@ class FillMissing(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         key = self.tmp / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        (self.tmp / ".sops.yaml").write_text(yaml.safe_dump({"creation_rules": [
+        instance.sops_config(self.tmp).write_text(yaml.safe_dump({"creation_rules": [
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
-        (self.tmp / "secrets").mkdir()
-        self.env = {**os.environ, "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)}
-        self.file = "secrets/edge.sops.yaml"
+        # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
+        (self.tmp / instance.secrets_dir(Path())).mkdir()
+        self.env = child_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)})
+        self.file = str(instance.secrets_dir(Path()) / "edge.sops.yaml")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -122,7 +126,7 @@ class FillMissing(unittest.TestCase):
         token = self.read()["gatus_heartbeat_db_token"]
         self.assertNotIn(token, r.stdout + r.stderr)
         self.assertNotIn(token, (self.tmp / self.file).read_text())
-        self.assertEqual(sorted(p.name for p in (self.tmp / "secrets").iterdir()), ["edge.sops.yaml"])
+        self.assertEqual(sorted(p.name for p in (self.tmp / instance.secrets_dir(Path())).iterdir()), ["edge.sops.yaml"])
 
     def test_a_second_run_does_nothing_and_does_not_rewrite_the_file(self):
         self.write(OLD)
@@ -210,6 +214,68 @@ class FillMissing(unittest.TestCase):
         before = (self.tmp / self.file).read_bytes()
         self.assertNotEqual(self.fill().returncode, 0)
         self.assertEqual((self.tmp / self.file).read_bytes(), before)
+
+
+OPERATOR_ENV = {"DESEC_TOKEN": "desec-test-token", "HC_PING_URL": "https://hc.example.test/ping/x",
+                "ADMIN_CONSOLE_PASSWORD": "a" * 20, "NTFY_DAVID_PASSWORD": "n" * 20}
+
+
+@unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
+class InstanceLayout(unittest.TestCase):
+    """init-secrets' own steps, run as the workflow runs them (from the checkout's root, after the setup action) against
+    an instance at the default place and one outside the checkout, with a throwaway key: create, re-encrypt, clobber guard."""
+
+    def checkouts(self):
+        for outside in (False, True):
+            with self.subTest(outside=outside), tempfile.TemporaryDirectory() as d:
+                yield scratch_checkout.Checkout(Path(d), outside)
+
+    def step(self, co, name, **env):
+        step = scratch_checkout.workflow_step("init-secrets", name)
+        return subprocess.run(["bash", "-e", "-c", scratch_checkout.step_script(step)], cwd=co.root,
+                              env=co.env(**env), capture_output=True, text=True, check=False)
+
+    def test_generate_writes_the_instance_file_for_its_recipient_and_the_guard_then_refuses(self):
+        for co in self.checkouts():
+            r = self.step(co, "Refuse to clobber unless asked")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = self.step(co, "Generate and encrypt", **OPERATOR_ENV)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["edge.sops.yaml"])
+            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])  # found the instance's .sops.yaml
+            doc = co.read("edge.sops.yaml")
+            self.assertEqual(doc["desec_token"], OPERATOR_ENV["DESEC_TOKEN"])
+            self.assertNotIn(OPERATOR_ENV["DESEC_TOKEN"], co.secrets("edge.sops.yaml").read_text())
+            r = self.step(co, "Refuse to clobber unless asked")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} exists; re-run with overwrite", r.stdout)
+
+    def test_fill_missing_re_encrypts_the_instance_file_in_place(self):
+        for co in self.checkouts():
+            self.assertEqual(self.step(co, "Generate and encrypt", **OPERATOR_ENV).returncode, 0)
+            before = co.read("edge.sops.yaml")
+            # Run from the checkout's root, as the runbooks write it: unset needs no creation rule.
+            co.sops("unset", str(co.secrets("edge.sops.yaml")), '["gatus_heartbeat_db_token"]')
+            self.assertNotIn("gatus_heartbeat_db_token", co.read("edge.sops.yaml"))
+            r = self.step(co, "Add the missing generated credentials")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("added gatus_heartbeat_db_token", r.stdout)
+            after = co.read("edge.sops.yaml")
+            self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_db_token"},
+                             {k: v for k, v in before.items() if k != "gatus_heartbeat_db_token"})
+            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])
+
+    def test_fill_missing_refuses_a_missing_file(self):
+        for co in self.checkouts():
+            r = self.step(co, "Add the missing generated credentials")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} does not exist", r.stdout)
+
+    def test_sops_from_the_checkout_root_finds_no_rule_for_the_instance(self):  # the trap init_secrets.py avoids
+        for co in self.checkouts():
+            r = co.sops("encrypt", "--filename-override", str(co.secrets("x.sops.yaml")), "/dev/stdin", stdin="a: 1\n", check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("creation rules", r.stderr)
 
 
 class RequireSops(unittest.TestCase):
@@ -397,7 +463,7 @@ class SmtpTls(unittest.TestCase):
     def test_the_set_is_the_commsgun_manifests_and_its_name_is_the_notifiers(self):
         self.assertEqual(init_secrets.tenant_tls_keys("commsgun_smtp_tls"), SMTP_TLS)
         self.assertEqual(init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"], SMTP_SERVER_NAME)
-        sso_smtp = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        sso_smtp = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())["sso_smtp"]
         self.assertEqual(sso_smtp["tls_server_name"], SMTP_SERVER_NAME)
 
     def test_fill_missing_creates_the_smtp_tls_set_whole(self):
@@ -443,7 +509,7 @@ class SmtpTls(unittest.TestCase):
         self.assertIn("for base, name in TENANT_TLS_SETS.items() for k, v in tls_set_pki(base, name).items()}", SCRIPT.read_text())
 
 
-FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()),
                                             tenant_test_vars.FIXTURE_REGISTRY)["edge_tenant_model"]
 FIXTURE_TLS = [f"ok_files_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS]
 FIXTURE_GENERATED = ["ok_internal_api_token", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]

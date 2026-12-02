@@ -305,9 +305,10 @@ class TenantError(Exception):
         self.message = message
 
 
-def load_vars(vars_dir: Path) -> dict:
+def load_vars(*sources: Path) -> dict:
+    """Variables from each source in turn: a file, or a directory's *.yml in name order (an inventory's group_vars)."""
     raw = {}
-    for f in sorted(Path(vars_dir).glob("*.yml")):
+    for f in (f for s in map(Path, sources) for f in (sorted(s.glob("*.yml")) if s.is_dir() else [s])):
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     resolved = dict(raw)
@@ -1080,11 +1081,11 @@ def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="bump-matrix: print the bump workflow's matrix for the prod registry as one line of JSON")
+    ap = argparse.ArgumentParser(description="bump-matrix: print the bump workflow's matrix for the instance's registry as one line of JSON")
     ap.add_argument("command", choices=["bump-matrix"])
     ap.parse_args()
-    root = SCHEMAS.parent
+    import instance
     try:
-        print(json.dumps(bump_matrix(load_vars(root / "inventories/prod/group_vars/all"), root), separators=(",", ":")))
+        print(json.dumps(bump_matrix(load_vars(*instance.edge_vars_files()), instance.instance_dir()), separators=(",", ":")))
     except TenantError as e:
         sys.exit(str(e))

@@ -7,10 +7,12 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,6 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
+import instance  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 WF = ROOT / ".github/workflows/bump-tenants.yml"
 VAR = "webhooks_mcp_image"
@@ -117,8 +121,8 @@ class Edits(unittest.TestCase):
 
 class RepoFiles(unittest.TestCase):
     def test_the_real_docs_and_versions_files_are_accepted_by_the_edits(self):
-        docs = (ROOT / "docs/versions.md").read_text()
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
+        docs = instance.tenant_versions_doc().read_text()
+        versions = instance.tenant_versions().read_text()
         old = bump.current_pin(versions, VAR, IMAGE)
         self.assertNotEqual(bump.replace_docs_row(docs, VAR, IMAGE, NEW, REV, "2026-12-01"), docs)
         self.assertIn(NEW, bump.replace_pin(versions, VAR, IMAGE, NEW))
@@ -238,22 +242,29 @@ class Cli(unittest.TestCase):
 
     def run_cli(self, *extra, reg=None, env=True):
         argv = ["--var", VAR, "--image", IMAGE, "--versions", str(self.v), "--docs", str(self.d), *extra]
-        old = dict(os.environ)
-        if env:
-            os.environ["GITHUB_OUTPUT"] = str(self.out)
-        else:
-            os.environ.pop("GITHUB_OUTPUT", None)
         out, err = io.StringIO(), io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
-        finally:
-            os.environ.clear()
-            os.environ.update(old)
+        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
+            if env:
+                os.environ["GITHUB_OUTPUT"] = str(self.out)
+            else:
+                os.environ.pop("GITHUB_OUTPUT", None)
+            rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
         return rc, out.getvalue(), err.getvalue()
 
     def outputs(self):
         return dict(l.split("=", 1) for l in self.out.read_text().splitlines()) if self.out.exists() else {}
+
+    def test_the_defaults_are_the_instance_tenant_pin_file_and_its_docs(self):
+        inst = self.tmp / "inst"
+        for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("GITHUB_OUTPUT", None)
+            rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
+        self.assertEqual(rc, 0)
+        self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
+        self.assertIn(f"`{IMAGE}@{NEW[:15]}…`", instance.tenant_versions_doc(inst).read_text())
 
     def test_up_to_date_changes_nothing(self):
         self.v.write_text(VERSIONS.replace(OLD, NEW))
@@ -393,7 +404,9 @@ class Workflow(unittest.TestCase):
 
     def test_every_action_is_pinned_to_a_full_sha_with_its_version_as_in_ci(self):
         uses = re.findall(r"uses:\s*(\S+)\s+#\s*(\S+)", WF.read_text())
-        self.assertEqual(len(uses), len(re.findall(r"uses:", WF.read_text())))
+        local = re.findall(r"uses:\s*\./", WF.read_text())  # this repository's own actions carry no pin
+        self.assertEqual(local, ["uses: ./"] * 2)
+        self.assertEqual(len(uses) + len(local), len(re.findall(r"uses:", WF.read_text())))
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         for action, version in uses:
             self.assertRegex(action, r"^[\w./-]+@[0-9a-f]{40}$")
@@ -408,7 +421,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(script_step()["run"], "scripts/bump-tenant.sh")
         self.assertEqual(script_step()["env"], {"TENANT_JSON": "${{ toJSON(matrix) }}", "DIGESTS": "${{ inputs.digests }}",
                                                 "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
-        self.assertEqual([s.get("uses", s.get("run")) for s in bump_job()["steps"]][1:], ["scripts/bump-tenant.sh"])
+        self.assertEqual([s.get("uses", s.get("run")) for s in bump_job()["steps"]][1:], ["./.github/actions/instance", "scripts/bump-tenant.sh"])
+        self.assertIn("./.github/actions/instance", [s.get("uses") for s in jobs()["matrix"]["steps"]])  # the instance, resolved once
 
     def test_every_run_step_sets_shell_bash_so_pipefail_holds(self):
         steps = [s for job in jobs().values() for s in job["steps"] if "run" in s]
@@ -427,7 +441,7 @@ def run_matrix_step(tenant="", digests=""):
         Path(d, "python3").chmod(0o755)
         out = Path(d, "out")
         out.write_text("")
-        env = {"PATH": f"{d}:{os.environ['PATH']}", "TENANT": tenant, "DIGESTS": digests, "GITHUB_OUTPUT": str(out)}
+        env = child_env({"PATH": f"{d}:{os.environ['PATH']}", "TENANT": tenant, "DIGESTS": digests, "GITHUB_OUTPUT": str(out)})
         r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", matrix_step()["run"]], cwd=ROOT, env=env,
                            capture_output=True, text=True, check=False)
         return r, out.read_text()
@@ -537,8 +551,8 @@ APPS = (App("commsgun", "145add0"), App("happybabytracker", "f66ecae"))
 
 class PairPins(unittest.TestCase):
     def test_each_pin_line_and_docs_row_has_the_shape_the_bump_script_edits(self):
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
-        docs = (ROOT / "docs/versions.md").read_text()
+        versions = instance.tenant_versions().read_text()
+        docs = instance.tenant_versions_doc().read_text()
         for a in APPS:
             for var, img in ((a.api_var, a.api_img), (a.ui_var, a.ui_img)):
                 self.assertEqual(len(re.findall(rf'^{var}: ".*@(sha256:[0-9a-f]{{64}})"$', versions, re.M)), 1, var)
@@ -559,7 +573,9 @@ spec.loader.exec_module(tests)
 routes = {(m, u): (s, h, b.encode() if isinstance(b, str) else b) for m, u, s, h, b in json.load(open(os.environ["FAKE_ROUTES"]))}
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"cmd": "bump_image_pin.py", "argv": sys.argv[1:]}) + "\\n")
-rc = tests.bump.main(sys.argv[1:], fetch=tests.FakeRegistry(routes), today="2026-12-02")
+files = json.loads(os.environ.get("FAKE_PIN_FILES", "null"))  # the old workflows' layout, where they staged their pins
+argv = sys.argv[1:] + (["--versions", files[0], "--docs", files[1]] if files else [])
+rc = tests.bump.main(argv, fetch=tests.FakeRegistry(routes), today="2026-12-02")
 for key in ("revision", "previous"):
     forged = os.environ.get(f"FAKE_OUTPUT_{key.upper()}")
     if forged is not None and f"{key}=" in open(os.environ["GITHUB_OUTPUT"]).read():
@@ -620,6 +636,23 @@ def old_env_value(value, inputs, outputs):
     return {"inputs": lambda: inputs.get(m[2], ""), "secrets": lambda: SECRET, "steps": lambda: outputs.get(m[2], {}).get(m[3], "")}[m[1]]()
 
 
+INST = "inst"  # the instance in run_bump's temporary checkout
+
+
+def old_paths(tenant):
+    """The pin file and docs row file the old per-tenant workflow staged: its own `git add` line, at OLD_WORKFLOWS."""
+    found = {m for s in old_steps(tenant) for m in re.findall(r"^\s*git add (\S+) (\S+)$", s.get("run", ""), re.M)}
+    if len(found) != 1:
+        raise AssertionError(f"bump-{tenant} at {OLD_WORKFLOWS} stages {found}, not one pin file and one docs file")
+    return found.pop()
+
+
+def new_paths(d):
+    """Where scripts/bump-tenant.sh reads and stages the pins: the instance's tenant pin file and its docs."""
+    inst = Path(d, INST)
+    return instance.tenant_versions(inst), instance.tenant_versions_doc(inst)
+
+
 def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
              digests=None, digests_raw=None, tenant_json=None, forged_revision=None,
              forged_previous=None, fail=None, extra_docs="", all_pins=False):
@@ -631,14 +664,15 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
     docs_commits = docs_commits or [COMMIT[:7]] * n
     others = [i for t in matrix().values() if t["tenant"] != item["tenant"] for i in t["images"]] if all_pins else []
     with tempfile.TemporaryDirectory() as d:
-        Path(d, "inventories/prod/group_vars/all").mkdir(parents=True)
-        Path(d, "docs").mkdir()
+        versions, docs = (Path(d, p) for p in old_paths(tenant)) if old else new_paths(d)
+        for p in (versions, docs):
+            p.parent.mkdir(parents=True, exist_ok=True)
         Path(d, "scripts").mkdir()
         Path(d, "scripts/bump_image_pin.py").write_text(SHIM)
-        Path(d, "inventories/prod/group_vars/all/versions.yml").write_text(
+        versions.write_text(
             "".join(f'{i["pin"]}: "{i["repository"]}@{OLDS[k]}"\n' for k, i in enumerate(item["images"]))
             + "".join(other_pin_line(i) for i in others))
-        Path(d, "docs/versions.md").write_text("".join(
+        docs.write_text("".join(
             f'| {i["name"]} (`{i["pin"]}`) | `{i["repository"]}@{OLDS[k][:15]}…`, digest only (commit `{docs_commits[k]}`, 2026-11-30) | x |\n'
             for k, i in enumerate(item["images"])) + extra_docs + "".join(other_docs_row(i) for i in others))
         Path(d, "bin").mkdir()
@@ -648,10 +682,13 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
             Path(d, "bin", name).chmod(0o755)
         Path(d, "routes.json").write_text(json.dumps(tenant_routes(item, newest, labels)))
         log, summary = Path(d, "log"), Path(d, "summary")
-        env = {"PATH": f"{d}/bin:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
-               "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []), "FAKE_RUN_LIST": json.dumps(ci_runs or []),
-               "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA,
-               "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(Path(d, "tmp"))}
+        env = child_env({"PATH": f"{d}/bin:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
+                         "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
+                         "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
+                         "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
+                         "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST))})
+        if old:
+            env["FAKE_PIN_FILES"] = json.dumps([str(versions), str(docs)])
         if forged_revision is not None:
             env["FAKE_OUTPUT_REVISION"] = forged_revision
         if forged_previous is not None:
@@ -670,8 +707,7 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
             rc, stdout = r.returncode, r.stdout + r.stderr
         return {"rc": rc, "out": stdout, "summary": summary.read_text() if summary.exists() else "",
                 "calls": [json.loads(l.replace(d, "<tmp>")) for l in log.read_text().splitlines()] if log.exists() else [],
-                "versions": Path(d, "inventories/prod/group_vars/all/versions.yml").read_text(),
-                "docs": Path(d, "docs/versions.md").read_text(), "pwned": Path(d, "pwned").exists()}
+                "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists()}
 
 
 def other_pin_line(image):
@@ -924,7 +960,7 @@ class Tenant(unittest.TestCase):
             self.assertEqual(run["rc"], 0, run["out"])
             self.assert_rebuilt(run, tenant)
             self.assertEqual([c["argv"] for c in calls_of(run, "git", "add")],
-                             [["add", "inventories/prod/group_vars/all/versions.yml", "docs/versions.md"]])
+                             [["add", *map(str, new_paths("<tmp>"))]])
             for other in (i for t in matrix().values() if t["tenant"] != tenant for i in t["images"]):
                 self.assertIn(other_pin_line(other), run["versions"])
                 self.assertIn(other_docs_row(other), run["docs"])
@@ -1110,6 +1146,9 @@ class Tenant(unittest.TestCase):
                     line = f"CI for this PR was started by the bump-{tenant} workflow"
                     old_calls = []
                     for c in old["calls"]:
+                        if c["cmd"] == "git" and c["argv"][:1] == ["add"]:  # the move: the instance's files, not the repo's
+                            self.assertEqual(c["argv"], ["add", *old_paths(tenant)])
+                            c = {**c, "argv": ["add", *map(str, new_paths("<tmp>"))]}
                         if "body" in c:
                             self.assertEqual(c["body"].count(line), 1)
                             c = {**c, "body": c["body"].replace(line, "CI for this PR was started by the bump-tenants workflow")}

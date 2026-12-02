@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""The instance directory is resolved in one place: scripts/instance.py, its shell twin scripts/instance.sh and the
+playbooks' group_vars; no other file spells a path into it, and all three resolve EDGE_INSTANCE_DIR alike."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
+import scratch_checkout  # noqa: E402
+from child_env import child_env  # noqa: E402
+
+# A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
+# paths (/opt/edge/…, {{ edge_root }}/…) and the playbooks' own group_vars are not the instance's.
+ON_EDGE = r"(?<!edge/)(?<!\}\}/)"
+FORBIDDEN = {
+    "old inventory": r"inventories/prod",
+    "instance path": r"(?<![\w-])instance/(?:inventory|secrets|tenants|policy|docs|\.sops\.yaml)",
+    "SOPS file": ON_EDGE + r"(?<![\w.}-])secrets/[\w-]+\.(?:sops\.yaml|md)",
+    "climb into the instance": r"\.\./(?:secrets|tenants|policy|inventor|\.sops\.yaml)",
+    "SOPS config": r"(?:[\"'`]|--config\s+)\.sops\.yaml",
+    "manifest or registry": ON_EDGE + r"(?<![\w.}-])tenants/(?:[\w<>*{}.-]+/manifest\.yml|registry\.yml)",
+    "policy": ON_EDGE + r"(?<![\w.}-])policy/[\w.-]+\.hujson",
+    "inventory group_vars": r"(?<!playbooks/)group_vars/(?:all|apps)/[\w-]+\.ya?ml",
+    "known_hosts": r"(?:inventory|prod)/known_hosts",
+    # pathlib's / anywhere; a comma only inside a join(, joinpath( or Path( call, where it is a path and not a tuple of names
+    "quoted components": r"[\"']instance[\"']\s*\)?\s*/"
+                         r"|[\"'](?:inventories|secrets|policy)[\"']\s*\)?\s*/\s*[\"'][\w.-]+[\"']"
+                         r"|(?:join|Path)\([^)]*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']\s*,"
+                         r"|joinpath\(\s*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']"
+                         r"|[\"']tenants[\"']\s*\)?\s*[/,][^\n]*[\"'](?:manifest|registry)\.yml[\"']"
+                         # the repository's own tenants/, secrets/ or policy/ joined to its root (an edge path joins edge_root)
+                         r"|\b(?:ROOT|root|repo_root)\s*/\s*[\"'](?:tenants|secrets|policy)[\"']",
+}
+# Markdown is prose; only its commands are checked: fenced code blocks, and inline code that starts with a command.
+COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|test|awk|grep|cat)\b")
+HISTORY = ("docs/superpowers/", "context-scrubber-findings.md", "docs/context-constitution-findings.md")
+RESOLVERS = {"scripts/instance.py", "scripts/instance.sh", "playbooks/group_vars/all/instance.yml", "ansible.cfg",
+             "scripts/instance-paths-test.py"}
+# Shell variable -> resolver function; the Ansible variables are the subset a playbook or role reads.
+SHELL = {"EDGE_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": instance.inventory_dir,
+         "ANSIBLE_INVENTORY": instance.inventory_file, "EDGE_VARS_DIR": instance.vars_dir, "EDGE_SECRETS_DIR": instance.secrets_dir,
+         "EDGE_SOPS_CONFIG": instance.sops_config,
+         "EDGE_TENANTS_DIR": instance.tenants_dir, "EDGE_POLICY_FILE": instance.policy_file, "EDGE_CORE_VERSIONS": instance.core_versions,
+         "EDGE_TENANT_VERSIONS": instance.tenant_versions, "EDGE_TENANT_VERSIONS_DOC": instance.tenant_versions_doc}
+ANSIBLE = {"instance_dir": instance.instance_dir, "instance_inventory_dir": instance.inventory_dir, "instance_vars_dir": instance.vars_dir,
+           "instance_secrets_dir": instance.secrets_dir, "instance_tenants_dir": instance.tenants_dir,
+           "instance_policy_file": instance.policy_file}
+PLAYBOOKS = sorted((ROOT / "playbooks").glob("*.yml"))
+
+
+def tracked_files():
+    out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
+    return [p for p in out.decode().split("\0") if p]
+
+
+def forbidden(text):
+    return [f"{name}: {m.group(0)}" for name, pattern in FORBIDDEN.items() for m in re.finditer(pattern, text)]
+
+
+SITE_MODEL_INPUT = "'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}"  # site.yml hands the model its inputs
+REGISTRY_KEY = (re.compile(r"^\s*(?:-\s+)?[\"']?edge_(?:tenants|links)[\"']?\s*:", re.M),  # a block key, quoted or not
+                re.compile(r"[{,]\s*[\"']?edge_(?:tenants|links)[\"']?\s*:"))  # a key in a flow mapping or JSON
+REGISTRY_ASSIGN = (re.compile(r"\bedge_(?:tenants|links)="),  # k=v, as set_fact or -e take it
+                   re.compile(r"(?:\s-e\s*|--extra-vars[ =])[^\n]*\bedge_(?:tenants|links)\b"))  # -e on one line
+EXTRA_FILE = re.compile(r"(?:\s-e\s*|--extra-vars[ =])[\"']?@")
+
+
+def registry_definitions(rel, text):
+    """edge_tenants or edge_links defined in a file. Python's dict literals are the model's inputs, not Ansible variables,
+    so a .py file is checked only for the k=v and one-line -e forms (tenant_test_vars.py's -e @FILE holds only the model);
+    site.yml's line handing the model its inputs is spared."""
+    if rel == "playbooks/site.yml":
+        text = "\n".join(ln for ln in text.splitlines() if ln.strip() != SITE_MODEL_INPUT)
+    patterns = REGISTRY_ASSIGN if rel.endswith(".py") else REGISTRY_KEY + REGISTRY_ASSIGN
+    hits = [m.group(0).strip() for rx in patterns for m in rx.finditer(text)]
+    if not rel.endswith(".py") and EXTRA_FILE.search(text) and re.search(r"\bedge_(?:tenants|links)\b", text):
+        hits.append("an -e @file beside a mention of edge_tenants or edge_links")
+    return hits
+
+
+def commands(markdown):
+    """Fenced code lines, and inline code spans that start with a command."""
+    out, fenced = [], False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            out.append(line.strip())
+        else:
+            out += [span for span in re.findall(r"`([^`]+)`", line) if COMMAND.match(span)]
+    return out
+
+
+def stale(cmd):
+    """A command as the repo root runs it: a path under instance/ is the new layout and fine."""
+    return re.sub(r"(?<![\w./-])instance/\S*", "", cmd)
+
+
+def python_paths(env):
+    code = "import json, instance; print(json.dumps({k: str(f()) for k, f in instance.__dict__.items() if k in %r}))" % (
+        sorted({f.__name__ for f in SHELL.values()}),)
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "scripts", env=env, check=True, capture_output=True, text=True)
+    return json.loads(r.stdout)
+
+
+def shell_paths(env):
+    script = f'. "{ROOT}/scripts/instance.sh" && ' + " && ".join(f'printf "%s=%s\\n" {k} "${k}"' for k in SHELL)
+    r = subprocess.run(["bash", "-c", script], cwd="/", env=env, check=True, capture_output=True, text=True)
+    return dict(line.split("=", 1) for line in r.stdout.splitlines())
+
+
+def ansible_paths(env):
+    msg = "{{ {%s} | to_json }}" % ", ".join(f"'{v}': {v}" for v in ANSIBLE)
+    r = subprocess.run(["ansible", "localhost", "-c", "local", "--playbook-dir", str(ROOT / "playbooks"), "-m", "ansible.builtin.debug",
+                        "-a", f"msg={msg}", "-o"], cwd=ROOT, env={**env, "ANSIBLE_LOCALHOST_WARNING": "false"},
+                       check=True, capture_output=True, text=True)
+    return json.loads(json.loads(r.stdout.split("=>", 1)[1])["msg"])
+
+
+class Paths(unittest.TestCase):
+    maxDiff = None
+
+    def test_no_path_into_the_instance_outside_the_resolver(self):
+        offenders = []
+        for rel in tracked_files():
+            if rel in RESOLVERS or rel.startswith(("instance/", "examples/", "docs/")) or rel.endswith(".md"):
+                continue
+            path = ROOT / rel
+            if path.is_file() and not path.is_symlink():
+                offenders += [f"{rel}: {hit}" for hit in forbidden(path.read_text(errors="replace"))]
+        self.assertEqual(offenders, [])
+
+    def test_only_the_registry_defines_edge_tenants_and_edge_links(self):
+        """The registry reaches the plays through include_vars, which outranks inventory, role and play vars: any other
+        definition would be silently overridden, or override it from -e. The fixture registry feeds the model in Python only."""
+        allowed = {str(instance.registry_file().relative_to(ROOT)), "scripts/instance-paths-test.py"}
+        offenders = []
+        for rel in tracked_files():
+            if rel in allowed or rel.startswith(("scripts/tenant-fixtures/", "schemas/", "docs/")) or rel.endswith(".md"):
+                continue
+            path = ROOT / rel
+            if path.is_file() and not path.is_symlink():
+                offenders += [f"{rel}: {hit}" for hit in registry_definitions(rel, path.read_text(errors="replace"))]
+        self.assertEqual(offenders, [])
+
+    def test_the_registry_patterns_catch_each_form(self):
+        for text in ("edge_tenants: []\n", "  - edge_links: x\n", "      edge_tenants: \"{{ x }}\"\n", '{"edge_tenants": []}\n',
+                     "  \"edge_links\": []\n", "  ansible.builtin.set_fact: {edge_tenants: []}\n", "  vars: {edge_links: []}\n",
+                     "  ansible.builtin.set_fact: edge_links=[]\n", "ansible-playbook site.yml -e '{\"edge_links\": []}'\n",
+                     "jq -n '{edge_tenants: []}' > x.json\nansible-playbook site.yml -e @x.json\n"):
+            with self.subTest(text):
+                self.assertTrue(registry_definitions("roles/x/tasks/main.yml", text))
+        site = (ROOT / "playbooks/site.yml").read_text()
+        self.assertIn(SITE_MODEL_INPUT, site)
+        self.assertEqual(registry_definitions("playbooks/site.yml", site), [])
+        self.assertTrue(registry_definitions("roles/x/tasks/main.yml", "  " + SITE_MODEL_INPUT + "\n"))  # only site.yml's line
+        self.assertEqual(registry_definitions("x.yml", "edge_tenant_model: \"{{ x }}\"\nansible-playbook p.yml -e @vars.json\n"), [])
+        self.assertEqual(registry_definitions("scripts/x.py", 'build({"edge_tenants": [], "edge_links": []}, root)\n'), [])
+
+    def test_no_command_in_the_docs_names_a_path_the_move_broke(self):
+        offenders = []
+        for rel in tracked_files():
+            if rel.endswith(".md") and not rel.startswith(HISTORY) and rel not in HISTORY:
+                offenders += [f"{rel}: {cmd!r}" for cmd in commands((ROOT / rel).read_text()) if forbidden(stale(cmd))]
+        self.assertEqual(offenders, [])
+
+    def test_the_patterns_catch_each_form_and_spare_the_edge_side_ones(self):
+        for text in ("inventories/prod/hosts.yml", "../secrets/edge.sops.yaml", "file: secrets/ci-authkey.sops.yaml",
+                     "see `secrets/README.md`", '--config .sops.yaml', '"tenants/commsgun/manifest.yml"', "tenants/registry.yml",
+                     "policy/policy.hujson", "group_vars/all/generated.yml", "group_vars/apps/main.yml",
+                     "inventory/known_hosts", "instance/secrets/edge.sops.yaml", "../tenants/x",
+                     '"$GITHUB_WORKSPACE/secrets/edge.sops.yaml"', "$ROOT/policy/policy.hujson",
+                     'ROOT / "secrets" / "edge.sops.yaml"', 'os.path.join("instance", "tenants")', 'root / "tenants" / "registry.yml"',
+                     'ROOT / "instance" / name', 'Path("tenants") / name / "manifest.yml"', 'root.joinpath("secrets", name)',
+                     'shutil.copytree(root / "tenants", d / "tenants")'):
+            with self.subTest(text):
+                self.assertTrue(forbidden(text))
+        for text in ("{{ edge_root }}/tenants/{{ t.name }}/compose.yml", "/opt/edge/tenants/ok/compose.yml", 'f"tenants/{name}"',
+                     "playbooks/group_vars/all/versions.yml", "{{ inventory_dir }}/known_hosts", "*.sops.yaml",
+                     "path_regex: secrets/.*\\.sops\\.yaml$", "{{ instance_secrets_dir }}/edge.sops.yaml",
+                     'self.edge / "tenants" / name', '"$EDGE_SECRETS_DIR/edge.sops.yaml"', 'for section in ("secrets", "settings"):',
+                     "/opt/edge/secrets/edge.sops.yaml", "{{ edge_root }}/secrets/backup.sops.yaml", "/opt/edge/policy/policy.hujson"):
+            with self.subTest(text):
+                self.assertFalse(forbidden(text))
+        doc = "Run `sops set secrets/edge.sops.yaml x` or\n```\ncd x && sops set instance/secrets/edge.sops.yaml x\n```\n`secrets/` is prose\n"
+        self.assertEqual([c for c in commands(doc) if forbidden(stale(c))], ["sops set secrets/edge.sops.yaml x"])
+
+    def test_resolver_honours_the_variable(self):
+        with tempfile.TemporaryDirectory() as d:
+            for value, want in ((None, ROOT / "instance"), ("", ROOT / "instance"), ("some/where", ROOT / "some/where"), (d, Path(d))):
+                with self.subTest(value=value):
+                    env = child_env()
+                    if value is not None:
+                        env["EDGE_INSTANCE_DIR"] = value
+                    self.assertEqual(python_paths(env)["instance_dir"], str(want.resolve()))
+
+    def test_shell_and_python_agree(self):
+        with tempfile.TemporaryDirectory() as d:
+            rel = Path(tempfile.mkdtemp(dir=ROOT, prefix=".instance-paths-test-"))
+            try:
+                for value in (None, "", rel.name, d):
+                    with self.subTest(value=value):
+                        env = child_env()
+                        if value is not None:
+                            env["EDGE_INSTANCE_DIR"] = value
+                        py, sh = python_paths(env), shell_paths(env)
+                        self.assertEqual({k: sh[k] for k in SHELL}, {k: py[f.__name__] for k, f in SHELL.items()})
+                        self.assertEqual(ansible_paths(env), {k: py[f.__name__] for k, f in ANSIBLE.items()})
+            finally:
+                shutil.rmtree(rel)
+
+    def test_the_shell_twin_refuses_a_missing_directory(self):
+        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance"})
+        r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh"'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("/nonexistent/instance", r.stderr)
+
+    def test_a_failed_resolution_leaves_the_callers_values_untouched(self):
+        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"})
+        r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
+
+
+def playbook(path, env, *args, cwd=ROOT):
+    r = subprocess.run(["ansible-playbook", *args, str(path)], cwd=cwd, capture_output=True, text=True,
+                       env={**env, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_FORCE_COLOR": "0", "ANSIBLE_TIMEOUT": "3"})
+    return r.returncode, r.stdout + r.stderr
+
+
+def clean_env(**extra):
+    return child_env(extra)
+
+
+def plays_started(out):
+    return re.findall(r"^PLAY \[(.*?)\]", out, re.M)
+
+
+class ChildEnvironment(unittest.TestCase):
+    """No credential of the caller reaches a child process the suites start; DIGITALOCEAN_TOKEN arrives empty."""
+
+    CANARIES = {"DIGITALOCEAN_TOKEN": "canary-do", "GH_TOKEN": "canary-gh", "GITHUB_TOKEN": "canary-github"}
+    # Suites that start ansible-playbook, a workflow step or a script against a copied tree.
+    SUITES = ("scripts/instance-paths-test.py", "scripts/scratch_checkout.py", "scripts/sops-call-sites-test.py",
+              "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py",
+              "scripts/bump-image-pin-test.py", "scripts/tenant-manifest-test.py")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.record = self.tmp / "env"
+        (self.tmp / "bin").mkdir()
+        fake = self.tmp / "bin/ansible-playbook"
+        fake.write_text(f"#!/bin/sh\nenv > {self.record}\n")
+        fake.chmod(0o755)
+        self.patch = mock.patch.dict(os.environ, {**self.CANARIES, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"})
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        shutil.rmtree(self.tmp)
+
+    def seen(self):
+        return dict(line.split("=", 1) for line in self.record.read_text().splitlines() if "=" in line)
+
+    def assert_clean(self, env):
+        """Reports variable names only: a failure must not print the child's environment."""
+        leaked = sorted(k for k, v in env.items() if any(c in v for c in self.CANARIES.values()))
+        self.assertEqual(leaked, [])
+        self.assertTrue(env.get("DIGITALOCEAN_TOKEN") == "", "DIGITALOCEAN_TOKEN is not empty")
+        self.assertEqual(sorted({"GH_TOKEN", "GITHUB_TOKEN"} & set(env)), [])
+
+    def test_a_playbook_run_sees_no_credential_of_the_caller(self):
+        playbook(ROOT / "playbooks/instance-check.yml", clean_env())
+        self.assert_clean(self.seen())
+
+    def test_the_scratch_checkout_hands_its_children_no_credential(self):
+        co = scratch_checkout.Checkout(self.tmp / "co", outside=True)
+        subprocess.run(["ansible-playbook"], env=co.env(), check=True)
+        self.assert_clean(self.seen())
+
+    def test_every_suite_takes_child_environments_from_the_allow_list(self):
+        inherit = re.compile(r"\*\*os\.environ\b|os\.environ\.items\(\)|(?<![\w.])dict\(os\.environ\)|os\.environ\.copy\(\)")
+        self.assertEqual([f"{rel}: {m.group(0)}" for rel in self.SUITES for m in inherit.finditer((ROOT / rel).read_text())], [])
+
+
+# The real hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
+UNREACHABLE = {"all": {"vars": {"ansible_host": "127.0.0.1", "ansible_port": 1}, "children": {
+    "edge": {"hosts": {"edge-sfo3-01": None}}, "database": {"hosts": {"db": None}},
+    "apps": {"hosts": {"xstockstrat-staging": None, "xstockstrat": None}}}}}
+WARNING = "[WARNING]"
+
+
+class Plays(unittest.TestCase):
+    """Every playbook loads the instance without a warning, and refuses an inventory that is not the instance's under any
+    --limit and --tags, before any play reaches a host. Runs in a throwaway checkout whose inventories reach no real host."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.co = scratch_checkout.Checkout(cls.tmp, outside=False)
+        instance.inventory_file(cls.co.inst).write_text(yaml.safe_dump(UNREACHABLE))
+        cls.other = cls.tmp / "other"  # a second instance: only its inventory is needed for the check
+        shutil.copytree(instance.inventory_dir(cls.co.inst), instance.inventory_dir(cls.other))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def run_in_checkout(self, name, env, *args):
+        return playbook(self.co.root / "playbooks" / name, env, *args, cwd=self.co.root)
+
+    def test_no_playbook_prints_a_warning(self):
+        for path in PLAYBOOKS:
+            with self.subTest(path.name):
+                rc, out = playbook(path, clean_env(), "--syntax-check")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([ln for ln in out.splitlines() if WARNING in ln], [])
+
+    def assert_refused(self, out, rc):
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("source scripts/instance.sh", out)
+        self.assertEqual(plays_started(out), ["Check the instance"])  # the whole run stops, on every host
+
+    def test_every_playbook_refuses_an_instance_whose_inventory_it_does_not_use(self):
+        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))  # the variable alone, scripts/instance.sh not sourced
+        for path in PLAYBOOKS:
+            with self.subTest(path.name):
+                rc, out = self.run_in_checkout(path.name, half)
+                self.assert_refused(out, rc)
+
+    def test_the_refusal_holds_under_limit_and_tags(self):
+        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))
+        cases = (("app.yml", "--limit", "xstockstrat-staging"),  # as .github/workflows/app-host.yml runs it
+                 ("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
+                 ("site.yml", "--tags", "base"), ("db.yml", "--limit", "db", "--tags", "nothing-matches"))
+        for name, *args in cases:
+            with self.subTest(name=name, args=args):
+                rc, out = self.run_in_checkout(name, half, *args)
+                self.assert_refused(out, rc)
+
+    def test_the_check_has_hosts_under_any_limit_and_tags(self):
+        for name, *args in (("app.yml", "--limit", "xstockstrat-staging"), ("provision.yml",), ("site.yml", "--tags", "base")):
+            with self.subTest(name=name, args=args):
+                rc, out = self.run_in_checkout(name, clean_env(), *args, "--list-hosts", "--list-tasks")
+                self.assertEqual(rc, 0, out)
+                check = out.split("Check the instance", 1)[1].split("play #", 1)[0]
+                self.assertNotIn("hosts (0)", check)
+                self.assertIn("The inventory is the instance's", check)
+
+    def test_provision_stops_before_the_api_without_a_token(self):
+        # Belt and braces behind the allow-list: the token reaches the play empty, and do_infra asserts it first.
+        rc, out = self.run_in_checkout("provision.yml", clean_env())
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("DIGITALOCEAN_TOKEN and deploy_ssh_public_key must be set", out)
+        self.assertNotIn("List account SSH keys", out)
+
+    def test_the_check_evaluates_no_host_connection_settings(self):
+        # A public bootstrap before generated.yml exists: the edge's ansible_host cannot be templated, the check still runs.
+        generated = instance.vars_dir(self.co.inst) / "generated.yml"
+        saved = generated.read_text()
+        generated.unlink()
+        try:
+            inventory = instance.inventory_file(self.co.inst)
+            real = yaml.safe_load((instance.inventory_file()).read_text())
+            hosts = inventory.read_text()
+            inventory.write_text(yaml.safe_dump(real))  # the real connection settings, never connected to: the check opens none
+            rc, out = self.run_in_checkout("instance-check.yml", clean_env(), "-e", "edge_connect=public", "--limit", "edge")
+            self.assertEqual(rc, 0, out)
+            rc, out = self.run_in_checkout("instance-check.yml", clean_env(EDGE_INSTANCE_DIR=str(self.other)), "-e", "edge_connect=public",
+                                           "--limit", "edge")
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("source scripts/instance.sh", out)
+            self.assertNotIn("is undefined", out)
+        finally:
+            generated.write_text(saved)
+            inventory.write_text(hosts)
+
+    def test_the_check_passes_for_the_default_a_resolved_instance_and_a_directory_source(self):
+        resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))
+        cases = (("default", clean_env(), ()), ("resolved", resolved, ()),
+                 ("directory", clean_env(), ("-i", str(instance.inventory_dir(self.co.inst)))),
+                 ("limited", clean_env(), ("--limit", "xstockstrat-staging")))  # the host's port is closed: no connection
+        for name, env, args in cases:
+            with self.subTest(name):
+                rc, out = self.run_in_checkout("instance-check.yml", env, *args)
+                self.assertEqual(rc, 0, out)
+                if name != "directory":  # a directory source makes Ansible try known_hosts as an inventory and warn
+                    self.assertEqual([ln for ln in out.splitlines() if WARNING in ln], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

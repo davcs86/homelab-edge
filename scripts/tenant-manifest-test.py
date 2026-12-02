@@ -20,6 +20,8 @@ import yaml
 from jsonschema import Draft202012Validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
+from child_env import child_env  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
@@ -202,8 +204,8 @@ class Model(FixtureModel):
     def test_the_manifest_schema_stands_alone(self):  # tenant repositories vendor this one file
         schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
         validator = Draft202012Validator(schema)  # stock validator, no registry of other schemas
-        for path in sorted((ROOT / "tenants").glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
-            with self.subTest(str(path.relative_to(ROOT))):
+        for path in sorted(instance.tenants_dir().glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
+            with self.subTest(str(path)):
                 self.assertEqual([e.message for e in validator.iter_errors(yaml.safe_load(path.read_text()))], [])
 
     def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
@@ -695,7 +697,7 @@ class DerivedNames(unittest.TestCase):
                      lambda v: v["edge_links"][0].update(name="ok-files"))
 
     def test_the_real_registry_and_the_fixtures_beside_it_pass(self):
-        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(*instance.edge_vars_files()),
                                                    tenant_test_vars.FIXTURE_REGISTRY)
 
 
@@ -805,14 +807,14 @@ class CoreNames(unittest.TestCase):
         self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ p.name }}"])
 
     def test_site_passes_every_core_input_and_the_real_registry_builds_from_them(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
         task = next(t for t in site["pre_tasks"] if t.get("name") == "Tenant model")
         passed = dict(re.findall(r"'(\w+)': (\w+)", task["vars"]["_tenant_inputs"]))
         self.assertEqual({k: v for k, v in passed.items() if k != v}, {})
         self.assertLessEqual(set(tenant_model.CORE_INPUT_VARS), set(passed))
-        real = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        real = tenant_model.load_vars(*instance.edge_vars_files())
         pins = {e["images"][k]["pin"] for e in real["edge_tenants"] for k in e["images"]}
-        tenant_model.build({k: real[k] for k in set(passed) | pins}, ROOT)
+        tenant_model.build({k: real[k] for k in set(passed) | pins}, instance.instance_dir())
 
 
 def set_path(path, value):
@@ -1073,7 +1075,7 @@ class TimeBudget(unittest.TestCase):
         self.assertEqual(tenant_model.secret_problems(ok, SECRETS, VARS), [])
 
     def test_the_real_registry_and_fixtures_build(self):
-        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(*instance.edge_vars_files()),
                                                    tenant_test_vars.FIXTURE_REGISTRY)
 
 
@@ -1304,8 +1306,8 @@ class RealModel(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.m = tenant_model.build(cls.v, ROOT)
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.m = tenant_model.build(cls.v, instance.instance_dir())
 
 
 class Inventory(RealModel):
@@ -1316,7 +1318,7 @@ class Inventory(RealModel):
         self.assertEqual([c["id"] for c in self.m["oidc_clients"] if c["groups"]], [])
 
     def test_the_bump_matrix_is_what_the_three_bump_workflows_hard_code(self):
-        self.assertEqual(tenant_model.bump_matrix(self.v, ROOT), [
+        self.assertEqual(tenant_model.bump_matrix(self.v, instance.instance_dir()), [
             {"tenant": "happybabytracker", "source": "davcs86/happybabytracker", "images": [
                 {"name": "api", "pin": "happybabytracker_api_image", "repository": "ghcr.io/davcs86/happybabytracker-api"},
                 {"name": "ui", "pin": "happybabytracker_ui_image", "repository": "ghcr.io/davcs86/happybabytracker-ui"}]},
@@ -1528,7 +1530,7 @@ class Commsgun(RealModel):
         self.assertEqual(env["commsgun-admin"], {})  # the CLI reads only its volume
 
     def test_the_link_is_what_authelias_notifier_reads(self):
-        raw = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        raw = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())["sso_smtp"]
         [link] = self.m["links"]
         self.assertEqual((raw["address"], raw["port"], raw["tls_server_name"]),
                          (link["address"], 9203, self.t["secrets"]["smtp_tls"]["server_name"]))
@@ -1540,13 +1542,13 @@ class Commsgun(RealModel):
         for mode in ("local", "oidc", "both"):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
-            t = next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "commsgun")
+            t = next(t for t in tenant_model.build(v, instance.instance_dir())["tenants"] if t["name"] == "commsgun")
             self.assertEqual(tenant_model.render(t, self.fixture_values(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
         for mode in ("", "OIDC", "sso", "both "):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
             with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^commsgun: setting auth_mode"):
-                tenant_model.build(v, ROOT)
+                tenant_model.build(v, instance.instance_dir())
 
     def test_complete_secrets_pass_and_each_missing_or_empty_one_is_named(self):
         self.assertEqual(self.problems(), "")
@@ -1609,8 +1611,8 @@ class Commsgun(RealModel):
     def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):  # EDGE-01
         sys.path.insert(0, str(ROOT / "scripts"))
         import bump_image_pin
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
-        docs = (ROOT / "docs/versions.md").read_text()
+        versions = instance.tenant_versions().read_text()
+        docs = instance.tenant_versions_doc().read_text()
         for var, image in (("commsgun_api_image", "ghcr.io/davcs86/commsgun-api"), ("commsgun_ui_image", "ghcr.io/davcs86/commsgun-ui")):
             self.assertEqual(self.v[var], f"{image}@{bump_image_pin.current_pin(versions, var, image)}")
             self.assertNotEqual(bump_image_pin.replace_docs_row(docs, var, image, "sha256:" + "0" * 64, "1" * 40, "2026-01-01"), docs, var)
@@ -1639,7 +1641,7 @@ class Happybabytracker(RealModel):
     def with_settings(self, **settings):
         v = copy.deepcopy(self.v)
         next(e for e in v["edge_tenants"] if e["name"] == "happybabytracker")["settings"].update(settings)
-        return next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "happybabytracker")
+        return next(t for t in tenant_model.build(v, instance.instance_dir())["tenants"] if t["name"] == "happybabytracker")
 
     def test_services_images_ports_and_network(self):
         api, ui = self.s["api"], self.s["ui"]
@@ -1759,7 +1761,7 @@ class ModelHelperCli(unittest.TestCase):
                                 str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             m = json.loads(out.read_text())["edge_tenant_model"]
-            real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
+            real = tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())
             self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
             self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
         finally:
@@ -1768,23 +1770,26 @@ class ModelHelperCli(unittest.TestCase):
     def test_bump_matrix_prints_the_real_matrix_as_one_line_of_json(self):
         root = Path(__file__).resolve().parent.parent
         r = subprocess.run([sys.executable, str(root / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True,
-                           text=True, cwd=tempfile.gettempdir())
+                           text=True, cwd=tempfile.gettempdir(), env=child_env())
         self.assertEqual((r.returncode, r.stderr, r.stdout.count("\n")), (0, "", 1))
         self.assertEqual(json.loads(r.stdout),
-                         tenant_model.bump_matrix(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root))
+                         tenant_model.bump_matrix(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir()))
 
     def test_bump_matrix_names_the_tenant_and_shows_no_traceback(self):
         root = Path(__file__).resolve().parent.parent
         d = Path(tempfile.mkdtemp())
         try:
-            shutil.copytree(root / "inventories/prod/group_vars/all", d / "inventories/prod/group_vars/all")
-            shutil.copytree(root / "tenants", d / "tenants")
+            inst = d / instance.DEFAULT  # the copy's scripts resolve their default instance under d
+            shutil.copytree(instance.inventory_dir(), instance.inventory_dir(inst))
+            shutil.copytree(instance.tenants_dir(), instance.tenants_dir(inst))
+            shutil.copy(instance.core_versions(), d / instance.core_versions().relative_to(instance.ROOT))
             shutil.copytree(root / "schemas", d / "schemas")
             shutil.copytree(root / "roles/stack/templates", d / "roles/stack/templates")
             shutil.copytree(root / "scripts", d / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
-            registry = d / "inventories/prod/group_vars/all/tenants.yml"
+            registry = instance.registry_file(inst)
             registry.write_text(registry.read_text().replace("    source: davcs86/commsgun\n", "", 1))
-            r = subprocess.run([sys.executable, str(d / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, str(d / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True, text=True,
+                               env=child_env())
             self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "commsgun: source is missing\n"))
         finally:
             shutil.rmtree(d)

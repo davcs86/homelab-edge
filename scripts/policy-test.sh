@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Validates policy/policy.hujson (syntax, grants and its "tests" block) against a throwaway headscale.
+# Validates the instance's policy (syntax, grants and its "tests" block) against a throwaway headscale.
 # Usage: scripts/policy-test.sh [policy-file]   (requires docker)
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-policy="${1:-$repo_root/policy/policy.hujson}"
-image="$(awk -F'"' '/^headscale_image:/{print $2}' "$repo_root/inventories/prod/group_vars/all/versions.yml")"
+# shellcheck source=scripts/instance.sh
+. "$repo_root/scripts/instance.sh"
+policy="${1:-$EDGE_POLICY_FILE}"
+image="$(awk -F'"' '/^headscale_image:/{print $2}' "$EDGE_CORE_VERSIONS")"
 users="david david_admin"
 
 work="$(mktemp -d)"

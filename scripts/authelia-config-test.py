@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Renders Authelia's configuration, the SSO env files, their pre-write assertions and the compose services from the prod
-group_vars plus fake secrets, and checks them against the SSO spec (§ 4.1, § 4.4–4.6, § 4.8, § 4.10)."""
+instance's group_vars plus fake secrets, and checks them against the SSO spec (§ 4.1, § 4.4–4.6, § 4.8, § 4.10)."""
 import base64
 import json
 import os
@@ -18,10 +18,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
+import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_test_vars  # noqa: E402
 
-VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
 ENV_NAMES = ["EDGE_SESSION_SECRET", "EDGE_STORAGE_ENCRYPTION_KEY", "EDGE_RESET_PASSWORD_JWT_SECRET", "EDGE_OIDC_HMAC_SECRET",
              "EDGE_LDAP_BIND_PASSWORD", "EDGE_SMTP_PASSWORD"]
@@ -62,7 +62,7 @@ class Lazy(dict):
 
 def load_raw():
     raw = {}
-    for f in sorted(VARS_DIR.glob("*.yml")):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     return raw
 
@@ -416,7 +416,7 @@ class Stack(unittest.TestCase):
         self.assertNotIn("edge_secrets", COMPOSE_TEXT)
 
     def test_pins_keep_the_quoted_digest_shape_and_have_a_versions_row(self):
-        versions = (VARS_DIR / "versions.yml").read_text()
+        versions = instance.core_versions().read_text()
         docs = (ROOT / "docs/versions.md").read_text()
         for var, pin in PINS.items():
             lines = re.findall(rf"^{var}:.*$", versions, re.M)

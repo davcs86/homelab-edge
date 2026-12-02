@@ -1,4 +1,4 @@
-"""The SOPS keys of secrets/edge.sops.yaml the core owns, by set: scripts/init_secrets.py creates or requires them, and
+"""The SOPS keys of the instance's edge.sops.yaml the core owns, by set: scripts/init_secrets.py creates or requires them, and
 scripts/tenant_model.py refuses a tenant key equal to one. Names only, so the model can import it."""
 
 # init_secrets.CORE_GENERATED holds one generator per name (scripts/init-secrets-test.py keeps the two equal).

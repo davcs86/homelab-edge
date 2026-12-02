@@ -30,7 +30,7 @@
 # The "tests" block is CI-only: headscale re-runs it on every reload and would reject updates
 # while tagged nodes are still missing (fresh tailnet, node rebuilt, etc.).
 - name: Render policy without its tests block
-  ansible.builtin.command: python3 {{ playbook_dir }}/../scripts/hujson2json.py {{ playbook_dir }}/../policy/policy.hujson --drop tests
+  ansible.builtin.command: python3 {{ playbook_dir }}/../scripts/hujson2json.py {{ instance_policy_file }} --drop tests
   delegate_to: localhost
   become: false
   register: _policy_json
@@ -111,7 +111,7 @@
           - "'\\\\' not in edge_secrets[item.key]"
           - "'\\r' not in edge_secrets[item.key]"
           - "'\\n' not in edge_secrets[item.key]"
-        fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
+        fail_msg: "edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop:
         - {key: authelia_session_secret}
@@ -134,7 +134,7 @@
           - "'\\\\' not in edge_secrets[item.key]"
           - "'\\r' not in edge_secrets[item.key]"
           - "'\\n' not in edge_secrets[item.key]"
-        fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
+        fail_msg: "edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop: "{{ (authelia_oidc_clients + edge_tenant_model.oidc_clients) | selectattr('key', 'defined') | list }}"
 
@@ -144,7 +144,7 @@
           - edge_secrets.authelia_oidc_jwks_key is defined
           - edge_secrets.authelia_oidc_jwks_key is string
           - edge_secrets.authelia_oidc_jwks_key is match('-----BEGIN PRIVATE KEY-----\n')
-        fail_msg: "secrets/edge.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
+        fail_msg: "edge.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
         quiet: true
 
     - name: The SMTP CA is a PEM certificate

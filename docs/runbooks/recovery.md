@@ -121,7 +121,7 @@ the failed run's log: every task marked `changed` before the failure names the f
 | Caddyfile | `... exec -T caddy caddy reload --config /etc/caddy/Caddyfile` (nothing in the re-run reloads it: the file is unchanged, and the inode check passes because the container already sees it) |
 | Authelia configuration | nothing: the re-run compares the file's hash with the last applied one and restarts Authelia itself (no handler) |
 
-A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `secrets/README.md`). Then run **verify**.
+A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `instance/secrets/README.md`). Then run **verify**.
 
 ## Break glass
 

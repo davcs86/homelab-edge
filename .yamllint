@@ -9,4 +9,4 @@ rules:
   octal-values: {forbid-implicit-octal: true, forbid-explicit-octal: true}
 ignore: |
   collections/
-  secrets/*.sops.yaml
+  *.sops.yaml

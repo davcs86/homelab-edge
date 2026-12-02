@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""The SOPS call sites outside init_secrets.py, run with real sops and ansible against a throwaway checkout whose instance
+sits at the default place or outside it (scripts/scratch_checkout.py; throwaway key only): the community.sops encrypt of
+roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
+import scratch_checkout  # noqa: E402
+
+REQUIRE = os.environ.get("SOPS_CALL_SITES_TEST_REQUIRE")
+READY = all(shutil.which(c) for c in ("sops", "ssh-keygen", "ansible-playbook"))
+EXPIRY = 1893456000  # 2030-01-01
+
+
+def all_tasks(tasks):
+    for t in tasks or []:
+        yield t
+        yield from all_tasks(t.get("block"))
+
+
+def task(path: str, name: str) -> dict:
+    doc = yaml.safe_load((ROOT / path).read_text())
+    plays = [p for p in doc if "hosts" in p] or [{"tasks": doc}]  # a playbook's plays, or a role's task list
+    found = [t for p in plays for k in ("pre_tasks", "tasks") for t in all_tasks(p.get(k)) if t.get("name") == name]
+    assert len(found) == 1, (path, name, len(found))
+    return found[0]
+
+
+@unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
+class CallSites(unittest.TestCase):
+    def checkouts(self):
+        for outside in (False, True):
+            with self.subTest(outside=outside), tempfile.TemporaryDirectory() as d:
+                yield scratch_checkout.Checkout(Path(d), outside)
+
+    def play(self, co, tasks, extra):
+        """The tasks verbatim in a play on the edge host, after the instance check, run from the checkout's root."""
+        probe = co.root / "playbooks/probe.yml"
+        probe.write_text(yaml.safe_dump([
+            {"name": "The inventory is the instance's", "ansible.builtin.import_playbook": "instance-check.yml"},
+            {"name": "Probe", "hosts": "edge", "gather_facts": False, "become": False, "tasks": tasks}], sort_keys=False))
+        (co.root / "extra.json").write_text(json.dumps(extra))
+        r = subprocess.run(["ansible-playbook", str(probe), "-e", f"@{co.root / 'extra.json'}"], cwd=co.root, env=co.env(),
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def key_output(self, key):
+        return {"stdout": json.dumps({"key": key, "expiration": {"seconds": EXPIRY}})}
+
+    def test_deploy_key_encrypts_into_the_instance_for_its_recipient(self):
+        encrypt = task("roles/deploy_key/tasks/main.yml", "Encrypt into the instance (recipients come from its .sops.yaml)")
+        for co in self.checkouts():
+            self.play(co, [encrypt], {"_new_key": self.key_output("tskey-deploy-TEST")})
+            self.assertEqual(co.read("deploy-authkey.sops.yaml"),
+                             {"tailscale_deploy_authkey": "tskey-deploy-TEST", "expires_at": "2030-01-01T00:00:00Z"})
+            self.assertEqual(co.recipients("deploy-authkey.sops.yaml"), [co.recipient])
+
+    def test_node_admin_encrypts_the_ci_key_into_the_instance_for_its_recipient(self):
+        encrypt = task("playbooks/node-admin.yml", "Encrypt")
+        for co in self.checkouts():
+            self.play(co, [encrypt], {"_ci_key": self.key_output("tskey-ci-TEST")})
+            self.assertEqual(co.read("ci-authkey.sops.yaml")["tailscale_ci_authkey"], "tskey-ci-TEST")
+            self.assertEqual(co.recipients("ci-authkey.sops.yaml"), [co.recipient])
+
+    def test_each_play_loads_the_instance_secrets(self):
+        for co in self.checkouts():
+            co.write("edge.sops.yaml", {"probe_value": "decrypted-TEST"})
+            for path in ("playbooks/site.yml", "playbooks/app.yml", "playbooks/db.yml", "playbooks/bootstrap-users.yml"):
+                load = task(path, "Load secrets")
+                check = {"name": "Decrypted", "ansible.builtin.assert": {"that": "edge_secrets.probe_value == 'decrypted-TEST'"}}
+                self.play(co, [load, check], {})
+
+    def test_runner_tailnet_decrypts_the_instance_key(self):
+        for co in self.checkouts():
+            co.write("deploy-authkey.sops.yaml", {"tailscale_deploy_authkey": "tskey-deploy-RUNNER"})
+            co.write("ci-authkey.sops.yaml", {"tailscale_ci_authkey": "tskey-ci-RUNNER"})
+            bin_dir, log, out = co.root / "fakebin", co.root / "sudo.log", co.root / "github_output"
+            bin_dir.mkdir()
+            (bin_dir / "sudo").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SUDO_LOG"\n'
+                                          'case "$*" in "tailscale ip -4 "*) echo 100.64.0.9 ;; esac\n')
+            (bin_dir / "sudo").chmod(0o755)
+            domain = yaml.safe_load((instance.vars_dir(co.inst) / "main.yml").read_text())["domain"]
+            for args, key in ((["up"], "tskey-deploy-RUNNER"), (["up", "ci"], "tskey-ci-RUNNER")):
+                log.unlink(missing_ok=True)
+                env = co.env(PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
+                             RUNNER_TEMP=str(co.root), GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
+                r = subprocess.run(["scripts/runner-tailnet.sh", *args], cwd=co.root, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                up = next(ln for ln in log.read_text().splitlines() if ln.startswith("tailscale up "))
+                self.assertIn(f"--login-server https://hs.{domain} --auth-key {key} ", up)
+
+
+if __name__ == "__main__":
+    unittest.main()

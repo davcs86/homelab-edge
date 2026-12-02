@@ -18,7 +18,7 @@ _None open._
 
 ## Dead / orphaned code
 
-- `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
+- `edge_sites[].kind` (`instance/inventory/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
   with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
   in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Kept by stage 1's
   clean-up: dropping it edits the owner's inventory, and stage 3 reshapes `edge_sites`. Status: **open** (owner).
