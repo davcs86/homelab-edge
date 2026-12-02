@@ -949,7 +949,12 @@ spec.loader.exec_module(tests)
 routes = {(m, u): (s, h, b.encode() if isinstance(b, str) else b) for m, u, s, h, b in json.load(open(os.environ["FAKE_ROUTES"]))}
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"cmd": "bump_image_pin.py", "argv": sys.argv[1:]}) + "\\n")
-sys.exit(tests.bump.main(sys.argv[1:], fetch=tests.FakeRegistry(routes), today="2026-12-02"))
+rc = tests.bump.main(sys.argv[1:], fetch=tests.FakeRegistry(routes), today="2026-12-02")
+forged = os.environ.get("FAKE_OUTPUT_REVISION")
+if forged is not None and "revision=" in open(os.environ["GITHUB_OUTPUT"]).read():
+    lines = open(os.environ["GITHUB_OUTPUT"]).read().splitlines()
+    open(os.environ["GITHUB_OUTPUT"], "w").write("".join((f"revision={forged}" if l.startswith("revision=") else l) + "\\n" for l in lines))
+sys.exit(rc)
 """
 
 
@@ -980,8 +985,11 @@ def title_for(item, digests):
     return f"Bump {item['tenant']} to " + " / ".join(f"{i['name']} sha256:{d[7:19]}…" for i, d in zip(item["images"], digests))
 
 
-def old_steps(tenant):
-    text = subprocess.run(["git", "show", f"{OLD_WORKFLOWS}:.github/workflows/bump-{tenant}.yml"], cwd=ROOT,
+def old_steps(tenant, commit=OLD_WORKFLOWS):
+    if subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT, capture_output=True, check=False).returncode:
+        raise AssertionError(f"commit {commit} is not in this checkout: the comparison with the old bump workflows needs "
+                             "full history (actions/checkout with fetch-depth: 0, or git fetch --unshallow)")
+    text = subprocess.run(["git", "show", f"{commit}:.github/workflows/bump-{tenant}.yml"], cwd=ROOT,
                           capture_output=True, text=True, check=True).stdout
     return yaml.safe_load(text)["jobs"]["bump"]["steps"]
 
@@ -1002,7 +1010,7 @@ def old_env_value(value, inputs, outputs):
 
 
 def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
-             digests=None, digests_raw=None, tenant_json=None):
+             digests=None, digests_raw=None, tenant_json=None, forged_revision=None):
     """Runs scripts/bump-tenant.sh (or, with old=True, the old workflow's steps) on a fake registry, git and gh."""
     item = item or matrix()[tenant]
     n = len(item["images"])
@@ -1030,6 +1038,8 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
                "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []), "FAKE_RUN_LIST": json.dumps(ci_runs or []),
                "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA,
                "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(Path(d, "tmp"))}
+        if forged_revision is not None:
+            env["FAKE_OUTPUT_REVISION"] = forged_revision
         given = digests or [None] * n
         if old:
             rc, stdout = run_old_job(tenant, d, env, given)
@@ -1076,6 +1086,8 @@ def created_pr(run):
     return prs[0] if prs else None
 
 
+# Migration check against the old per-tenant jobs: delete it, and fetch-depth: 0 in ci.yml, once bump-tenants
+# has replaced the three workflows and run green on main.
 class Tenant(unittest.TestCase):
     """scripts/bump-tenant.sh, one matrix item at a time, on the fake registry, git and gh."""
 
@@ -1219,6 +1231,23 @@ class Tenant(unittest.TestCase):
                          [["--var", "commsgun_api_image", "--image", "ghcr.io/davcs86/commsgun-api"],
                           ["--var", "commsgun_ui_image", "--image", "ghcr.io/davcs86/commsgun-ui", "--digest", UI_NEW]])
         self.assertIn(f"UI new: `{UI_NEW}`\n", created_pr(run)["body"])
+
+    def test_a_revision_that_is_not_a_commit_or_unknown_is_refused(self):
+        for forged in ("[x](https://evil.test)", COMMIT.upper(), f"{COMMIT}\n**merged**", f"{COMMIT}\nrevision=abc", COMMIT[:7], ""):
+            for tenant in ("webhooks-mcp", "commsgun"):
+                with self.subTest(tenant=tenant, forged=forged):
+                    run = run_bump(tenant, forged_revision=forged)
+                    self.assertNotEqual(run["rc"], 0, run["out"])
+                    self.assertIn(f"::error::{tenant} image ", run["out"])
+                    self.assertIn("nothing proposed", run["out"])
+                    self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
+        for ok in ("unknown", COMMIT):
+            self.assertEqual(run_bump("webhooks-mcp", forged_revision=ok)["rc"], 0, ok)
+
+    def test_an_unreachable_comparison_commit_names_the_commit_and_full_history(self):
+        missing = "0" * 40
+        with self.assertRaisesRegex(AssertionError, f"commit {missing} is not in this checkout.*full history.*fetch-depth: 0"):
+            old_steps("commsgun", commit=missing)
 
     def test_a_failed_lookup_stops_before_git_and_gh(self):
         run = run_bump("commsgun", digests=["sha256:" + "f" * 64, None])

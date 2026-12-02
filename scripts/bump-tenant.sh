@@ -12,6 +12,7 @@ dot_repo_re='/\.\.?$'
 name_re='^[a-z][a-z0-9_-]*$'
 pin_re='^[a-z][a-z0-9_]*$'
 repository_re='^[a-z0-9.-]+(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+$'
+revision_re='^[0-9a-f]{40}$'
 digest_pair_re='[a-z][a-z0-9_-]*=sha256:[0-9a-f]{64}'
 digests_re="^${digest_pair_re}(,${digest_pair_re})*\$"
 
@@ -77,8 +78,16 @@ for i in "${!names[@]}"; do
       changed) changed[i]="$value" ;;
       previous) previous[i]="$value" ;;
       revision) revision[i]="$value" ;;
+      digest | short) ;;
+      *) refuse "${tenant} image ${names[i]}: bump_image_pin.py wrote an unexpected output line" ;;
     esac
   done <"$out"
+  case "${changed[i]}:${revision[i]}" in
+    false: | true:unknown) ;;
+    true:*) [[ "${revision[i]}" =~ $revision_re ]] \
+      || refuse "${tenant} image ${names[i]}: bump_image_pin.py reported a revision that is not 40 lowercase hex or unknown" ;;
+    *) refuse "${tenant} image ${names[i]}: bump_image_pin.py reported neither a changed pin with its revision nor an unchanged one" ;;
+  esac
 done
 
 any_changed=false
