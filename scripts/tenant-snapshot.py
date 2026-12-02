@@ -102,13 +102,12 @@ def context():
     return ctx, text, native, model
 
 
-def tasks_with_vars(tasks, inherited=None):
-    """Every task, depth first through blocks, with the vars of its enclosing blocks and its own."""
+def all_tasks(tasks):
+    """Every task, depth first through blocks."""
     for t in tasks or []:
-        scope = {**(inherited or {}), **(t.get("vars") or {})}
-        yield t, scope
+        yield t
         for key in ("block", "rescue", "always"):
-            yield from tasks_with_vars(t.get(key), scope)
+            yield from all_tasks(t.get(key))
 
 
 # ---------- env ----------
@@ -159,7 +158,7 @@ def short_service(tenant: str, service: str) -> str:
 def tenant_files(text, ctx: dict, tenant: dict, rendered: dict) -> dict:
     """What roles/tenant writes in a tenant's directory, by file name: its compose file and one env file per service."""
     tasks = yaml.safe_load(TENANT_TASKS.read_text())
-    env_task = next(t for t, _ in tasks_with_vars(tasks) if t.get("name") == "Env files")["ansible.builtin.copy"]
+    env_task = next(t for t in all_tasks(tasks) if t.get("name") == "Env files")["ansible.builtin.copy"]
     out = {"compose.yml": text.get_template("roles/tenant/templates/compose.yml.j2").render(**{**ctx, "tenant": tenant})}
     for s in tenant["services"]:
         scope = {**ctx, "_tenant_rendered": rendered, "item": s, "_dir": "."}
@@ -306,7 +305,7 @@ def capture_oidc_clients(oidc) -> dict:
 
 def capture_sso_groups(ctx, oidc, native) -> dict:
     tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
-    commands = (t["ansible.builtin.command"] for t, _ in tasks_with_vars(tasks) if isinstance(t.get("ansible.builtin.command"), dict))
+    commands = (t["ansible.builtin.command"] for t in all_tasks(tasks) if isinstance(t.get("ansible.builtin.command"), dict))
     argv = next(c["argv"] for c in commands if "'edge-sso-sync', 'ensure'" in str(c.get("argv", "")).replace("/usr/local/sbin/", ""))
     args = native.from_string(argv.strip()).render(**ctx)
     groups = args[args.index("--groups") + 1:args.index("--bind-user")]
@@ -315,7 +314,7 @@ def capture_sso_groups(ctx, oidc, native) -> dict:
 
 def capture_private_names(ctx, native) -> list:
     tasks = yaml.safe_load((ROOT / "roles/tailscale/tasks/main.yml").read_text())
-    expr = next(s["_names"] for _, s in tasks_with_vars(tasks) if "_names" in s)
+    expr = next(t["vars"]["_names"] for t in all_tasks(tasks) if "_names" in (t.get("vars") or {}))
     return sorted(native.from_string(expr.strip()).render(**ctx))
 
 

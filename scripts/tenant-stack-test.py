@@ -126,7 +126,7 @@ def write_files(base: Path, files):
 
 def role_tasks():
     tasks = yaml.safe_load(TENANT_TASKS.read_text())
-    return [t for t, _ in snapshot.tasks_with_vars(tasks)]
+    return list(snapshot.all_tasks(tasks))
 
 
 def task(name):
