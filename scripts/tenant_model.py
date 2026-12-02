@@ -92,9 +92,6 @@ def load_vars(vars_dir: Path) -> dict:
 
 def _validate(schema_name: str, doc, label: str) -> None:
     schema = json.loads((SCHEMAS / schema_name).read_text())
-    # A `$ref` to another schema's $id (its file name) resolves only while that schema is embedded here.
-    others = {p.name: json.loads(p.read_text()) for p in SCHEMAS.glob("*.schema.json") if p.name != schema_name}
-    schema["$defs"] = {**schema.get("$defs", {}), **others}
     error = best_match(Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(doc))
     if error is not None:
         where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
@@ -165,8 +162,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for where, pattern in _patterns(manifest, ""):
         try:
             re.compile(python_pattern(pattern))
-        except re.error as e:
-            raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({e})") from None
+        except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
+            raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({type(e).__name__}: {e})") from None
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])

@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secret_keys  # noqa: E402
@@ -205,22 +206,20 @@ class Model(FixtureModel):
             with self.subTest(repr(name)):  # Ansible's `match` test is re.match
                 self.assertEqual(re.match(M["tenant_name_pattern"], name) is not None, ok)
 
-    def test_the_manifest_takes_the_tenant_name_from_the_registry_schema(self):  # one source for the name's shape
+    def test_the_tenant_name_is_the_same_in_both_schemas(self):  # each schema stands alone; this keeps them equal
         manifest = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
-        self.assertEqual(manifest["properties"]["name"], {"$ref": "tenant-registry.schema.json#/$defs/tenant_name"})
-        self.assertNotIn("tenant_name", manifest["$defs"])
-        pattern = re.compile(tenant_model.python_pattern(tenant_model.TENANT_NAME_PATTERN))
-        for name in ("ok", "ok-mcp", "a1-b2", "ok\n", "OK", "ok.bak", "ok-", "-ok", "1ok", "o" * 32, "o" * 33):
-            with self.subTest(repr(name)):
-                def rename(m, name=name):
-                    m["name"] = name
-                try:
-                    build_with(manifest_edit=rename)
-                    error = ""
-                except tenant_model.TenantError as e:
-                    error = e.message
-                accepted = pattern.match(name) is not None and len(name) <= 32
-                self.assertEqual(error.startswith("name: "), not accepted, error)  # else built, or refused as another name
+        registry = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())
+        self.assertEqual(manifest["properties"]["name"], {"$ref": "#/$defs/tenant_name"})
+        self.assertEqual(manifest["$defs"]["tenant_name"], registry["$defs"]["tenant_name"])
+        self.assertEqual({k: manifest["$defs"]["tenant_name"][k] for k in ("pattern", "maxLength")},
+                         {"pattern": tenant_model.TENANT_NAME_PATTERN, "maxLength": 32})
+
+    def test_the_manifest_schema_stands_alone(self):  # tenant repositories vendor this one file
+        schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        validator = Draft202012Validator(schema)  # stock validator, no registry of other schemas
+        for path in sorted((ROOT / "tenants").glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
+            with self.subTest(str(path.relative_to(ROOT))):
+                self.assertEqual([e.message for e in validator.iter_errors(yaml.safe_load(path.read_text()))], [])
 
     def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
         for pattern, text, ok in (("^a$", "a", True), ("^a$", "a\n", False), ("^a\\$$", "a$", True), ("^[$]a$", "$a", True),
@@ -256,8 +255,11 @@ class Refusals(unittest.TestCase):
             m["secrets"]["admin_username"]["pattern"] = "^(?<n>a)$"
         def schema(m):
             m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^(?<n>a)$"}
+        def overflow(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "a{99999999999}"}  # OverflowError, not re.error
         cases = (("ok", setting, r"^ok: settings\.mode\.pattern: "), ("ok", secret, r"^ok: secrets\.admin_username\.pattern: "),
-                 ("ok-files", schema, r"^ok-files: settings\.config\.schema\.properties\.apps\.items\.pattern: "))
+                 ("ok-files", schema, r"^ok-files: settings\.config\.schema\.properties\.apps\.items\.pattern: "),
+                 ("ok", overflow, r"^ok: settings\.mode\.pattern: "))
         for name, edit, message in cases:
             with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with(name, manifest_edit=edit)
@@ -276,8 +278,22 @@ class Refusals(unittest.TestCase):
             m["secrets"]["senders"]["schema"]["patternProperties"] = {"^[a-z]+$": {"type": "object"}}
         def nested(m):
             m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "object", "patternProperties": {"^a$": {}}}
-        for edit in (secret, nested):
+        def in_all_of(m):
+            m["settings"]["config"]["schema"]["allOf"] = [{"patternProperties": {"^a$": {}}}]
+        def in_defs(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"x": {"patternProperties": {"^a$": {}}}}
+        for edit in (secret, nested, in_all_of, in_defs):
             with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: (secrets|settings)\."):
+                build_with("ok-files", manifest_edit=edit)
+
+    def test_the_word_patternproperties_outside_a_keyword_position_is_accepted(self):
+        def as_property(m):
+            m["settings"]["config"]["schema"]["properties"]["patternProperties"] = {"type": "string"}
+        def as_data(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"].update(
+                const=[{"patternProperties": 1}], default=[{"patternProperties": 1}], enum=[[{"patternProperties": 1}]])
+        for edit in (as_property, as_data):
+            with self.subTest(edit.__name__):
                 build_with("ok-files", manifest_edit=edit)
 
     def test_forbidden_fields_are_refused(self):

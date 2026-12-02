@@ -7,7 +7,7 @@
   "required": ["schema", "name", "images", "services"],
   "properties": {
     "schema": {"const": 1},
-    "name": {"$ref": "tenant-registry.schema.json#/$defs/tenant_name"},
+    "name": {"$ref": "#/$defs/tenant_name"},
     "images": {
       "type": "object",
       "minProperties": 1,
@@ -79,20 +79,38 @@
     }
   },
   "$defs": {
+    "tenant_name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32},
     "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$", "maxLength": 32},
     "secret_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 48},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "uid": {"type": "integer", "minimum": 1},
     "declared_schema": {
+      "description": "A manifest-declared JSON Schema: patternProperties is refused wherever a subschema can hold it.",
       "type": "object",
       "not": {"required": ["patternProperties"]},
-      "additionalProperties": {"$ref": "#/$defs/declared_schema_part"}
+      "properties": {
+        "properties": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "$defs": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "definitions": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "dependentSchemas": {"additionalProperties": {"$ref": "#/$defs/declared_subschema"}},
+        "allOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "anyOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "oneOf": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "prefixItems": {"items": {"$ref": "#/$defs/declared_subschema"}},
+        "items": {"$ref": "#/$defs/declared_subschema"},
+        "additionalItems": {"$ref": "#/$defs/declared_subschema"},
+        "additionalProperties": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedItems": {"$ref": "#/$defs/declared_subschema"},
+        "unevaluatedProperties": {"$ref": "#/$defs/declared_subschema"},
+        "propertyNames": {"$ref": "#/$defs/declared_subschema"},
+        "contains": {"$ref": "#/$defs/declared_subschema"},
+        "not": {"$ref": "#/$defs/declared_subschema"},
+        "if": {"$ref": "#/$defs/declared_subschema"},
+        "then": {"$ref": "#/$defs/declared_subschema"},
+        "else": {"$ref": "#/$defs/declared_subschema"}
+      }
     },
-    "declared_schema_part": {
-      "if": {"type": "object"},
-      "then": {"$ref": "#/$defs/declared_schema"},
-      "else": {"items": {"$ref": "#/$defs/declared_schema_part"}}
-    },
+    "declared_subschema": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/declared_schema"}},
     "duration": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
     "url_path": {"type": "string", "pattern": "^/[^\\s{}]*$"},
     "size": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+(B|KB|MB|KiB|MiB)?$"}]},
