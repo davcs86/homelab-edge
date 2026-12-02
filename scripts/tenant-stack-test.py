@@ -40,7 +40,7 @@ mt = _load("tenant_manifest_test", "scripts/tenant-manifest-test.py")
 
 REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
 PLATFORM = mt.PLATFORM
-SECRETS = mt.SECRETS
+FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
 STANDIN = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/versions.yml").read_text())["lldap_image"]
 STANDIN_REPO = STANDIN.split("@")[0].rsplit(":", 1)[0]
@@ -101,11 +101,11 @@ def tenant_of(model, name):
     return next(t for t in model["tenants"] if t["name"] == name)
 
 
-def rendered_files(model, secrets=None):
+def rendered_files(model, fixture_values=None):
     """{tenant: {file: text}} as tenant-snapshot.py renders roles/tenant's compose file and env files."""
     text, _ = snapshot.environments({})
     ctx = {"authelia_public_hostname": AUTH, "ansible_managed": "tenant-stack-test"}
-    return {t["name"]: snapshot.tenant_files(text, ctx, t, tenant_model.render(t, secrets or SECRETS, PLATFORM))
+    return {t["name"]: snapshot.tenant_files(text, ctx, t, tenant_model.render(t, fixture_values or FIXTURE_VALUES, PLATFORM))
             for t in model["tenants"]}
 
 
@@ -128,14 +128,16 @@ def task(name):
 AFTER_TENANT = "a role after tenant ran"
 
 
-def run_role(work: Path, edge_root: Path, model, secrets, env=None):
+def run_role(work: Path, edge_root: Path, model, fixture_values, env=None):
     """The role as site.yml runs it, on localhost, followed by a role and site.yml's post_tasks; returns (rc, output)."""
     (work / "roles/after/tasks").mkdir(parents=True, exist_ok=True)
     (work / "roles/after/tasks/main.yml").write_text(yaml.safe_dump([{"name": "After", "ansible.builtin.debug": {"msg": AFTER_TENANT}}]))
-    extra = {"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": secrets,
+    extra = {"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": fixture_values,
              "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}
-    (work / "vars.json").write_text(json.dumps(extra))
-    (work / "vars.json").chmod(0o600)
+    vars_json = work / "vars.json"
+    vars_json.unlink(missing_ok=True)
+    with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump(extra, f)
     site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
     play = [{"name": "Tenants", "hosts": "localhost", "gather_facts": False, "roles": ["tenant", "after"],
              "post_tasks": site["post_tasks"]}]
@@ -165,7 +167,7 @@ def root_exists(path):
     return run(*cmd, env=env).returncode == 0
 
 
-SECRET_VALUES = [v for v in SECRETS.values() if isinstance(v, str) and len(v) >= 20]
+FIXTURE_LONG_VALUES = [v for v in FIXTURE_VALUES.values() if isinstance(v, str) and len(v) >= 20]
 
 
 # ---------- no daemon ----------
@@ -269,7 +271,7 @@ class Template(unittest.TestCase):
                 services = json.loads(r.stdout)["services"]
                 # `config` prints a literal $ as $$ so its output stays interpolation-safe.
                 got = {n: {k: v.replace("$$", "$") for k, v in (s.get("environment") or {}).items()} for n, s in services.items()}
-                self.assertEqual(got, tenant_model.render(t, SECRETS, PLATFORM)["env"])
+                self.assertEqual(got, tenant_model.render(t, FIXTURE_VALUES, PLATFORM)["env"])
         finally:
             shutil.rmtree(d)
 
@@ -350,7 +352,7 @@ class RoleWithoutDaemon(unittest.TestCase):
 
     def test_a_failed_tenant_lets_later_roles_run_and_fails_the_play_at_the_end(self):
         model = standin_fixtures(self.dir / "fixtures")
-        rc, out = run_role(self.dir / "work", self.dir / "edge", model, SECRETS,
+        rc, out = run_role(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES,
                            env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
         self.assertEqual(rc, 2, out)
         self.assertIn(AFTER_TENANT, out)
@@ -361,7 +363,7 @@ class RoleWithoutDaemon(unittest.TestCase):
         for value in ("t" * 40 + "'", "t" * 40 + "\nx"):
             with self.subTest(repr(value)):
                 edge = self.dir / f"edge-{len(value)}"
-                rc, out = run_role(self.dir / "work", edge, model, {**SECRETS, "ok_internal_api_token": value},
+                rc, out = run_role(self.dir / "work", edge, model, {**FIXTURE_VALUES, "ok_internal_api_token": value},
                                    env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
                 self.assertNotEqual(rc, 0, out)
                 entry = next((e for e in failures(out) if e.startswith("ok:")), "")
@@ -390,7 +392,7 @@ exit 1
             with self.subTest(retire):
                 log.unlink(missing_ok=True)
                 ok = {**tenant_of(model, "ok"), "retire_networks": retire}
-                rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok]}, SECRETS, env=env)
+                rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok]}, FIXTURE_VALUES, env=env)
                 calls = log.read_text().splitlines()
                 self.assertEqual(rc, 2, out)  # the fake has no compose, so the tenant fails in the end either way
                 self.assertEqual([c.split()[2] for c in calls if c.startswith("network rm")], removed, calls)
@@ -398,11 +400,11 @@ exit 1
 
     def test_failures_are_collected_and_named_and_files_are_written_first(self):
         model = standin_fixtures(self.dir / "fixtures")
-        rc, out = run_role(self.dir / "work", self.dir / "edge", model, SECRETS,
+        rc, out = run_role(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES,
                            env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
         self.assertEqual(rc, 2, out)
         self.assertEqual(failed_tenants(out), ["ok", "ok-mcp", "ok-files"], out)
-        for value in SECRET_VALUES:
+        for value in FIXTURE_LONG_VALUES:
             self.assertNotIn(value, out)
         want = rendered_files(model)
         for t in model["tenants"]:
@@ -415,7 +417,7 @@ exit 1
                 self.assertEqual(run(*cmd, env=env, check=True).stdout.strip(), "600", path)
                 cmd, env = as_root(["cat", str(path)], {})
                 self.assertEqual(run(*cmd, env=env, check=True).stdout, want[t["name"]][path.name], path)
-        for f in tenant_model.render(tenant_of(model, "ok-files"), SECRETS, PLATFORM)["files"]:
+        for f in tenant_model.render(tenant_of(model, "ok-files"), FIXTURE_VALUES, PLATFORM)["files"]:
             path = self.dir / "edge/tenants/ok-files" / f["path"]
             cmd, env = as_root(["stat", "-c", "%u %a", str(path)], {})
             self.assertEqual(run(*cmd, env=env, check=True).stdout.split(), [str(f["uid"]), f["mode"].lstrip("0")], path)
@@ -451,7 +453,7 @@ class Stack(unittest.TestCase):
         cls.edge = cls.dir / "edge"
         cls.model = standin_fixtures(cls.dir / "fixtures", broken=("ok-mcp",), registry_edit=lambda v: v["edge_tenants"][0].update(
             retire_networks=[RETIRED, ABSENT]))
-        cls.secrets = dict(SECRETS)
+        cls.fixture_values = dict(FIXTURE_VALUES)
         cls.clean()
         run("docker", "volume", "create", ADOPTED, check=True)
         run("docker", "network", "create", "--subnet", LINK[1], "--ip-range", LINK[2], LINK[0], check=True)
@@ -460,7 +462,7 @@ class Stack(unittest.TestCase):
             d = cls.edge / "tenants" / t["name"]
             d.mkdir(parents=True)
             (d / "compose.override.yml").write_text(yaml.safe_dump(standin_override(t)))
-        cls.first = run_role(cls.dir / "work", cls.edge, cls.model, cls.secrets)
+        cls.first = run_role(cls.dir / "work", cls.edge, cls.model, cls.fixture_values)
         if cls.first[0] != 2:
             print(f"\nfirst role run (rc {cls.first[0]}):\n{cls.first[1]}", file=sys.stderr)
 
@@ -496,7 +498,7 @@ class Stack(unittest.TestCase):
         self.assertTrue(self.running("ok"), out)
         self.assertTrue(self.running("ok-files"), out)
         self.assertIsNone(container("ok-mcp", "ok-mcp-app"))
-        for value in SECRET_VALUES:
+        for value in FIXTURE_LONG_VALUES:
             self.assertNotIn(value, out)
 
     def test_listed_networks_are_retired_and_a_missing_one_is_not_an_error(self):
@@ -520,7 +522,7 @@ class Stack(unittest.TestCase):
                         self.assertEqual({b["HostIp"] for b in bindings}, {"127.0.0.1"})
         api = container("ok-files", "ok-files-api")
         key = run("docker", "exec", "-u", "10001", api["Id"], "cat", "/smtp-tls/server.key", check=True).stdout
-        self.assertEqual(key, self.secrets["ok_files_smtp_tls_server_key"])
+        self.assertEqual(key, self.fixture_values["ok_files_smtp_tls_server_key"])
         nets = api["NetworkSettings"]["Networks"]
         self.assertEqual(nets["ok-files_ok-files"]["IPAddress"], "172.16.201.42")
         self.assertEqual(nets[LINK[0]]["IPAddress"], "172.16.201.58")
@@ -528,19 +530,19 @@ class Stack(unittest.TestCase):
     def test_file_change_restarts_only_that_service(self):
         record = self.edge / "tenants/ok-files/ok-files-api.files.applied.sha256"
         before = self.started()
-        rc, out = run_role(self.dir / "work", self.edge, self.model, self.secrets)
+        rc, out = run_role(self.dir / "work", self.edge, self.model, self.fixture_values)
         self.assertEqual((rc, failed_tenants(out)), (2, ["ok-mcp"]), out)
         self.assertEqual(self.started(), before, "nothing changed, so nothing restarts")
         key = "-----BEGIN X-----\nBBBB\n-----END X-----\n"
-        self.secrets["ok_files_smtp_tls_server_key"] = key
-        rc, out = run_role(self.dir / "work", self.edge, self.model, self.secrets)
+        self.fixture_values["ok_files_smtp_tls_server_key"] = key
+        rc, out = run_role(self.dir / "work", self.edge, self.model, self.fixture_values)
         self.assertEqual((rc, failed_tenants(out)), (2, ["ok-mcp"]), out)
         after = self.started()
         self.assertEqual({n for n in after if after[n] != before[n]}, {"ok-files-api"}, out)
         self.assertTrue(self.running("ok-files"))
         cmd, env = as_root(["cat", str(record)], {})
         self.assertEqual(run(*cmd, env=env, check=True).stdout.strip(),
-                         hashlib.sha256((self.secrets["ok_files_smtp_tls_server_crt"] + key).encode()).hexdigest())
+                         hashlib.sha256((self.fixture_values["ok_files_smtp_tls_server_crt"] + key).encode()).hexdigest())
 
 
 if __name__ == "__main__":

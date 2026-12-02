@@ -20,7 +20,7 @@ cleanup() {
 trap cleanup EXIT
 
 # The fixture registry's tenants render beside the hand-wired ones.
-python3 "$repo_root/scripts/tenant_test_vars.py" "$repo_root/scripts/tenant-fixtures/registry.yml" >"$work/model.json"
+python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json" "$repo_root/scripts/tenant-fixtures/registry.yml"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
   -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile" \
   -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \

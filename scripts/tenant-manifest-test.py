@@ -3,8 +3,11 @@
 ports, references, and the env values render() writes."""
 import copy
 import json
+import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -419,6 +422,21 @@ class LoadVars(unittest.TestCase):
             (d / "b.yml").write_text('host: "x.{{ zone }}"\nn: 3\n')
             self.assertEqual(tenant_model.load_vars(d), {"domain": "example.com", "zone": "public.example.com",
                                                          "host": "x.public.example.com", "n": 3})
+        finally:
+            shutil.rmtree(d)
+
+
+class ModelHelperCli(unittest.TestCase):
+    def test_writes_the_model_to_an_owner_only_file_and_prints_nothing(self):
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            out = d / "model.json"
+            r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out),
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            self.assertIn("tenants", json.loads(out.read_text())["edge_tenant_model"])
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
         finally:
             shutil.rmtree(d)
 

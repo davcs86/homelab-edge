@@ -130,7 +130,7 @@ jobs:
             -t edge-caddy:ci roles/stack/files/caddy
       - name: Validate rendered Caddyfile
         run: |
-          python3 scripts/tenant_test_vars.py >"$RUNNER_TEMP/model.json"
+          python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"
           ansible localhost -c local -m template -a "src=roles/stack/templates/Caddyfile.j2 dest=$RUNNER_TEMP/Caddyfile" \
             -e "@$RUNNER_TEMP/model.json"
           docker run --rm -e DESEC_TOKEN=validate -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" edge-caddy:ci \

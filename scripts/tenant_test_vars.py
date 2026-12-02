@@ -2,8 +2,11 @@
 """Template harnesses' vars: the inventory's plus edge_tenant_model, built from the real registry or, given a registry file
 (scripts/tenant-fixtures/registry.yml), from its tenants, links and pins in place of the inventory's.
 
-  tenant_test_vars.py [registry.yml]   prints {"edge_tenant_model": ...} as JSON, for `ansible ... -e @file`"""
+  tenant_test_vars.py --out FILE [registry.yml]   writes {"edge_tenant_model": ...} as JSON to FILE (mode 0600), for
+                                                  `ansible ... -e @FILE`; prints nothing"""
+import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -45,7 +48,17 @@ def with_edited_fixtures(vars: dict, manifests: dict | None = None, registry=Non
         shutil.rmtree(d)
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("registry", nargs="?")
+    args = ap.parse_args(argv)
     model = with_model(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
-                       Path(sys.argv[1]) if len(sys.argv) > 1 else None)["edge_tenant_model"]
-    print(json.dumps({"edge_tenant_model": model}))
+                       Path(args.registry) if args.registry else None)["edge_tenant_model"]
+    Path(args.out).unlink(missing_ok=True)
+    with os.fdopen(os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump({"edge_tenant_model": model}, f)
+
+
+if __name__ == "__main__":
+    main()
