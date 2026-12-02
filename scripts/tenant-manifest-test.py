@@ -358,6 +358,23 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: setting config does not match its schema at apps \(minItems\)"):
             tenant_model.render(ok_files, SECRETS, VARS)
 
+    def test_a_setting_that_fails_its_schema_is_a_named_problem_before_render(self):
+        """secret_problems (the pre-flight and "Secrets are usable") names the tenant's setting, path and rule, never a
+        value: an object setting may hold a secret's."""
+        def local(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": "^x$"}}}
+        for edit, problem in ((local, "setting config does not match its schema at apps (minItems)"),
+                              (key_pattern, "setting config does not match its schema at apps.0.key (pattern)")):
+            with self.subTest(problem):
+                ok_files = next(t for t in build_with("ok-files", manifest_edit=edit)["tenants"] if t["name"] == "ok-files")
+                self.assertEqual(tenant_model.secret_problems(ok_files, SECRETS, VARS), [problem])
+                self.assertNotIn(SECRETS["ok_files_app_key_a"], problem)
+
     def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
         def edit(m):
             m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}

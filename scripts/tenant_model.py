@@ -807,12 +807,28 @@ def _check_secrets(tenant: dict, secrets: Mapping) -> None:
         raise TenantError(tenant["name"], problem)
 
 
+def _setting_problems(tenant: dict, r: _Resolver):
+    """Each object setting that, resolved, fails its declared schema: by setting, path and rule, never a value (one may
+    hold a secret's)."""
+    for sname, schema in tenant["setting_schemas"].items():
+        try:
+            error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
+        except TenantError as e:
+            yield e.message
+            continue
+        if error is not None:
+            where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
+            yield f"setting {sname} does not match its schema at {where} ({error.validator})"
+
+
 def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
-    """What render() would refuse in the secrets, as messages that name keys only; empty when render() can proceed."""
+    """What render() would refuse in the secrets and settings, as messages that name keys and setting paths only; empty
+    when render() can proceed."""
     problems = list(_shape_problems(tenant, secrets))
     if problems:
         return problems
     r = _Resolver(tenant, secrets, vars)
+    problems.extend(p for p in _setting_problems(tenant, r) if p not in problems)
     for s in tenant["services"]:
         for v in s["env"].values():
             if isinstance(v, Mapping) and "when" in v and tenant["settings"][v["when"].split(".", 1)[1]] is not True:
@@ -831,11 +847,9 @@ def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
 def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     _check_secrets(tenant, secrets)
     r = _Resolver(tenant, secrets, vars)
-    for sname, schema in tenant["setting_schemas"].items():
-        error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
-        if error is not None:
-            where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
-            raise r.fail(f"setting {sname} does not match its schema at {where} ({error.validator})")
+    problem = next(_setting_problems(tenant, r), None)
+    if problem:
+        raise r.fail(problem)
     env = {}
     for s in tenant["services"]:
         out = env[s["name"]] = {}

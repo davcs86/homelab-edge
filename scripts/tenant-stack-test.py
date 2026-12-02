@@ -175,6 +175,12 @@ def root_exists(path):
     return run(*cmd, env=env).returncode == 0
 
 
+def apps_min_items(m):
+    """An ok-files manifest edit: its config setting's apps need two entries, and the fixture gives one."""
+    m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+    m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+
+
 FIXTURE_LONG_VALUES = [v for v in FIXTURE_VALUES.values() if isinstance(v, str) and len(v) >= 20]
 
 
@@ -398,6 +404,15 @@ class RoleWithoutDaemon(unittest.TestCase):
                 for name in ("ok-api.env", "ok-ui.env"):
                     self.assertFalse(root_exists(edge / "tenants/ok" / name))
 
+    def test_a_setting_that_fails_its_schema_is_named_and_nothing_is_written(self):
+        """Shown by "Secrets are usable" before the tenant's directory exists, so it does not count as deployed."""
+        ok_files = tenant_of(mt.build_with("ok-files", manifest_edit=apps_min_items), "ok-files")
+        rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok_files]}, FIXTURE_VALUES,
+                           env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(failures(out), ["ok-files: setting config does not match its schema at apps (minItems)"], out)
+        self.assertFalse(root_exists(self.dir / "edge/tenants/ok-files"))
+
     def test_an_adopted_volume_is_created_only_when_docker_says_it_is_missing(self):
         """A fake docker: volume `present` exists, `absent` is missing, `broken` cannot be inspected; nothing else works."""
         bin_dir, log = self.dir / "vbin", self.dir / "volume.log"
@@ -567,6 +582,13 @@ class Preflight(unittest.TestCase):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("ok-files: ok_files_senders has no b.senders", out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+
+    def test_a_setting_that_fails_its_schema_is_named_before_the_core_changes(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", mt.build_with("ok-files", manifest_edit=apps_min_items),
+                                FIXTURE_VALUES)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ok-files: setting config does not match its schema at apps (minItems)", out)
         self.assertNotIn(AFTER_PREFLIGHT, out)
 
     def test_a_deployed_tenant_keeps_failure_isolation(self):

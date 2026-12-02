@@ -9,7 +9,7 @@
         _tenant_secret_problems: "{{ tenant | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
       no_log: true
 
-    # The list names keys only, so it is shown.
+    # The list names keys and setting paths only, so it is shown.
     - name: Secrets are usable
       ansible.builtin.fail:
         msg: "{{ _tenant_secret_problems | join(', ') }}"

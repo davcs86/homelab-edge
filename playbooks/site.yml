@@ -45,7 +45,7 @@
     - pgbackrest_repo
     - deploy_key
   post_tasks:
-    # Each entry is a tenant name, or a name and the keys of its unusable secrets: never a value.
+    # Each entry is a tenant name, or a name and its problems by secret key or setting path: never a value.
     - name: Every tenant is deployed
       ansible.builtin.fail:
         msg: "Tenants that failed to deploy: {{ _tenant_failures | join('; ') }}"
