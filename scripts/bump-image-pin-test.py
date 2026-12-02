@@ -950,10 +950,11 @@ routes = {(m, u): (s, h, b.encode() if isinstance(b, str) else b) for m, u, s, h
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"cmd": "bump_image_pin.py", "argv": sys.argv[1:]}) + "\\n")
 rc = tests.bump.main(sys.argv[1:], fetch=tests.FakeRegistry(routes), today="2026-12-02")
-forged = os.environ.get("FAKE_OUTPUT_REVISION")
-if forged is not None and "revision=" in open(os.environ["GITHUB_OUTPUT"]).read():
-    lines = open(os.environ["GITHUB_OUTPUT"]).read().splitlines()
-    open(os.environ["GITHUB_OUTPUT"], "w").write("".join((f"revision={forged}" if l.startswith("revision=") else l) + "\\n" for l in lines))
+for key in ("revision", "previous"):
+    forged = os.environ.get(f"FAKE_OUTPUT_{key.upper()}")
+    if forged is not None and f"{key}=" in open(os.environ["GITHUB_OUTPUT"]).read():
+        lines = open(os.environ["GITHUB_OUTPUT"]).read().splitlines()
+        open(os.environ["GITHUB_OUTPUT"], "w").write("".join((f"{key}={forged}" if l.startswith(f"{key}=") else l) + "\\n" for l in lines))
 sys.exit(rc)
 """
 
@@ -1010,7 +1011,8 @@ def old_env_value(value, inputs, outputs):
 
 
 def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
-             digests=None, digests_raw=None, tenant_json=None, forged_revision=None):
+             digests=None, digests_raw=None, tenant_json=None, forged_revision=None,
+             forged_previous=None):
     """Runs scripts/bump-tenant.sh (or, with old=True, the old workflow's steps) on a fake registry, git and gh."""
     item = item or matrix()[tenant]
     n = len(item["images"])
@@ -1040,6 +1042,8 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
                "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(Path(d, "tmp"))}
         if forged_revision is not None:
             env["FAKE_OUTPUT_REVISION"] = forged_revision
+        if forged_previous is not None:
+            env["FAKE_OUTPUT_PREVIOUS"] = forged_previous
         given = digests or [None] * n
         if old:
             rc, stdout = run_old_job(tenant, d, env, given)
@@ -1243,6 +1247,19 @@ class Tenant(unittest.TestCase):
                     self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
         for ok in ("unknown", COMMIT):
             self.assertEqual(run_bump("webhooks-mcp", forged_revision=ok)["rc"], 0, ok)
+
+    def test_a_previous_pin_that_is_not_a_digest_is_refused(self):
+        # bump_image_pin.py has no non-digest form: a missing or malformed pin fails it, and an unchanged image reports none.
+        for forged in (f"{API_OLD}\n**merged**", f"{API_OLD}\nprevious=x", "[x](https://evil.test)", f"`{API_OLD}`",
+                       API_OLD.upper(), API_OLD[:-1], "sha256:", "none", ""):
+            for tenant in ("webhooks-mcp", "commsgun"):
+                with self.subTest(tenant=tenant, forged=forged):
+                    run = run_bump(tenant, forged_previous=forged)
+                    self.assertNotEqual(run["rc"], 0, run["out"])
+                    self.assertIn(f"::error::{tenant} image ", run["out"])
+                    self.assertIn("nothing proposed", run["out"])
+                    self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
+        self.assertEqual(run_bump("webhooks-mcp", forged_previous=API_OLD)["rc"], 0)
 
     def test_an_unreachable_comparison_commit_names_the_commit_and_full_history(self):
         missing = "0" * 40
