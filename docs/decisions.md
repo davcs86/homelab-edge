@@ -505,14 +505,16 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **ntfy upgrades are one-way without a manual step.** v2.31.1 moved the message database schema from 16 to 17 and v2.32.0 records the
   oldest schema each version still reads; going back to an older ntfy needs `UPDATE schema_version SET version = <n>` first (the v2.31.1
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
-- **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core 2.22):
-  a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken edge.
-  `scripts/check-mode-test.py` walks `site.yml` (its plays, every role and task file they reach, every `.yml`/`.yaml` under
-  those roles' `tasks/` and `handlers/`) and fails on: a task's `check_mode` that is false in any spelling and not on its
-  reviewed read-only list, or templated; `check_mode` on a play, role entry or block or nested in any task keyword
-  (`module_defaults`, `apply`, ...), or `ansible_check_mode` set in the play, its `vars_files`, a task keyword or a
-  reached role's `defaults`/`vars`; a duplicate task name in a file where a
-  reviewed or `check_mode` task has that name; a command-type task (any module whose name ends in `command`, `shell`, `raw`
-  or `script`, also through `action`/`local_action`) neither on the list nor guarded by `not ansible_check_mode` as a
-  top-level `and` operand, except its two listed `creates:` tasks; a `Would run: <task>` debug not gated the same way on
-  `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).
+- **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core
+  2.22): a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken
+  edge. `scripts/check-mode-test.py` walks `site.yml`, the playbooks it imports, their `vars_files`, and every role they reach
+  (`roles:`, `include_role`/`import_role`, `meta/main.yml` or `meta/main.yaml` dependencies) with all of its `tasks/`,
+  `handlers/`, `defaults/` and `vars/` files and the task files included by path. It fails closed, on: a file under
+  `playbooks/` or those role directories that is not `.yml`/`.yaml`; a role, playbook, `vars_files` entry or included file
+  that is templated or does not exist; a role dependency carrying more than its name; a templated module name or a condition
+  that is not one expression; `check_mode` false in any spelling and not on the reviewed read-only list, templated, or set
+  on a play, role entry or block or nested in a keyword; `ansible_check_mode` set as a variable, by `register`, by
+  `loop_control` or by `key=value`; a duplicate task name beside a reviewed or `check_mode` task; a command-type task (a
+  module name ending in `command`, `shell`, `raw` or `script`, also through `action`/`local_action`) neither on the list nor
+  guarded by `not ansible_check_mode` as a top-level `and` operand, except its two listed `creates:` tasks; a
+  `Would run: <task>` debug not gated the same way on `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).
