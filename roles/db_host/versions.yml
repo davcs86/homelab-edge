@@ -1,7 +1,6 @@
 ---
-# Database host pins, each a release at least two weeks old on 2026-10-25; playbooks/db.yml loads this file.
-# Rationale per pin lives in docs/versions.md (Home).
-# Database host (Debian 13 LXC). The edge is Ubuntu, hence its own pgBackRest suffix; both are upstream 2.59.2.
+# Database host (Debian 13 LXC), each pin at least two weeks old on 2026-10-25; rationale in docs/versions.md (Home).
+# The edge is Ubuntu, hence its own pgBackRest suffix; both are upstream 2.59.2.
 db_postgresql_package_version: "18.6-1.pgdg13+2"
 db_pgbouncer_package_version: "1.26.0-4.pgdg13+1"
 db_pgbackrest_package_version: "2.59.2-1.pgdg13+1"

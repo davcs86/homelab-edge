@@ -112,9 +112,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `scripts/instance-paths-test.py` holds the three equal and fails on a path into the instance spelled anywhere else.
   The core pins reach the plays through `playbooks/group_vars/all/versions.yml`, a link to the root `versions.yml`:
   playbook `group_vars/all` ranks below the inventory's `group_vars/apps`, so the app VMs' `docker_packages` override
-  still wins, which play `vars_files` would not. The registry left `group_vars`; `site.yml` and `diag-boot.yml` load it
-  as `vars_files`, and the model resolves the registry's `manifest` paths against the instance directory, so the
-  registry and manifests moved unchanged. Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+  still wins, which play `vars_files` would not. Two consequences: an instance overrides a core pin only from a child
+  group's or a host's vars (its `group_vars/all` ranks below the playbooks'), and ad-hoc `ansible` or
+  `ansible-inventory` see the core pins only with `--playbook-dir playbooks`. The registry left `group_vars`;
+  `site.yml` and `diag-boot.yml` load it with an `include_vars` pre-task (a play `vars_files` templated with a group
+  variable warns on every run), and the model resolves the registry's `manifest` paths against the instance directory,
+  so the registry and manifests moved unchanged. Every playbook imports `instance-check.yml` first, which fails unless
+  the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`). Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 
 ## Known traps
 
