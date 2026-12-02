@@ -757,13 +757,13 @@ class TestBindAccountCannotWrite(unittest.TestCase):
     @classmethod
     def write_pair(cls, crt, key):
         d = cls.dir / "lldap/ldaps"
-        d.mkdir(mode=0o700, exist_ok=True)
+        own = ["sudo", "-n", "install", "-o", "10001", "-g", "10001"]
+        subprocess.run([*own, "-d", "-m", "0700", str(d)], check=True)
         for name, text, mode in (("cert.pem", crt, "0444"), ("key.pem", key, "0400")):
-            (d / name).unlink(missing_ok=True)
-            (d / name).write_text(text)
-            subprocess.run(["sudo", "-n", "chown", "10001:10001", str(d / name)], check=True)
-            subprocess.run(["sudo", "-n", "chmod", mode, str(d / name)], check=True)
-        subprocess.run(["sudo", "-n", "chown", "10001:10001", str(d)], check=True)
+            staged = cls.dir / f"staged-{name}"
+            HardenedStart.write_owner_only(staged, text)
+            subprocess.run([*own, "-m", mode, str(staged), str(d / name)], check=True)
+            staged.unlink()
 
     @classmethod
     def write_tenant(cls):
@@ -785,7 +785,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         cls.api_env = snapshot.parse_dotenv(files["ok-ldap-api.env"])
         for f in rendered["files"]:
             (cls.tdir / f["path"]).parent.mkdir(parents=True, exist_ok=True)
-            (cls.tdir / f["path"]).write_text(f["content"])
+            HardenedStart.write_owner_only(cls.tdir / f["path"], f["content"])
             subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.tdir / f["path"])], check=True)
         cls.tenant_up = cls.tcompose("up", "-d", check=False)
 
