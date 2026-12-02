@@ -49,7 +49,10 @@
 - name: Compose would read nothing at /
   ansible.builtin.assert:
     that: _found | length == 0
-    fail_msg: "/ holds {{ _found | join(', ') }}, which docker compose down would read, so nothing was stopped or removed; move it away"
+    fail_msg: >-
+      / holds {{ _found | join(', ') }}, which docker compose down would read for departed tenant
+      {{ _departed_compose.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }} (no compose file),
+      so nothing was stopped or removed; move it away
     quiet: true
   vars:
     _found: "{{ _root_compose_files.results | selectattr('stat.exists') | map(attribute='item') | list }}"

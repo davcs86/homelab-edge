@@ -538,7 +538,9 @@ class RetireOrder(unittest.TestCase):
                 found = evaluate(check["vars"]["_found"], _root_compose_files=results)
                 self.assertEqual(found, present)
                 self.assertEqual(evaluate(check["ansible.builtin.assert"]["that"], _found=found), ok)
-        self.assertIn("nothing was stopped or removed", check["ansible.builtin.assert"]["fail_msg"])
+        message = env.from_string(check["ansible.builtin.assert"]["fail_msg"]).render(_found=[".env"], _departed_compose=departed)
+        self.assertEqual(message, "/ holds .env, which docker compose down would read for departed tenant partial (no compose file), "
+                                  "so nothing was stopped or removed; move it away")
 
     def test_the_edge_root_is_checked_first(self):
         for path in ("roles/tenant/tasks/retire.yml", "roles/tenant/tasks/main.yml"):
