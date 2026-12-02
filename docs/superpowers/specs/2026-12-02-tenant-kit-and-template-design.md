@@ -3,7 +3,7 @@
 Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-12-02.
 
 Builds on `2026-11-30-tenant-manifest-design.md` (stage 1). Repositories: `davcs86/homelab-node-kit` (Go module `github.com/davcs86/homelab-node-kit/go`) and
-`davcs86/homelab-node-tenant`. The npm scope is `@hom3lab`, the owner's npm organization; packages `@hom3lab/kit-ui` and `@hom3lab/kit-server`.
+`davcs86/homelab-node-tenant`. The npm scope is `@hom3lab`, the owner's npm organization; packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`.
 
 ## 1. Intent
 
@@ -90,7 +90,7 @@ The owner picked X.
 
 | Repo | Publishes |
 |---|---|
-| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@hom3lab/kit-ui` and `@hom3lab/kit-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
+| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
 | `davcs86/homelab-node-tenant` (public template) | Nothing; it is the starting point |
 
 One kit version covers all artifacts, so a tenant pins one number. A release creates the tag pair `vX.Y.Z` and
@@ -135,7 +135,7 @@ api/cmd/<name>-api/            entry point (kit-owned wiring): serve | admin | m
 api/internal/service/          business operations, one implementation per RPC (tenant-owned)
 api/internal/store/            queries in the chosen dialect; migrations/NNNN_*.sql
 api/acl/roles.yaml             roles and their permissions (tenant-owned, declarative)
-ui/                            SvelteKit app using @hom3lab/kit-ui and @hom3lab/kit-server   (if part ui)
+ui/                            SvelteKit app using @hom3lab/node-kit-ui and @hom3lab/node-kit-server   (if part ui)
 edge-tenant.yml                manifest for the platform, with a contract test
 AGENTS.md, .agents/skills/     agent harness; CLAUDE.md is a symlink to AGENTS.md
 scripts/smoke.sh               hardened container smoke test
@@ -301,9 +301,9 @@ home-VM kind, where services reach each other directly over the tailnet. No adap
 
 ### 6.10 UI packages
 
-- `@hom3lab/kit-ui`: design tokens, themes and the component set (built on shadcn-svelte and bits-ui), including the
+- `@hom3lab/node-kit-ui`: design tokens, themes and the component set (built on shadcn-svelte and bits-ui), including the
   login, account, user and role screens. A tenant overrides tokens, not components.
-- `@hom3lab/kit-server`: the SvelteKit server side that both apps duplicate today: environment loading, the origin
+- `@hom3lab/node-kit-server`: the SvelteKit server side that both apps duplicate today: environment loading, the origin
   check, the OIDC relying party with its sealed transaction cookie, the session cookie, the typed Connect client that
   carries the session to the API, and health routes.
 - The design rules that happybabytracker keeps in `AGENTS.md` (tokens only, accessibility checks, visual baselines)
@@ -388,7 +388,7 @@ Each step is usable alone and leaves the kit's CI green.
 - Package internals, exact option names in the kit's protobuf module, and the generator implementation.
 - The covering set of configurations for kit CI.
 - How `edgekit` marks and regenerates kit-owned files.
-- The exact component list of `@hom3lab/kit-ui` beyond the user-management screens.
+- The exact component list of `@hom3lab/node-kit-ui` beyond the user-management screens.
 
 To confirm when planning, because they decide effort and not shape: the Go MCP SDK's support for registering tools
 from descriptors; the protobuf-to-JSON-Schema generator (the kit may need a small plugin of its own); LLDAP's support
