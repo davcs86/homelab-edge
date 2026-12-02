@@ -38,8 +38,10 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 needs the tenant's own group (the table above), so give both. An OIDC client declared with `groups: true` may ask for
 Authelia's `groups` scope, and no other client can (the request fails with `invalid_scope`). The claim lists **every**
 group the person is in, `sso_people` and other tenants' groups included: Authelia 4.39.28 cannot filter it per client,
-so the app keeps only its own `<tenant>-` groups. A web client gets it in the ID token and from userinfo; an MCP client
-only in its JWT access token (it has no `openid` scope, and userinfo refuses a token without one). Authelia reads the
+so the app keeps only its own `<tenant>-` groups. A web client gets it in the ID token and from userinfo (the tenant
+kit's sign-in reads the ID token's `groups` and falls back to userinfo); an MCP client only in its JWT access token (it
+has no `openid` scope, and userinfo refuses a token without one). Only a tenant manifest can ask: `groups` on an
+`authelia_oidc_clients` entry is ignored. Authelia reads the
 groups when it issues a token, so a change shows at the next login, or at an MCP client's next token refresh.
 
 Each app runs `AUTH_MODE=oidc`. Switching an app to `both` turns its local login back on (public, behind Caddy's login
@@ -246,7 +248,9 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    checks `/api/health` and the discovery issuer through Caddy on `auth.public.<domain>`.
 
 It never creates, changes or deletes any other person or membership, never deletes a group, attribute or identifier,
-and the reconcile ignores users outside `sso_people`. A role dropped from a manifest leaves its group and its members in
+and the reconcile ignores users outside `sso_people`. lldap treats group names that differ only in case as one group,
+and so does the ensure: a group made by hand as `OK-Admin` counts as `ok-admin`, keeps its name and is not created
+again. A role dropped from a manifest leaves its group and its members in
 lldap: remove the group in lldap's UI once the app no longer reads it. Its summaries print usernames and counts only.
 
 ### 9.5 A failed reconcile (exit 2)

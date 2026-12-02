@@ -231,6 +231,16 @@ class Ensure(Base):
         self.assertEqual(fake.state["groups"], before["groups"] + [{"id": len(before["groups"]) + 1, "displayName": "ok-member"}])
         self.assertEqual(fake.state["users"], before["users"])  # ok-retired, not asked for, stays; alice keeps ok-admin
 
+    def test_a_group_that_differs_only_in_case_counts_as_present_and_is_never_renamed(self):
+        fake = self.serve(lldap_state(groups=[*GROUPS, "OK-Admin"], attr=GOOD_ATTR, users=[user(BIND, ["lldap_password_manager"])]))
+        before = copy.deepcopy(fake.state)
+        r = self.run_sync("ensure", "--groups", *GROUPS, "ok-admin", "ok-member", "--bind-user", BIND,
+                          "--bind-email", "authelia@ldap.invalid")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["created_groups"], ["ok-member"])  # lldap's unique index is case-insensitive
+        self.assertEqual([(op, v) for op, v, _ in fake.mutations], [("createGroup", {"name": "ok-member"})])
+        self.assertEqual(fake.state["groups"][:len(before["groups"])], before["groups"])  # OK-Admin keeps its name
+
     def test_ensure_refuses_an_editable_visible_list_or_non_string_sub_attribute(self):
         for bad in ({"isEditable": True}, {"isVisible": True}, {"isList": True}, {"attributeType": "INTEGER"}):
             with self.subTest(bad=bad):

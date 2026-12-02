@@ -825,6 +825,10 @@ class TenantModel(unittest.TestCase):
         self.assertEqual(parse(render(FAKE_OK, none))["identity_providers"]["oidc"]["claims_policies"],
                          {"web": {"id_token": ["email", "preferred_username"]}})
 
+    def test_groups_on_an_inventory_client_is_ignored(self):  # the claim is a tenant manifest feature only
+        asking = {**V, "authelia_oidc_clients": [{**c, "groups": True} for c in V["authelia_oidc_clients"]]}
+        self.assertEqual(render(vars=asking), TEXT)
+
     def test_no_tenant_lifespan_renders_no_custom_key(self):  # Authelia's `custom` is an optional map, never null
         empty = tenant_test_vars.with_model({**load_vars(), "edge_tenants": [], "edge_links": []})
         lifespans = parse(render(vars=empty))["identity_providers"]["oidc"]["lifespans"]

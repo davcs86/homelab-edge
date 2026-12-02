@@ -87,8 +87,7 @@ identity_providers:
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% set groups_kinds = (authelia_oidc_clients + edge_tenant_model.oidc_clients) | selectattr('groups', 'defined')
-   | selectattr('groups') | map(attribute='kind') | list %}
+{% set groups_kinds = edge_tenant_model.oidc_clients | selectattr('groups') | map(attribute='kind') | list %}
     claims_policies:
       web:
         id_token: [email, preferred_username]
@@ -109,8 +108,8 @@ identity_providers:
             subject: 'group:{{ group }}'
 {% endfor %}
     clients:
-{% macro oidc_client(client) %}
-{% set groups = client.groups | default(false) %}
+{# Only a tenant manifest asks for the groups claim. #}
+{% macro oidc_client(client, groups=false) %}
       - client_id: '{{ client.id }}'
         authorization_policy: '{{ client.group }}'
         consent_mode: explicit
@@ -145,4 +144,4 @@ identity_providers:
 {% for client in authelia_oidc_clients %}
 {{ oidc_client(client) }}{% endfor %}
 {% for client in edge_tenant_model.oidc_clients %}
-{{ oidc_client(client) }}{% endfor %}
+{{ oidc_client(client, client.groups) }}{% endfor %}
