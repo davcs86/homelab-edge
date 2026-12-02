@@ -176,11 +176,19 @@ MCP client (OAuth access token) -> MCP +   1 authenticate -> Principal
 
 How an access token becomes a user principal (author's calls):
 
-- Part `mcp` requires `sso` among the identity sources, because the access token is issued by Authelia. A tenant with
-  only `local` or `ldap` cannot offer MCP; the scaffolder refuses that combination.
-- Roles are read from the issuer when the token is verified: the `groups` claim if the token carries it, otherwise the
-  issuer's userinfo endpoint, cached for a few minutes. They never come from a record left by an earlier UI login, so
-  a tenant with no UI works and a removed group takes effect quickly.
+- With `sso` among the identity sources, MCP uses OAuth: the access token is issued by Authelia and verified as
+  described in 6.8. This is the default.
+- Without `sso` (owner's decision), MCP accepts a bearer header carrying a personal access token. A signed-in user
+  creates one on their account screen, or an operator with the CLI (`admin token create <username>`); it is shown
+  once, stored as a hash, bound to that user, limited to chosen scopes and given an expiry. The principal is the
+  token's user, so roles and grants apply exactly as for a session. There is no shared static key: a key with no
+  user behind it could not pass the ACL. (Token shape is the author's call.)
+- A tenant with `sso` does not also accept personal access tokens on MCP unless it sets that explicitly.
+- For an OAuth token, roles are read from the issuer when the token is verified: the `groups` claim if the token
+  carries it, otherwise the issuer's userinfo endpoint, cached for a few minutes. They never come from a record left
+  by an earlier UI login, so a tenant with no UI works and a removed group takes effect quickly.
+- For a personal access token, roles are the user's current ones: assignment rows for a local user, and for an LDAP
+  user the groups re-read from the directory through the bind account, cached for a few minutes.
 - Scopes are coarse tiers, not permission strings. `roles.yaml` declares each scope and the permissions it covers
   (for example `<name>.read`, `<name>.write`); the manifest's MCP client lists them, as stage 1 already allows.
 
@@ -384,11 +392,11 @@ To confirm when planning, because they decide effort and not shape: the Go MCP S
 from descriptors; the protobuf-to-JSON-Schema generator (the kit may need a small plugin of its own); LLDAP's support
 for a read-only bind account and group search; Authelia's configuration for releasing `groups` per client.
 
-## 10. For the owner to confirm
+## 10. Settled with the owner after review
 
-1. **First login creates the user record** for LDAP and SSO when the person holds a role group, with no separate
-   linking step. This departs from commsgun and happybabytracker.
-2. **One kit version for all artifacts**, so the Go module, npm packages, codegen image and skills move together.
-3. **MCP requires SSO.** A tenant with only local or LDAP identity cannot offer MCP.
-4. **Cross-tenant calls use per-caller keys through Caddy; mTLS waits for the home-VM kind.**
-5. **Kit work may start in parallel with stage 1**, with only the template's manifest test waiting on it.
+1. First login creates the user record for LDAP and SSO when the person holds a role group. Agreed.
+2. MCP uses OAuth through SSO by default, and a personal access token in a bearer header when SSO is not used (6.5).
+3. Cross-tenant calls use per-caller keys through Caddy; mTLS waits for the home-VM kind. Agreed.
+4. Kit work may start in parallel with stage 1; only the template's manifest test waits on it. Agreed.
+
+Open: one kit version for all artifacts, or a version per artifact (6.1).
