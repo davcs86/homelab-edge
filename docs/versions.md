@@ -1,6 +1,6 @@
 # Versions
 
-All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs, and the webhooks-mcp, commsgun and happybabytracker images, the owner's own, pinned as soon as they are published; the `bump-webhooks-mcp` workflow proposes the webhooks-mcp pin, `bump-commsgun` the two commsgun pins and `bump-happybabytracker` the two happybabytracker pins); container images are pinned by digest, binaries by checksum.
+Pins live in three files, each line read by its exact shape (EDGE-01): `versions.yml` at the repo root (the core, rows below), `roles/db_host/versions.yml` (the database host, rows under [Home](#home)) and the instance's `inventory/group_vars/all/tenant-versions.yml` (tenant images, rows in the instance's `docs/tenant-versions.md`). All core pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs); container images are pinned by digest, binaries by checksum.
 
 | Component | Pin | Why this one |
 |---|---|---|
@@ -14,24 +14,14 @@ All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and 
 | mholt/caddy-ratelimit | commit `5625512f` (2026-06-12) | only tag (v0.1.0) is from 2024; HEAD has been quiet for 4 months |
 | Gatus | v5.38.0 | raised on 2026-11-22 over the two-week rule: v5.37.0 had 12 HIGH findings in its Go dependencies (`x/net`, `grpc`, `go-jose`, stdlib); v5.38.0 leaves 5 HIGH (Trivy). Checks, heartbeats and ntfy alerts are declared in the repo |
 | ntfy | v2.38.1 | raised on 2026-11-22 over the two-week rule: v2.28.0 had 12 HIGH findings (openssl, musl, zlib, Go stdlib, `x/net`); v2.38.1 has none (Trivy) and is a security release for message templating. No config change needed: the declarative users, ACLs and tokens and the `/v1/health` check are unchanged since 2.28. The database schema moves 16 → 17, so a downgrade needs a manual `schema_version` reset |
-| webhooks-mcp (`webhooks_mcp_image`) | `ghcr.io/davcs86/webhooks-mcp@sha256:a06d19e9…`, digest only (commit `85e773e`, 2026-12-01) | the image is tagged by commit SHA and has no semver tag, so the digest is the pin. Built, smoke-tested and pushed by that repo's CI on merge to `main`; the package is public, so the edge pulls without a credential. The `bump-webhooks-mcp` workflow opens the bump PR daily or on manual run (optionally with a chosen digest); editing `versions.yml` by hand still works, but keep the pin cell exactly `…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD) or the workflow fails. It keeps one branch, `bump/webhooks-mcp`, and one open PR: a newer digest, or a merge to `main` that the branch lacks, rebuilds the branch from `main` and updates that PR, so commits added to it by hand are lost, and a manually chosen older digest lasts only until the next daily run proposes the newest again (merge it first, or close the PR for the newest to reject it). To reject a digest, close its PR without merging; a closed PR with that title stops the workflow proposing the digest again. |
-| commsgun API (`commsgun_api_image`) | `ghcr.io/davcs86/commsgun-api@sha256:6dd21f02…`, digest only (commit `5265103`, 2026-12-01) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built, smoke-tested and pushed together with the dashboard by that repo's CI on merge to `main`, public on GHCR. The `bump-commsgun` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both commsgun images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
-| commsgun dashboard (`commsgun_ui_image`) | `ghcr.io/davcs86/commsgun-ui@sha256:aa8d3d0d…`, digest only (commit `5265103`, 2026-12-01) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-commsgun` workflow |
-| happybabytracker API (`happybabytracker_api_image`) | `ghcr.io/davcs86/happybabytracker-api@sha256:f0356405…`, digest only (commit `3a4122f`, 2026-12-02) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built and pushed together with the UI by that repo's CI on merge to `main` (first publication: run 44886063955), public on GHCR (anonymous pull verified). The `bump-happybabytracker` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both happybabytracker images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
-| happybabytracker UI (`happybabytracker_ui_image`) | `ghcr.io/davcs86/happybabytracker-ui@sha256:cd1f7d18…`, digest only (commit `3a4122f`, 2026-12-02) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-happybabytracker` workflow |
 | Authelia (`authelia_image`) | 4.39.28, tag + digest `bd97cff4…` | latest release (2026-09-17); the P0 spike validated and ran this digest. It migrates its storage on start, so the deploy backs up first and a rollback is a restore |
 | lldap (`lldap_image`) | v0.6.3 rootless (`v0.6.3-alpine-rootless`), tag + digest `ba2c5093…` | latest release (2026-04-30); the rootless image (F10), run as uid 10001. Newer tags are dated `main` builds, not releases |
 | Docker CE / CLI | 29.8.2 | 29.9.x under two weeks |
 | containerd.io / compose / buildx | 2.3.6 / 5.5.1 / 0.37.1 | newest ≥ 2 weeks for 26.04 |
 | Docker on the app VMs (Debian 13) | the same five releases, `~debian.13~trixie` builds (`docker_packages_debian13`) | one Docker version across edge and app hosts; all five are in Docker's trixie repository |
 | pgBackRest | 2.59.2 (PGDG) | 2.59.3 under two weeks; **must equal the DB host's version** |
-| PostgreSQL (DB host) | 18.6-1.pgdg13+2 (PGDG, Debian 13) | the newest 18 in PGDG's trixie index on 2026-10-25 and older than two weeks (published 2026-08-13); DigitalOcean runs 18, xstockstrat's CI still runs 16 |
 | `postgres` image for the app-VM DB probe (`db_probe_image`, runbook only) | 18.6-alpine, digest `10a5c69a…` | the DB host's major and minor (18.6, released 2026-08-13); Docker Hub lists only the current digest, the 2026-10-26 rebuild (base-image refresh), so the release is ≥ two weeks old but this digest is not |
-| TimescaleDB (DB host) | 2.30.2, Apache build (`timescaledb-2-oss`) | 2.31.0 was five days old; 2.30.2 is 2026-09-29 and needs PostgreSQL ≥ 18.6. The Apache build matches DigitalOcean's edition; compression waits for the cutover. DigitalOcean production runs 2.30.2 (confirmed by the owner on 2026-10-25), which a restore requires |
-| PgBouncer (DB host) | 1.26.0-4.pgdg13+1 | 1.26.1 was 11 days old; ≥ 1.21 is needed for `max_prepared_statements` |
-| pgBackRest (DB host) | 2.59.2-1.pgdg13+1 | the same upstream release as the edge's Ubuntu build; repo-host mode needs both sides equal |
 | PGDG apt signing key (`pgdg_apt_key_sha256`) | `ACCC4CF8.asc`, sha256 `01440685…`, fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8` | pinned 2026-12-01 after deploy #88 failed on a TLS handshake timeout to www.postgresql.org: without a checksum `get_url` re-requests the key on every run; with one, a matching `/etc/apt/keyrings/pgdg.asc` returns `ok` with no request (ansible-core 2.22.0, `get_url`). Verified three ways: the file fetched fresh, `sha256sum` of the existing keyring on the edge and the DB host (all identical), and its fingerprint against keyserver.ubuntu.com (the PGDG wiki names the key `ACCC4CF8`). If PGDG re-publishes the file, a host without the key fails the checksum until this is bumped |
-| Debian (DB host) | 13 (trixie) | what Proxmox VE 9 is built on; the pins above are the `pgdg13` and `debian13` builds |
 | ansible-core | 2.22.0 | released 2026-11-02, newest ≥ 2 weeks |
 | jsonschema (controller, `requirements.txt`) | 4.26.0 | released 2026-01-07, the newest release; validates tenant manifests and the registry against `schemas/*.schema.json` (Draft 2020-12) in `scripts/tenant_model.py`. Its other dependencies (`attrs`, `rpds-py`, `jsonschema-specifications`) are left to pip, like ansible-core's |
 | referencing (controller, `requirements.txt`) | 0.37.0 | released 2025-10-13, the newest release, and what jsonschema 4.26.0 resolves `$ref` with; `scripts/tenant_model.py` imports it to refuse a declared schema whose `$ref` does not resolve |
@@ -50,12 +40,23 @@ Ubuntu-archive packages (fail2ban, chrony, sqlite3, age, …) are pinned by the 
 through unattended-upgrades. Third-party packages (Docker, Tailscale, pgBackRest) are pinned and `apt-mark hold`, and
 unattended-upgrades is told not to touch them.
 
+## Home
+
+The database host's pins (`roles/db_host/versions.yml`), each at least two weeks old on 2026-10-25; `playbooks/db.yml` loads them.
+
+| Component | Pin | Why this one |
+|---|---|---|
+| PostgreSQL (DB host) | 18.6-1.pgdg13+2 (PGDG, Debian 13) | the newest 18 in PGDG's trixie index on 2026-10-25 and older than two weeks (published 2026-08-13); DigitalOcean runs 18, xstockstrat's CI still runs 16 |
+| TimescaleDB (DB host) | 2.30.2, Apache build (`timescaledb-2-oss`) | 2.31.0 was five days old; 2.30.2 is 2026-09-29 and needs PostgreSQL ≥ 18.6. The Apache build matches DigitalOcean's edition; compression waits for the cutover. DigitalOcean production runs 2.30.2 (confirmed by the owner on 2026-10-25), which a restore requires |
+| PgBouncer (DB host) | 1.26.0-4.pgdg13+1 | 1.26.1 was 11 days old; ≥ 1.21 is needed for `max_prepared_statements` |
+| pgBackRest (DB host) | 2.59.2-1.pgdg13+1 | the same upstream release as the edge's Ubuntu build; repo-host mode needs both sides equal |
+| Debian (DB host) | 13 (trixie) | what Proxmox VE 9 is built on; the pins above are the `pgdg13` and `debian13` builds |
+
 ## Dependabot
 
 `.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub Actions
 pins (`.github/workflows`, `.github/actions/setup`), `requirements.txt` and `tools/pve-setup.requirements.txt`. It does
-not cover what it cannot parse: `versions.yml` (digests, checksums, apt versions), `requirements.yml` (Galaxy
+not cover what it cannot parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy
 collections), the Caddy Dockerfile (its images arrive as build args from `versions.yml`), the Jinja compose templates and
 `templates/app-deploy/` (not a workflow path). Merge a Dependabot PR only after updating the matching row above in the
-same PR; the `webhooks-mcp` digest stays with `bump-webhooks-mcp`, the two commsgun digests with `bump-commsgun`, and the two
-happybabytracker digests with `bump-happybabytracker`.
+same PR; the tenant image digests stay with their bump workflows (the instance's `docs/tenant-versions.md`).
