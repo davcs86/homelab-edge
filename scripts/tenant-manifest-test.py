@@ -586,7 +586,7 @@ class Happybabytracker(RealModel):
         for good in ("A" * 43, "-_" + "z" * 41):
             self.assertEqual(tenant_model.secret_problems(self.t, {**self.SECRETS, key: good}, self.v), [], good)
         for bad, reason in (("v" * 42, "pattern"), ("v" * 44, "pattern"), ("v" * 42 + "+", "pattern"), ("v" * 42 + "/", "pattern"),
-                            ("v" * 42 + "=", "pattern"), ("v" * 42 + "'", "pattern"), ("v" * 43 + "\n", "cannot carry")):
+                            ("v" * 42 + "=", "pattern"), ("v" * 42 + "'", "pattern"), ("v" * 43 + "\n", "pattern")):
             problems = " ".join(tenant_model.secret_problems(self.t, {**self.SECRETS, key: bad}, self.v))
             self.assertRegex(problems, f"{key}.*{reason}", repr(bad))
             self.assertNotIn(bad.strip(), problems)
