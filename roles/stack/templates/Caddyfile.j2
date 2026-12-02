@@ -317,11 +317,11 @@
 		respond "Not Found" 404
 	}
 {% endmacro %}
-{% macro tenant_upstream(r, general) %}
-{% if general or r.rate_limits %}
+{% macro tenant_upstream(r) %}
+{% if r.general_zone or r.rate_limits %}
 	rate_limit {
-{% if general %}
-		zone {{ r.tenant }}_general {
+{% if r.general_zone %}
+		zone {{ r.general_zone }} {
 			key {remote_host}
 			window {{ ratelimit.general.window }}
 			events {{ ratelimit.general.events }}
@@ -376,12 +376,12 @@
 {% if r.kind == 'mcp' %}
 		@mcp path {{ r.path }} /.well-known/oauth-protected-resource{{ r.path }}
 		handle @mcp {
-{{ tenant_upstream(r, false) | indent(width='\t\t', first=true) }}		}
+{{ tenant_upstream(r) | indent(width='\t\t', first=true) }}		}
 		handle {
 			respond "Not Found" 404
 		}
 {% else %}
-{{ tenant_upstream(r, r.zone == 'public') | indent(width='\t', first=true) }}{% endif %}
+{{ tenant_upstream(r) | indent(width='\t', first=true) }}{% endif %}
 	}
 
 {% endmacro %}

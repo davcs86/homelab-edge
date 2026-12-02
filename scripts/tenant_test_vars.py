@@ -4,7 +4,9 @@
 
   tenant_test_vars.py [registry.yml]   prints {"edge_tenant_model": ...} as JSON, for `ansible ... -e @file`"""
 import json
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -22,6 +24,25 @@ def with_model(vars: dict, registry: Path | None = None) -> dict:
         vars = {**vars, **yaml.safe_load(Path(registry).read_text())}
         root = Path(registry).parent
     return {**vars, "edge_tenant_model": tenant_model.build(vars, root)}
+
+
+def with_edited_fixtures(vars: dict, manifests: dict | None = None, registry=None) -> dict:
+    """with_model over a temporary copy of the fixtures after editing manifests ({tenant: fn(manifest)}) and the registry."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(FIXTURE_REGISTRY.parent, d, dirs_exist_ok=True)
+        for name, edit in (manifests or {}).items():
+            path = d / name / "manifest.yml"
+            manifest = yaml.safe_load(path.read_text())
+            edit(manifest)
+            path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+        reg = yaml.safe_load((d / "registry.yml").read_text())
+        if registry:
+            registry(reg)
+        (d / "registry.yml").write_text(yaml.safe_dump(reg, sort_keys=False))
+        return with_model(vars, d / "registry.yml")
+    finally:
+        shutil.rmtree(d)
 
 
 if __name__ == "__main__":

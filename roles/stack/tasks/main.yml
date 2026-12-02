@@ -720,7 +720,8 @@
     # One SNI per certificate Caddy manages; the wildcards (*.{{ public_zone }}, *.{{ private_zone }}) through one name each.
     _cert_check: >-
       {{ playbook_dir }}/../scripts/tls-check.py {{ headscale_hostname }} {{ edge_sites | map(attribute='hostname') | join(' ') }}
-      {{ status_private_hostname }}
+      {{ status_private_hostname }}{% for h in edge_tenant_model.routes | selectattr('zone', 'equalto', 'public') | map(attribute='hostname')
+      | reject('in', edge_sites | map(attribute='hostname') | list) | unique %} {{ h }}{% endfor %}
   block:
     - name: Probe the certificates
       ansible.builtin.script:

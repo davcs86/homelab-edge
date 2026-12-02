@@ -188,6 +188,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
                        "service": r["service"], "container_port": r["port"]})
         refs[f"route.{rname}.origin"] = f"https://{hostname}"
         refs[f"route.{rname}.hostname"] = hostname
+    general = [r for r in routes if r["zone"] == "public" and r["kind"] == "proxy"]
+    for r in routes:
+        r["general_zone"] = None if r not in general else f"{name}_general" if len(general) == 1 else f"{name}_{r['name']}_general"
     by_route = {r["name"]: r for r in routes}
 
     provides = manifest.get("provides", {})
@@ -299,6 +302,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for b in manifest.get("backup", []):
         if b["volume"] not in volume_names:
             raise fail(f"backup: volume {b['volume']} is not mounted by any service")
+        if any(x["file"] == b["sqlite"] for x in backups):
+            raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
 
     tenant = {
@@ -368,7 +373,7 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
             if key in keys:
                 raise TenantError(name, f"SOPS key {key} is already claimed by {keys[key]}")
             keys[key] = name
-        for zone in (z["zone"] for r in b["routes"] for z in r["rate_limits"]):
+        for zone in [r["general_zone"] for r in b["routes"] if r["general_zone"]] + [z["zone"] for r in b["routes"] for z in r["rate_limits"]]:
             if zone in zones:
                 raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
             zones[zone] = name

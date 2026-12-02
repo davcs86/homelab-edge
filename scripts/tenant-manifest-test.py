@@ -264,6 +264,29 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_login .* ok\b"):
             build_with(manifest_edit=second_route, registry_edit=registry)
 
+    def test_the_general_zone_is_per_tenant_or_per_route(self):  # EDGE-12
+        self.assertEqual({(r["tenant"], r["name"]): r["general_zone"] for r in M["routes"]},
+                         {("ok", "ui"): "ok_general", ("ok-mcp", "mcp"): None, ("ok-mcp", "ingest"): None, ("ok-files", "enqueue"): None})
+
+        def api(m):
+            m["routes"]["api"] = {"service": "api", "port": 9210}
+
+        def registry(v):
+            v["edge_tenants"][0]["routes"]["api"] = {"zone": "public", "label": "ok-api", "host_port": 9313}
+        m = build_with(manifest_edit=api, registry_edit=registry)
+        self.assertEqual({r["name"]: r["general_zone"] for r in m["routes"] if r["tenant"] == "ok"},
+                         {"ui": "ok_ui_general", "api": "ok_api_general"})
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_general .* ok\b"):
+            build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "general"}))
+
+    def test_one_tenant_backs_up_a_file_name_once(self):
+        def twice(m):
+            m["backup"].append({"volume": "data", "sqlite": "ok.db", "uid": 10001})
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: backup: sqlite file ok\.db is listed twice"):
+            build_with(manifest_edit=twice)
+        m = build_with(manifest_edit=lambda m: m["backup"].append({"volume": "data", "sqlite": "other.db", "uid": 10002}))
+        self.assertEqual([b["file"] for b in m["backups"] if b["tenant"] == "ok"], ["ok.db", "other.db"])
+
     def test_a_sops_key_has_one_owner(self):
         def clash(m):
             m["secrets"]["files_senders"] = {"source": "owner"}

@@ -212,6 +212,25 @@ class TenantRoutes(unittest.TestCase):
         self.assertEqual(sum(1 for ln in self.public if " host " in ln), sum(1 for ln in site_block(
             render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) + 2)
 
+    def test_two_public_routes_of_one_tenant_get_their_own_general_zone(self):  # EDGE-12
+        def api(m):
+            m["routes"]["api"] = {"service": "api", "port": 9210}
+
+        def registry(r):
+            r["edge_tenants"][0]["routes"]["api"] = {"zone": "public", "label": "ok-api", "host_port": 9313}
+        fv = tenant_test_vars.with_edited_fixtures(load_vars(), {"ok": api}, registry)
+        block = site_block(render("roles/stack/templates/Caddyfile.j2", {**fv, "edge_sites": resolved_sites()}), f"*.{fv['public_zone']}")
+        zones = {h: [ln.split()[1] for ln in handle(block, f"{h}.{fv['public_zone']}")[1] if ln.startswith("zone ")] for h in ("ok", "ok-api")}
+        self.assertEqual(zones, {"ok": ["ok_ui_general", "ok_login", "ok_login_hourly"], "ok-api": ["ok_api_general"]})
+
+    def test_public_tenant_names_get_a_certificate_check(self):
+        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+        check = next(t for t in tasks if "_cert_check" in (t.get("vars") or {}))["vars"]["_cert_check"]
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        real, fixture = (env.from_string(check).render(**v, playbook_dir="/p").split()[1:] for v in (V, FV))
+        self.assertEqual(fixture, real + [f"ok.{FV['public_zone']}", f"ok-mcp.{FV['public_zone']}"])
+        self.assertEqual(real[-1], V["status_private_hostname"])
+
     def test_fixture_private_names_get_a_record(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
         expr = names.strip().removeprefix("{{").removesuffix("}}")
