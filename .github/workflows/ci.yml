@@ -159,6 +159,12 @@ jobs:
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/tenant-stack-test.py
+      - name: Plan mode - what runs for real under --check is reviewed read-only; the tenant role, retire and pre-flight in check mode
+        env:
+          TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/check-mode-test.py
+      - name: Plan report - diffs without values, tasks that would run, the allow-list
+        run: python3 scripts/plan-report-test.py
 
   # The only check the `main` ruleset should require; skipped upstream jobs count as passing.
   ci-gate:

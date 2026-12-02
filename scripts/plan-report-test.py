@@ -56,14 +56,13 @@ LOOPED = task("tenant : Env files", "/home/runner/work/edge/edge/roles/tenant/ta
 
 
 def report(data, allow=None, raw=None):
+    """The callback output goes in on standard input, so no secret-shaped test value is written to a file."""
     with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "plan.json"
-        path.write_text(raw if raw is not None else json.dumps(data))
-        args = [sys.executable, str(REPORT), str(path)]
+        args = [sys.executable, str(REPORT)]
         if allow is not None:
             (Path(d) / "allow.txt").write_text(allow)
-            args[2:2] = ["--allow", str(Path(d) / "allow.txt")]
-        r = child(args)
+            args += ["--allow", str(Path(d) / "allow.txt")]
+        r = child(args, input=raw if raw is not None else json.dumps(data))
     return r.returncode, r.stdout + r.stderr
 
 
