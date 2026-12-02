@@ -17,11 +17,8 @@ _None open._
 
 - `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
   with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
-  in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Status: **open** (owner).
-- Since commsgun became a tenant, two pieces have no production user: the registry-loop form in `scripts/secret_keys.py`
-  (`REGISTRY_LOOP`, `{% for app in <registry> %}…edge_secrets[app.key]`; only its own tests exercise it) and the hand-wired
-  capture in `scripts/tenant-snapshot.py` (`HAND_WIRED = ()`, the stack-role env-file reader). Drop both, or keep the
-  snapshot's reader for the plan's Task 9 comparisons? Status: **open** (owner).
+  in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Kept by stage 1's
+  clean-up: dropping it edits the owner's inventory, and stage 3 reshapes `edge_sites`. Status: **open** (owner).
 
 ## Open questions (unresolved *why* — needs a maintainer)
 
@@ -39,6 +36,7 @@ _None open._
 | What the docs say / issue | Evidence (was) | Resolved | How confirmed |
 |---|---|---|---|
 | `CLAUDE.md#Context Guide`: "cross-repo contracts C1–C8" | webhooks-mcp `docs/contracts.md` ("C9") | 2026-11-15 | Context Guide now says C1–C9 (step-3 refresh); webhooks-mcp `docs/contracts.md` lists C1–C9 |
+| The registry-loop form of `scripts/secret_keys.py` (`REGISTRY_LOOP`) has no production user | `scripts/secret_keys.py` (`REGISTRY_LOOP`) | 2026-12-02 | Not dead: `roles/stack/templates/authelia-config.yml.j2` loops `{% for client in authelia_oidc_clients %}` over `edge_secrets[client.key]`, and without the form `used_keys()` loses `authelia_client_secret_xstockstrat_web_pbkdf2` and `authelia_client_secret_xstockstrat_staging_web_pbkdf2`. `secrets-keys-test.py` (`Repository`) now asserts both |
 
 ## Resolved
 
@@ -46,6 +44,7 @@ Fixed on branch `claude/fix-constitution-findings`; checks run locally on 2026-1
 
 | What the docs say / issue | Evidence (was) | Resolved | How confirmed |
 |---|---|---|---|
+| `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers (branch `sdd/stage1-docs`): every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
 | verify asserted `GET /trader/api/health` → 404 on prod; Caddy routes it to the UI (200) | `.github/workflows/verify.yml` (`for p in … /trader/api/health …`) | 2026-11-15 | verify now expects 200 for that path only; `/`, `/anything-else`, `/agent/api/tools`, `/trader`, `/api/health` stay 404. Run 46 (2026-11-14) failed on exactly this step (`GET /trader/api/health -> 502`, app offline); #45 failed earlier on the STUN timeout and #41 on the nmap `apt` install; #38–40 and #42–44 were not inspected. Not re-run live (out of scope) |
 | The `bearer_mcp` rate-limit zone was the bare `{{ site.limits }}` | `roles/stack/templates/Caddyfile.j2` (`zone {{ site.limits }}`) | 2026-11-15 | Now `{{ site.name }}_{{ site.limits }}` (renders `webhooks-mcp_webhooks_mcp`). New `caddy-routing-test.sh` check adapts the Caddyfile plus a twin `bearer_mcp` site and fails on a shared zone: FAIL (`webhooks_mcp`) with the old line, PASS (14 zones) with the fix; full run 97 PASS / 0 FAIL |
 | Tailnet Gatus probes omitted `[CERTIFICATE_EXPIRATION]`; staging ingest `:8443` had no probe | `roles/stack/templates/gatus-config.yaml.j2` (`x-tailnet`) | 2026-11-15 | `webhooks-ingest` (on the `*.ts` wildcard) asserts `[CERTIFICATE_EXPIRATION] > 336h`; new `webhooks-ingest-staging` probes `https://webhooks.<ts>:8443/healthz`. `gatus-config-test.py` covers both (16 tests OK) |

@@ -313,10 +313,10 @@ closed, so a rotated key is picked up within 300 s (`docs/runbooks/sso.md` § 9.
 The app runs as the tenant project `happybabytracker`; before that, its two services were part of the core project. To go
 back, revert the pull request that moved it and run **Actions → deploy** (`tailnet`); no manual step is needed. That
 revert takes the manifest, the registry entry and the removed core wiring; the tenant role's retire tasks and the
-dead-man's tenant check came in an earlier pull request and stay, and the deploy needs them here. Before the core starts, the deploy brings down every tenant project that is no
-longer in the registry (`docker compose -f /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its
-directory, so port 9212 is free. The core then recreates both containers on the same volume `edge_happybabytracker-data`
-and rewrites `/opt/edge/happybabytracker/`.
+dead-man's tenant check came in an earlier pull request and stay, and the deploy needs them here. Before the core
+starts, the deploy brings down every tenant project that is no longer in the registry (`docker compose -p <name> -f
+/opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its directory, so port 9212 is free. The core then
+recreates both containers on the same volume `edge_happybabytracker-data` and rewrites `/opt/edge/happybabytracker/`.
 
 On the way in, the cutover deploy removed `/opt/edge/happybabytracker/` (the old env files) once the tenant was up and
 healthy: the registry entry's `retire_paths`. The edge dead-man (`edge-deadman`) and node-admin `diagnose-boot` check the
