@@ -352,8 +352,8 @@ A tenant whose manifest sets `ldap: true` signs people in by binding to lldap as
   "Tenants sign in through the directory over verified LDAPS"). Nothing is published.
 - **Recovery.** If the tenant's sign-ins answer "unavailable" because its account's password was changed, deploy: the
   ensure sets it back from SOPS. If the API itself is suspect, rotate `lldap_bind_password_<tenant>` (below) and deploy.
-  An own account that took another wanted account's marker email gets its own back first in the same run, so that alone
-  never stops a deploy.
+  An own account (a `svc-` name in `lldap_strict_readonly` alone) that took another tenant's marker email gets its own
+  back first in the same run, and is deleted then if no tenant asks for it any more, so that never stops a deploy.
 - **The first LDAP tenant.** Before its first deploy, look in lldap's UI for users whose names start with `svc-` (one
   named `svc-<tenant>` in `lldap_strict_readonly` alone would be taken over; one in any other group stops the deploy).
   After it, read `created_ldap_accounts`, `deleted_ldap_accounts` and `left_ldap_accounts` in "Lldap ensure summary".
@@ -363,8 +363,10 @@ A tenant whose manifest sets `ldap: true` signs people in by binding to lldap as
 - **Removal.** When a tenant drops `ldap: true` or leaves the registry, the next deploy deletes `svc-<tenant>` only if
   it is in `lldap_strict_readonly` alone and still holds its email `svc-<tenant>@ldap.invalid`; every other `svc-` user (a
   person, a hand-made account, a leftover, or an abandoned account whose email was changed) is left alone and listed under
-  `left_ldap_accounts` in "Lldap ensure summary". Delete a listed account in lldap's UI once you know whose it is; an
-  abandoned tenant account left this way still reads the directory with a password its former tenant knew. Sessions and tokens a person already holds in the tenant last until
+  `left_ldap_accounts` in "Lldap ensure summary". That list can include a removed tenant's account whose email was
+  changed (the deploy cannot tell it from a hand-made `svc-` account in `lldap_strict_readonly`): it still reads the
+  directory with a password its former tenant knew, so delete it in lldap's UI. Delete any other listed account once
+  you know whose it is. Sessions and tokens a person already holds in the tenant last until
   their next sign-in attempt (accepted, owner; the kit's README).
   - Its SOPS key `lldap_bind_password_<tenant>` stays until the owner removes it (`sops unset`); after the last LDAP
     tenant, so do the four `lldap_ldaps_*` keys, the CA key among them.

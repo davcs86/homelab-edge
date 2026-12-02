@@ -617,8 +617,40 @@ class DirectoryAccounts(Base):
         self.refused(self.settled(account("svc-a", email="svc-b@ldap.invalid"), account("svc-b", email="svc-a@ldap.invalid")),
                      {"svc-a": SVC_PW, "svc-b": SVC2_PW}, "svc-a, svc-b hold each other's marker emails")
 
-    def test_a_wanted_marker_held_by_an_own_account_no_tenant_asks_for_is_still_refused(self):
-        self.refused(self.settled(account("svc-old", email="svc-b@ldap.invalid")), {"svc-b": SVC_PW}, "held by lldap user svc-old")
+    def test_a_wanted_marker_held_by_an_own_account_no_tenant_asks_for_is_repaired_then_deleted(self):
+        # svc-x's tenant was removed after its account took svc-y's marker: left on that deploy, cleared when Y arrives.
+        fake = self.serve(self.settled(account("svc-x", email="svc-y@ldap.invalid")))
+        r = self.ldap_ensure({})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((json.loads(r.stdout)["left_ldap_accounts"], fake.mutations), (["svc-x"], []))
+        r = self.ldap_ensure({"svc-y": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["repaired_ldap_emails"], out["created_ldap_accounts"], out["deleted_ldap_accounts"], out["left_ldap_accounts"]),
+                         (["svc-x"], ["svc-y"], ["svc-x"], []))
+        self.assertEqual([(op, v["user"]["id"] if isinstance(v["user"], dict) else v["user"]) for op, v, _ in fake.mutations],
+                         [("updateUser", "svc-x"), ("createUser", "svc-y"), ("addUserToGroup", "svc-y"), ("deleteUser", "svc-x")])
+        self.assertEqual({u["id"]: u["email"] for u in fake.state["users"]}.get("svc-y"), "svc-y@ldap.invalid")
+        self.assertNotIn("svc-x", {u["id"] for u in fake.state["users"]})
+
+    def test_the_same_run_removes_x_and_adds_y(self):
+        fake = self.serve(self.settled(account("svc-ok"), account("svc-x", email="svc-y@ldap.invalid")))
+        r = self.ldap_ensure({"svc-ok": SVC_PW, "svc-y": SVC2_PW})  # X dropped from the registry, Y added, one deploy
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["created_ldap_accounts"], out["deleted_ldap_accounts"], out["left_ldap_accounts"]), (["svc-y"], ["svc-x"], []))
+        self.assertEqual(sorted(u["id"] for u in fake.state["users"] if u["id"].startswith("svc-")), ["svc-ok", "svc-y"])
+
+    def test_a_holder_that_is_not_the_syncs_own_is_still_refused(self):
+        for holder in (user("svc-x", ["sso_people"], email="svc-y@ldap.invalid"), account("svc-x", groups=(), email="svc-y@ldap.invalid"),
+                       user("bob", ["lldap_strict_readonly"], email="svc-y@ldap.invalid")):
+            with self.subTest(holder=holder["id"]):
+                self.refused(self.settled(holder), {"svc-y": SVC_PW}, f"held by lldap user {holder['id']}")
+                self.log.unlink(missing_ok=True)
+
+    def test_a_holder_whose_own_marker_someone_else_holds_is_refused(self):
+        self.refused(self.settled(account("svc-x", email="svc-y@ldap.invalid"), user("alice", ["sso_people"], email="svc-x@ldap.invalid")),
+                     {"svc-y": SVC_PW}, "svc-x needs its marker email back", "lldap user alice holds it")
 
     def test_an_account_that_is_the_bind_user_is_refused(self):
         self.refused(self.settled(), {"svc-ok": SVC_PW}, "bind user", bind="svc-ok")

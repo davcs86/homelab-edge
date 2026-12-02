@@ -68,7 +68,8 @@ class ReconcilePlan:
 def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain: str, bind_user: str) -> None:
     """A wanted account is this sync's own when it is in READONLY_GROUP and no other group (only an administrator sets
     groups; a user may change their own email): its email `<name>@<domain>` is set, not trusted. Any other holder of a
-    wanted name is refused, never adopted. An unwanted one is deleted only when it also still holds that email."""
+    wanted name is refused, never adopted. An unwanted own one is deleted only when it still holds that email, or holds a
+    wanted one's (its own is put back first, so it goes in the same run)."""
     users = {u["id"].lower(): u for u in state["users"]}
     holders = {(u.get("email") or "").lower(): u["id"] for u in state["users"]}
 
@@ -89,17 +90,25 @@ def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain
                           "only): in lldap's UI delete it if it was left by an interrupted deploy, or rename the person; "
                           "then deploy again")
         holder = holders.get(marker.lower())
-        held_by_own = holder is not None and holder.lower() in wanted and own(users[holder.lower()])
+        held_by_own = (holder is not None and holder.lower() != name.lower() and holder.startswith(prefix)
+                       and own(users[holder.lower()]))
         if holder is not None and holder.lower() != name.lower() and not held_by_own:  # an own one is repaired first
             raise Refused(f"the marker email of directory account {name} is held by lldap user {holder}: "
                           "change that user's email in lldap's UI, then deploy again")
+        if held_by_own and holder.lower() not in wanted:  # no tenant asks for it: its own email back, then deleted
+            plan.repair_ldap_emails.append(holder)
         if u is None:
             plan.create_ldap_accounts.append(name)
             plan.add_ldap_to_readonly.append(name)
         elif (u.get("email") or "").lower() != marker.lower():
             plan.repair_ldap_emails.append(name)
     # A repair writes a unique email: one whose marker another repaired account holds goes after it.
-    pending, ordered = list(plan.repair_ldap_emails), []
+    pending, ordered = list(dict.fromkeys(plan.repair_ldap_emails)), []
+    for n in pending:
+        other = holders.get(f"{n}@{domain}".lower())
+        if other is not None and other.lower() != n.lower() and other.lower() not in {m.lower() for m in pending}:
+            raise Refused(f"directory account {n} needs its marker email back, but lldap user {other} holds it: "
+                          "change that user's email in lldap's UI, then deploy again")
     while pending:
         free = [n for n in pending if holders.get(f"{n}@{domain}".lower(), n).lower() not in {m.lower() for m in pending if m != n}]
         if not free:
@@ -112,8 +121,10 @@ def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain
 
     def marked(u):
         return (u.get("email") or "").lower() == f"{u['id']}@{domain}".lower()
-    plan.delete_ldap_accounts = sorted(u["id"] for u in stale if own(u) and marked(u))
-    plan.left_ldap_accounts = sorted(u["id"] for u in stale if not (own(u) and marked(u)))
+    repaired = {n.lower() for n in plan.repair_ldap_emails}
+    gone = [u for u in stale if own(u) and (marked(u) or u["id"].lower() in repaired)]
+    plan.delete_ldap_accounts = sorted(u["id"] for u in gone)
+    plan.left_ldap_accounts = sorted(u["id"] for u in stale if u not in gone)
 
 
 def ensure_plan(state: dict, groups: list, bind_user: str, ldap: tuple | None = None) -> EnsurePlan:

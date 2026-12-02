@@ -98,8 +98,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   group: lldap lets any user change their own email, so an email cannot mark ownership (a person could have made the
   deploy delete them, or block it); the email `svc-<tenant>@ldap.invalid` is set on every run, never trusted. Any other
   holder of the name (a person, a leftover in no group) is refused, never adopted, and never deleted; a marker email
-  held by someone else is a refusal naming them, unless the holder is another wanted own account, whose email is
-  repaired first. An account no tenant asks for is deleted only when it also still holds its marker email, so an
+  held by someone else is a refusal naming them, unless the holder is itself an own account (a `svc-` name in
+  `lldap_strict_readonly` alone): its own email is put back first, and if no tenant asks for it, it is then deleted in
+  the same run. An account no tenant asks for is otherwise deleted only when it still holds its marker email, so an
   administrator's own read-only `svc-` account (lldap's service-account pattern) is never deleted; names starting with
   `svc-` are the deploy's, and a hand-made one with exactly a tenant's derived name in `lldap_strict_readonly` alone is
   taken over. LDAPS is on only while a
@@ -115,8 +116,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     reads over 17170 equal its LDAP reads (every person and group, no password); with other people's passwords it can sign
     in as them on any of the three ports, LDAPS included; plain 3890 carries cleartext only between lldap and that one
     API. Every deploy puts the account's email and password back. So a compromised tenant can break its own directory
-    sign-in until the next deploy, and hold an email address meanwhile (lldap keeps emails unique); taking another wanted
-    account's marker email does not stop a deploy (repaired first). After its tenant is removed, an account whose email
+    sign-in until the next deploy, and hold an email address meanwhile (lldap keeps emails unique); taking another
+    tenant's marker email does not stop a deploy, even after its own tenant is removed (that holder's email is put back
+    first, and an account no tenant asks for is then deleted). After its tenant is removed, an account whose email
     it changed is left, not deleted, still able to read the directory with the password it knew, until the owner deletes
     it (it is listed in the ensure summary). The owner recovers by deploying, and rotates `lldap_bind_password_<tenant>`
     if the API is suspect. `sso-stack-test.py` pins the reachability and the self-service rights.

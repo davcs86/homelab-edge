@@ -5,6 +5,7 @@ starts the rendered authelia and lldap services hardened on fresh volumes (Revie
 The stack's configuration carries the fixture tenants beside the real ones, so the role groups and the `groups` claim are
 proved end to end. SSO_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker into a failure."""
 import base64
+import fcntl
 import hashlib
 import hmac
 import importlib.util
@@ -124,7 +125,42 @@ class PinnedImage(unittest.TestCase):
             self.assertEqual((wrong.returncode, wrong.stdout.strip()), (0, NO_MATCH), wrong.stderr)
 
 
-PROJECT = "sso-stack-test"
+# Each run's Compose projects carry its pid, so one run's teardown never removes another's. The services keep the
+# rendered subnets, addresses and loopback ports, which two runs cannot share: runs take turns on RUN_LOCK.
+RUN = str(os.getpid())
+PROJECT_PREFIXES = ("sso-stack-test-", "sso-ldaps-test-", "ok-ldap-t9-")
+PROJECT = f"sso-stack-test-{RUN}"
+RUN_LOCK = Path(tempfile.gettempdir()) / "sso-stack-test.lock"
+_lock = []
+
+
+def setUpModule():
+    if not (REQUIRE or docker_ready()):
+        return
+    f = open(RUN_LOCK, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"\nwaiting for another sso-stack-test run ({RUN_LOCK})", file=sys.stderr)
+        fcntl.flock(f, fcntl.LOCK_EX)
+    _lock.append(f)
+    remove_dead_runs()
+
+
+def tearDownModule():
+    for f in _lock:
+        f.close()  # releases the lock
+
+
+def remove_dead_runs():
+    """Projects a crashed run of this file left behind (its pid no longer alive) hold the subnets and ports: take them down."""
+    r = subprocess.run(["docker", "compose", "ls", "-a", "--format", "json"], capture_output=True, text=True, timeout=60)
+    for p in json.loads(r.stdout or "[]") if r.returncode == 0 else []:
+        name = p.get("Name", "")
+        prefix = next((x for x in PROJECT_PREFIXES if name.startswith(x)), None)
+        pid = name[len(prefix):] if prefix else ""
+        if pid.isdigit() and pid != RUN and not Path(f"/proc/{pid}").exists():
+            subprocess.run(["docker", "compose", "-p", name, "down", "-v"], capture_output=True, timeout=300)
 SERVICES = ("lldap", "authelia")
 COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; commsgun-admin is profiled, never started
 # The commsgun tenant as the registry, its manifest and roles/tenant render it; its link is the core's authelia-smtp.
@@ -660,7 +696,9 @@ LM = LV["edge_tenant_model"]
 OK_LDAP = next(t for t in LM["tenants"] if t["name"] == "ok-ldap")
 [DIR_LINK] = [lk for lk in LM["links"] if lk["core_service"] == "lldap"]
 [ACCOUNT] = LM["ldap_accounts"]
-LDAPS_PROJECT = "sso-ldaps-test"
+LDAPS_PROJECT = f"sso-ldaps-test-{RUN}"
+TENANT_PROJECT = f"ok-ldap-t9-{RUN}"  # the rendered tenant's project, renamed for this run
+LINK_NET = f"{DIR_LINK['network']}-{RUN}"  # the link's Docker name edge_<link>, for this run
 STANDIN = cfg.V["lldap_image"]  # the tenant's API as a container that only sleeps, on the rendered tenant compose file
 
 
@@ -703,7 +741,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         cls.write_pair(s["lldap_ldaps_server_crt"], s["lldap_ldaps_server_key"])
         core = yaml.safe_load(cfg.ENV.from_string(cfg.COMPOSE_TEXT).render(**LV, ansible_managed="t"))
         # The link keeps its Docker name edge_<link>, which the tenant's compose file names as external.
-        nets = {"authelia": core["networks"]["authelia"], DIR_LINK["name"]: {**core["networks"][DIR_LINK["name"]], "name": DIR_LINK["network"]}}
+        nets = {"authelia": core["networks"]["authelia"], DIR_LINK["name"]: {**core["networks"][DIR_LINK["name"]], "name": LINK_NET}}
         mini = {"name": LDAPS_PROJECT, "services": {"lldap": core["services"]["lldap"]}, "networks": nets, "volumes": {"lldap-data": None}}
         (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
         cls.compose("down", "-v", check=False)
@@ -737,6 +775,8 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         files = snapshot.tenant_files(text, {"authelia_public_hostname": LV["authelia_public_hostname"], "ansible_managed": "t"},
                                       OK_LDAP, rendered)
         compose = yaml.safe_load(files.pop("compose.yml"))
+        assert compose["networks"][DIR_LINK["name"]] == {"external": True, "name": DIR_LINK["network"]}
+        compose["name"], compose["networks"][DIR_LINK["name"]]["name"] = TENANT_PROJECT, LINK_NET
         for svc in compose["services"].values():
             svc |= {"image": STANDIN, "entrypoint": ["sleep", "infinity"]}
         (cls.tdir / "compose.yml").write_text(yaml.safe_dump(compose))
@@ -801,7 +841,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         ca.write_text(ca_pem or self.secrets["lldap_ldaps_ca_crt"])
         host = urllib.parse.urlsplit(self.api_env["LDAP_URL"]).hostname
         tls = l3.Tls(validate=__import__("ssl").CERT_REQUIRED, ca_certs_file=str(ca), valid_names=[host])
-        return l3.Server(self.address(DIR_LINK["network"]), port=urllib.parse.urlsplit(self.api_env["LDAP_URL"]).port,
+        return l3.Server(self.address(LINK_NET), port=urllib.parse.urlsplit(self.api_env["LDAP_URL"]).port,
                          use_ssl=True, tls=tls, connect_timeout=5)
 
     def bind(self, dn, password, server=None):
@@ -851,7 +891,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         with self.assertRaises(ldap3().core.exceptions.LDAPSocketOpenError):
             self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"], self.ldaps(other))
         tls = ldap3().Tls(validate=__import__("ssl").CERT_REQUIRED, ca_certs_file=str(self.dir / "client-ca.pem"), valid_names=["ldap"])
-        wrong_name = ldap3().Server(self.address(DIR_LINK["network"]), port=6360, use_ssl=True, tls=tls, connect_timeout=5)
+        wrong_name = ldap3().Server(self.address(LINK_NET), port=6360, use_ssl=True, tls=tls, connect_timeout=5)
         with self.assertRaises(ldap3().core.exceptions.LDAPSocketOpenError):
             self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"], wrong_name)
 
@@ -861,10 +901,10 @@ class TestBindAccountCannotWrite(unittest.TestCase):
     def test_from_the_api_lldap_resolves_and_its_ports_are_reachable_but_not_authelias_network(self):
         nets = self.tcompose("ps", "-q", "ok-ldap-api").stdout.strip()
         joined = sorted(json.loads(self.docker("inspect", nets).stdout)[0]["NetworkSettings"]["Networks"])
-        self.assertEqual(joined, sorted(["ok-ldap_ok-ldap", DIR_LINK["network"]]))
+        self.assertEqual(joined, sorted([f"{TENANT_PROJECT}_ok-ldap", LINK_NET]))
         self.assertEqual(self.tcompose("ps", "-q", "ok-ldap-ui").returncode, 0)
         ui = json.loads(self.docker("inspect", self.tcompose("ps", "-q", "ok-ldap-ui").stdout.strip()).stdout)[0]
-        self.assertEqual(sorted(ui["NetworkSettings"]["Networks"]), ["ok-ldap_ok-ldap"])
+        self.assertEqual(sorted(ui["NetworkSettings"]["Networks"]), [f"{TENANT_PROJECT}_ok-ldap"])
         # Decision (docs/decisions.md): 3890 and 17170 stay reachable on the link; lldap cannot bind them apart from 6360.
         for port in (6360, 3890, 17170):
             r = self.api(f"nc -z -w 3 lldap {port}")
@@ -950,6 +990,20 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("svc-intruder", json.loads(r.stdout)["left_ldap_accounts"])
         self.assertEqual(self.user("svc-intruder"), before)
+
+    def test_a_removed_tenants_account_holding_a_new_tenants_marker_is_cleared_in_the_same_run(self):
+        # As if svc-t9x's tenant was compromised (its account set this email) and is removed as Y arrives.
+        self.add_person("svc-t9x", ["lldap_strict_readonly"], email="svc-t9y@ldap.invalid")
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]], "svc-t9y": "-" + secrets.token_urlsafe(24)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["repaired_ldap_emails"], out["created_ldap_accounts"], out["deleted_ldap_accounts"]),
+                         (["svc-t9x"], ["svc-t9y"], ["svc-t9x"]))
+        self.assertIsNone(self.user("svc-t9x"))
+        self.assertEqual(self.user("svc-t9y")["email"], "svc-t9y@ldap.invalid")
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]]})  # Y removed again: its marked account goes
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["deleted_ldap_accounts"], ["svc-t9y"])
 
     def test_an_administrators_own_read_only_svc_account_is_never_deleted(self):
         pw = self.add_person("svc-ops", ["lldap_strict_readonly"], email="ops@example.test")  # lldap's service-account pattern
