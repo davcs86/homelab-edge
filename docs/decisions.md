@@ -107,6 +107,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     one, and no image older than its OAuth modes (webhooks-mcp #17) can start without a key. Tailnet clients are rate-limited there too (zone `webhooks-mcp_mcp`): as on the xstockstrat sites, there is no tailnet bypass.
   - Caddy's ingest body cap (the `ingest` route's `body_limit`, 262144 bytes) must equal the listener's own cap (`MAX_BODY_BYTES` in its repo).
     The listener answers 503 once 32 ingest requests are in flight; publishers must retry.
+  - The MCP route's rate limit is the shared `ratelimit.mcp` (`like: mcp`, 120 a minute per address, the value the retired
+    `ratelimit.webhooks_mcp` had), in its own zone `webhooks-mcp_mcp`. Changing `ratelimit.mcp` therefore changes every MCP route that uses it.
   - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `edge_webhooks-data` (adopted by the tenant). A bind mount would be root-owned and the
     container would exit at start.
   - The store bounds itself (1 GiB budget, 7-day TTL) and is not in the edge backup, by decision: the data is transient.
