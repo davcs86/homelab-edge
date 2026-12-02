@@ -485,7 +485,8 @@ def run_retire(work: Path, edge_root, names, env=None, tasks_from="retire", extr
     `names`; `extra` adds vars such as the `tenant` that retire_paths.yml reads."""
     work.mkdir(parents=True, exist_ok=True)
     vars_json = work / "retire-vars.json"
-    vars_json.write_text(json.dumps({"edge_root": str(edge_root), "edge_tenant_model": {"tenants": [{"name": n} for n in names]},
+    model = {"tenants": [{"name": n} for n in names], "tenant_name_pattern": tenant_model.TENANT_NAME_PATTERN}
+    vars_json.write_text(json.dumps({"edge_root": str(edge_root), "edge_tenant_model": model,
                                      "ansible_python_interpreter": sys.executable, **(extra or {})}))
     play = [{"name": "Retire", "hosts": "localhost", "gather_facts": False, "tasks": [
         {"name": "Run the task file", "ansible.builtin.include_role": {"name": "tenant", "tasks_from": tasks_from}}]}]
@@ -585,15 +586,21 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
         self.assertEqual((rc, self.calls(), self.cwds()), (0, ["compose -p partial down"], ["/"]), out)
         self.assertFalse(root_exists(partial))
 
-    def test_the_project_is_named_by_the_directory_never_by_the_file(self):
-        """A hand-made copy (ok.bak) whose compose file says `name: ok` must never bring down the live tenant ok."""
-        live, copy = self.tenant_dir("ok"), self.tenant_dir("ok.bak")
-        (copy / "compose.yml").write_text("name: ok\n")
-        rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.calls(), [f"compose -p ok.bak -f {copy}/compose.yml down"])
-        self.assertFalse([c for c in self.calls() if c.split()[:3] == ["compose", "-p", "ok"] or "-p" not in c.split()])
-        self.assertTrue((live / "compose.yml").exists())
+    def test_a_departed_name_that_is_not_a_tenant_name_stops_the_play_before_anything_is_stopped(self):
+        """Compose lowercases -p without a compose file, so `OK` would stop tenant ok; `ok.bak` is no project name."""
+        for name, compose in (("OK", False), ("ok.bak", True), ("ok.bak", False)):
+            with self.subTest(f"{name}, compose file {compose}"):
+                remove_tree(self.edge)
+                self.log.unlink(missing_ok=True)
+                live, odd, gone = self.tenant_dir("ok"), self.tenant_dir(name, compose=compose), self.tenant_dir("gone")
+                if compose:
+                    (odd / "compose.yml").write_text("name: ok\n")
+                rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(f"not tenant names, so nothing was stopped or removed; remove them by hand: {name}", out)
+                self.assertEqual(self.calls(), [])
+                for d in (live, odd, gone):
+                    self.assertTrue(d.exists(), d)
 
     def test_a_failed_down_keeps_the_directory(self):
         stuck = self.tenant_dir("stuck", compose=False)

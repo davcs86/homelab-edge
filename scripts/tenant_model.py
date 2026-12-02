@@ -28,6 +28,8 @@ CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 # A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
 LINK_CORE_SERVICES = ("authelia",)
 CORE_TASKS = Path(__file__).resolve().parent.parent / "roles/stack/tasks/main.yml"
+# The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
+TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
 
 
 class TenantError(Exception):
@@ -452,6 +454,7 @@ def build(vars: dict, root: Path) -> dict:
         "owner_secrets": [k for b in built for k in b["owner"]],
         "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
         "retire_forbidden": list(retire_forbidden()),
+        "tenant_name_pattern": TENANT_NAME_PATTERN,
     }
 
 

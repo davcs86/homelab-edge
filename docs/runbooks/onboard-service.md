@@ -107,10 +107,11 @@ its own Compose project under `/opt/edge/tenants/<name>/`.
 - A tenant that leaves the registry is stopped and its directory removed, its volumes kept: before the core starts, the
   deploy runs `docker compose -p <directory name> down` (never `-v`; with `-f <its compose file>` when there is one, from a
   fixed working directory) for each directory under `/opt/edge/tenants/` whose name is not a registered tenant. The
-  directory's name always names the project, never the file's own `name:`, so a copy such as `tenants/ok.bak/` cannot stop
-  tenant `ok`. Reverting a tenant's migration and deploying therefore needs no manual step; its data stays in its volume.
-  A leftover whose name is not a valid Compose project name (`ok.bak` is not one) makes `down` fail and stops the deploy
-  before the core starts: remove it by hand (`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
+  directory's name always names the project, never the file's own `name:`. Reverting a tenant's migration and deploying
+  therefore needs no manual step; its data stays in its volume. A leftover directory whose name is not a valid tenant
+  name (lowercase letters, digits and `-`, the registry's pattern; `OK` and `ok.bak` are not) stops the deploy before
+  anything is stopped or removed, naming it: remove it by hand (`sudo rm -r /opt/edge/tenants/<name>`, after checking
+  nothing of it runs).
 
 ## 5. SSO (only if people log in)
 

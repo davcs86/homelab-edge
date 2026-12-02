@@ -197,6 +197,11 @@ class Model(FixtureModel):
             with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, f"^ok: retire_paths: {re.escape(path)} is "):
                 build_with(registry_edit=lambda v, path=path: v["edge_tenants"][0].update(retire_paths=[path]))
 
+    def test_the_tenant_name_pattern_is_the_schemas(self):  # the retire tasks check departed directory names with it
+        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())
+        self.assertEqual(M["tenant_name_pattern"], schema["$defs"]["tenant_name"]["pattern"])
+        self.assertEqual(tenant_model.TENANT_NAME_PATTERN, schema["$defs"]["tenant_name"]["pattern"])
+
 
 class Refusals(unittest.TestCase):
     def test_forbidden_fields_are_refused(self):
@@ -441,7 +446,7 @@ class Inventory(unittest.TestCase):
         v = tenant_model.load_vars(root / "inventories/prod/group_vars/all")
         self.assertEqual((v.get("edge_tenants"), v.get("edge_links")), ([], []))
         m = tenant_model.build(v, root)
-        self.assertEqual({k: x for k, x in m.items() if x and k != "retire_forbidden"}, {})
+        self.assertEqual({k: x for k, x in m.items() if x and k not in ("retire_forbidden", "tenant_name_pattern")}, {})
 
 
 class LoadVars(unittest.TestCase):
