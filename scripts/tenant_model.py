@@ -374,6 +374,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         for f in s.get("files", []):
             if f["secret"] not in secret_keys or declared[f["secret"].split(".")[0]].get("type") == "object":
                 raise fail(f"{where}: file {f['path']} reads {f['secret']}, which is not a declared string secret")
+            if {".", ".."} & set(f["path"].split("/")):
+                raise fail(f"{where}: file {f['path']} has a . or .. component")
             files.append({"path": f["path"], "source": f"files/{skey}/{posixpath.basename(f['path'])}",
                           "secret": f["secret"], "uid": f["uid"], "mode": f["mode"]})
         if len({f["source"] for f in files}) != len(files):
@@ -462,6 +464,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for b in manifest.get("backup", []):
         if b["volume"] not in volume_names:
             raise fail(f"backup: volume {b['volume']} is not mounted by any service")
+        if b["sqlite"] in (".", ".."):
+            raise fail(f"backup: sqlite file {b['sqlite']} is not a file name")
         if any(x["file"] == b["sqlite"] for x in backups):
             raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})

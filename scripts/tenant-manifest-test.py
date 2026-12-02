@@ -516,6 +516,20 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_general .* ok\b"):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "general"}))
 
+    def test_a_dot_or_dot_dot_component_is_refused_in_a_file_path_or_backup_file(self):
+        """files/<service>/.. would mount the tenant's whole files directory; a backup of `..` names a directory."""
+        for path in ("/etc/..", "/..", "/a/../b", "/.", "/a/./b"):
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok-files: service api: file {re.escape(path)} has a \. or \.\. component$"):
+                build_with("ok-files", manifest_edit=set_path(("services", "api", "files", 0, "path"), path))
+        for name in (".", ".."):
+            with self.subTest(name), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok: backup: sqlite file {re.escape(name)} is not a file name$"):
+                build_with(manifest_edit=set_path(("backup", 0, "sqlite"), name))
+        m = build_with("ok-files", manifest_edit=set_path(("services", "api", "files", 0, "path"), "/a/..b/.c"))
+        api = next(s for t in m["tenants"] if t["name"] == "ok-files" for s in t["services"] if s["key"] == "api")
+        self.assertEqual(api["files"][0]["source"], "files/api/.c")  # a dot inside a name is a name
+
     def test_one_tenant_backs_up_a_file_name_once(self):
         def twice(m):
             m["backup"].append({"volume": "data", "sqlite": "ok.db", "uid": 10001})
