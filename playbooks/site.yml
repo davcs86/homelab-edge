@@ -29,6 +29,7 @@
                         'status_private_hostname': status_private_hostname, 'ntfy_private_hostname': ntfy_private_hostname,
                         'lldap_ui_private_hostname': lldap_ui_private_hostname, 'edge_sites': edge_sites,
                         'authelia_oidc_clients': authelia_oidc_clients, 'sso_groups': sso_groups,
+                        'lldap_base_dn': lldap_base_dn, 'authelia_ldap_bind_user': authelia_ldap_bind_user,
                         'gatus_port': gatus_port, 'authelia_port': authelia_port, 'lldap_ui_port': lldap_ui_port,
                         'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}
       no_log: false

@@ -297,7 +297,8 @@ class Registry(unittest.TestCase):
     def test_the_core_keys_the_tenant_model_refuses_are_the_ones_init_secrets_owns(self):
         self.assertEqual(set(init_secrets.CORE_GENERATED), set(core_secret_keys.CORE_GENERATED_KEYS))
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
-                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS)
+                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS
+                                                       + init_secrets.LDAPS_KEYS)
                 | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")})
         self.assertEqual(set(core_secret_keys.core_keys()), core)
         tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
@@ -568,6 +569,35 @@ class TenantSecrets(unittest.TestCase):
                 msg = self.refused({**self.held(), **{o: PEM for o in FIXTURE_TLS if o != k}})
                 self.assertIn("only part of the set", msg)
                 self.assertNotIn("BEGIN", msg)
+
+
+def _ldap_model():
+    """The real instance plus the fixture LDAP tenant ok-ldap and its directory link."""
+    v = tenant_model.load_vars(*instance.edge_vars_files())
+    return tenant_test_vars.with_fixtures_beside_real(v, tenant_test_vars.LDAP_FIXTURE_REGISTRY)["edge_tenant_model"]
+
+
+class DirectorySecrets(unittest.TestCase):
+    """With an LDAP tenant: its bind password and the directory's LDAPS set, created whole; without one, neither."""
+
+    def test_nothing_of_it_without_an_ldap_tenant(self):
+        self.assertFalse([k for k in init_secrets.GENERATED if k.startswith("lldap_bind_password_")])
+        self.assertNotIn("lldap_ldaps", init_secrets.TENANT_TLS_SETS)
+
+    def test_fill_missing_adds_the_bind_password_and_the_ldaps_set(self):
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(_ldap_model())):
+            written = fill_in_memory(held)
+        self.assertEqual(set(written) - set(held), {"ok_ldap_internal_api_token", "lldap_bind_password_ok_ldap", *init_secrets.LDAPS_KEYS})
+        self.assertRegex(written["lldap_bind_password_ok_ldap"], r"^[A-Za-z0-9_-]{48}$")
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "ca.crt").write_text(written["lldap_ldaps_ca_crt"])
+        (d / "server.crt").write_text(written["lldap_ldaps_server_crt"])
+        v = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "lldap", "-purpose", "sslserver",
+                            str(d / "server.crt")], capture_output=True, text=True)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        self.assertTrue(written["lldap_ldaps_server_key"].startswith("-----BEGIN PRIVATE KEY-----\n"))  # PKCS#8, as lldap reads it
 
 
 if __name__ == "__main__":

@@ -124,7 +124,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    digest), a `subnet`: a `/28` inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a
    `zone` (`public` or `private`), a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not
    bound by the core). CI also builds the test fixtures beside the real registry, so the subnet and port must be free in
-   both `instance/tenants/registry.yml` and `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
+   `instance/tenants/registry.yml`, `scripts/tenant-fixtures/registry.yml` and `scripts/tenant-fixtures/registry-ldap.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
    `extra_secrets`.
    `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the matrix
    of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither
@@ -140,6 +140,13 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    creates the manifest's generated secrets (and the OIDC client pair) and keeps every present key. The `production`
    approval and branch restriction, and what to read before approving, are in `docs/runbooks/commsgun.md` § 2, step 3.
    Then add each `source: owner` secret with `sops set` on the same branch (`instance/secrets/README.md`).
+   A tenant whose manifest sets `ldap: true` (people sign in through the directory) needs, in the same PR: an
+   `edge_links` entry `{name: <link>, subnet: <a free /28>, core_service: lldap, tenant: <name>}` (no `provides`, no
+   `address`; the free-subnet rule of step 3 applies), and a service keyed `api` in the manifest; `fill_missing` then also
+   creates `lldap_bind_password_<name>` and, for the first such tenant, the directory's LDAPS set. Before the deploy,
+   look in lldap's UI for existing `svc-` users; after it, read the ensure summary's `deleted_ldap_accounts` and
+   `left_ldap_accounts`, and put each person in the tenant's group and a role group `<name>-<role>` in lldap's UI
+   (`docs/runbooks/sso.md` § 9.10).
 6. **Merge**, run **Actions → deploy** (`tailnet`), then **Actions → verify**. Check the tenant's Gatus endpoints
    (`<name>-<probe name>`) on `status.private.<domain>` and its log with
    `sudo docker compose -f /opt/edge/tenants/<name>/compose.yml logs`.
@@ -174,6 +181,10 @@ field and, for a clash, both sources; nothing on the edge changes:
   a variably counted atom. That last rule also refuses common hostname and IPv4 forms: write
   `^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$` rather than `^([a-z0-9-]+\.)+[a-z]+$`, and
   `^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$` rather than `^[0-9]{1,3}(\.[0-9]{1,3}){3}$`.
+- **The directory's values.** With `ldap: true`: no started service keyed `api`, one of `LDAP_URL`, `LDAP_BASE_DN`,
+  `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD`, `LDAP_CA_FILE` in its `env`, a file of its own at `/etc/ssl/ldap-ca.pem` (or
+  named `ldap-ca.pem`), or not exactly one `edge_links` entry with `core_service: lldap` for the tenant; and such an
+  entry for a tenant without `ldap: true`.
 - `mem_limit` has no upper bound in the model: the right ceiling depends on the droplet the owner picks, so the
   registry's reviewer checks it.
 

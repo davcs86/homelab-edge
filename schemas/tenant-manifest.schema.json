@@ -9,6 +9,7 @@
     "schema": {"const": 1},
     "name": {"$ref": "#/$defs/tenant_name"},
     "roles": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/role"}},
+    "ldap": {"type": "boolean"},
     "images": {
       "type": "object",
       "minProperties": 1,

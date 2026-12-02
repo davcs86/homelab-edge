@@ -49,7 +49,11 @@ services:
       {{ tenant.network }}: {gw_priority: {{ s.gw_priority }}}
 {% endif %}
 {% for link in s.links %}
+{% if link.address %}
       {{ link.name }}: {ipv4_address: "{{ link.address }}"}
+{% else %}
+      {{ link.name }}: {}
+{% endif %}
 {% endfor %}
 {% else %}
     networks: [{{ tenant.network }}]

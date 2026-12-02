@@ -21,6 +21,7 @@ import tenant_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_REGISTRY = ROOT / "scripts/tenant-fixtures/registry.yml"
+LDAP_FIXTURE_REGISTRY = ROOT / "scripts/tenant-fixtures/registry-ldap.yml"
 
 
 def with_model(vars: dict, registry: Path | None = None) -> dict:

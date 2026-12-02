@@ -61,7 +61,7 @@ def user(uid, groups=(), sub=None, email=None):
     attrs = [{"name": "mail", "value": [email or f"{uid}@example.test"]}, {"name": "uuid", "value": ["b653b1c3-d9ef-3a6e-a6a2-6145eea8ecad"]}]
     if sub is not None:
         attrs.append({"name": "sso-sub", "value": [sub]})
-    return {"id": uid, "groups": [{"displayName": g} for g in groups], "attributes": attrs}
+    return {"id": uid, "email": email or f"{uid}@example.test", "groups": [{"displayName": g} for g in groups], "attributes": attrs}
 
 
 def lldap_state(groups=(), attr=None, users=()):
@@ -133,9 +133,13 @@ class FakeLldap:
         elif op == "addUserToGroup":
             name = next(g["displayName"] for g in s["groups"] if g["id"] == v["group"])
             next(u for u in s["users"] if u["id"] == v["user"])["groups"].append({"displayName": name})
+        elif op == "deleteUser":
+            s["users"] = [u for u in s["users"] if u["id"] != v["user"]]
         elif op == "updateUser":
             u = next(u for u in s["users"] if u["id"] == v["user"]["id"])
-            for a in v["user"]["insertAttributes"]:
+            if "email" in v["user"]:
+                u["email"] = v["user"]["email"]
+            for a in v["user"].get("insertAttributes", []):
                 u["attributes"] = [x for x in u["attributes"] if x["name"] != a["name"]] + [a]
         return {"data": {op: {"ok": True}}}
 
@@ -498,6 +502,209 @@ class Reconcile(Base):
         self.assertEqual(set(json.loads(e.stdout)), {"created_groups", "created_attribute", "created_bind_user"})
         self.assertNoValues(e)
 
+
+PREFIX, DOMAIN = "svc-", "ldap.invalid"
+SVC_PW, SVC2_PW = "-xSvcOkFakeSecret0123456789", "-xSvcTwoFakeSecret0123456789"
+
+
+def account(uid, groups=("lldap_strict_readonly",), email=None):
+    return user(uid, groups, email=email or f"{uid}@{DOMAIN}")
+
+
+class DirectoryAccounts(Base):
+    """A read-only account per LDAP tenant. The sync's own: the derived name, in lldap_strict_readonly and no other group
+    (only an administrator sets groups; a person can change their own email). Created, its marker email and password set
+    on every run, deleted when no tenant asks for it; a person or a leftover holding the name is refused, never adopted."""
+
+    def ldap_ensure(self, accounts, *, bind=BIND, prefix=True):
+        stdin = {"admin_password": ADMIN_PW, "bind_password": BIND_PW, "ldap_accounts": accounts}
+        extra = ["--ldap-prefix", PREFIX, "--ldap-domain", DOMAIN] if prefix else []
+        return self.run_sync("ensure", "--groups", *GROUPS, "--bind-user", bind, "--bind-email", "authelia@ldap.invalid",
+                             *extra, stdin=stdin)
+
+    def settled(self, *users):
+        return lldap_state(groups=[*GROUPS, "ok", "ok-admin"], attr=GOOD_ATTR, users=[user(BIND, ["lldap_password_manager"]), *users])
+
+    def refused(self, state, accounts, *needles, bind=BIND):
+        fake = self.serve(state)
+        r = self.ldap_ensure(accounts, bind=bind)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        for needle in needles:
+            self.assertIn(needle, r.stderr)
+        self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
+        self.assertNoValues(r, SVC_PW)
+        fake.close()
+        self.lldap = None
+        return r
+
+    def test_a_missing_account_is_created_in_strict_readonly_alone_with_its_marker(self):
+        fake = self.serve(self.settled())
+        r = self.ldap_ensure({"svc-ok": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), {"created_groups": [], "created_attribute": False, "created_bind_user": False,
+                                                "created_ldap_accounts": ["svc-ok"], "deleted_ldap_accounts": [],
+                                                "repaired_ldap_emails": [], "left_ldap_accounts": []})
+        ro = next(g["id"] for g in fake.state["groups"] if g["displayName"] == "lldap_strict_readonly")
+        self.assertEqual([(op, v) for op, v, _ in fake.mutations],
+                         [("createUser", {"user": {"id": "svc-ok", "email": "svc-ok@ldap.invalid"}}),
+                          ("addUserToGroup", {"user": "svc-ok", "group": ro})])
+        self.assertEqual(next(u for u in fake.state["users"] if u["id"] == "svc-ok")["groups"],
+                         [{"displayName": "lldap_strict_readonly"}])
+        self.assertEqual([c[-1] for c in self.docker_calls()], [BIND, "svc-ok"])
+        self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW])
+        self.assertNoValues(r, SVC_PW)
+
+    def test_a_second_run_writes_nothing_but_sets_each_password_again(self):
+        fake = self.serve(self.settled(account("svc-ok")))
+        r = self.ldap_ensure({"svc-ok": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["created_ldap_accounts"], [])
+        self.assertEqual(fake.mutations, [])
+        self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW])  # a changed SOPS value, or one the account set itself, is put back
+
+    def test_an_email_the_account_changed_itself_is_put_back(self):
+        fake = self.serve(self.settled(account("svc-ok", email="me@example.test")))
+        r = self.ldap_ensure({"svc-ok": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repaired_ldap_emails"], ["svc-ok"])
+        self.assertEqual([(op, v) for op, v, _ in fake.mutations],
+                         [("updateUser", {"user": {"id": "svc-ok", "email": "svc-ok@ldap.invalid"}})])
+        self.assertEqual(next(u for u in fake.state["users"] if u["id"] == "svc-ok")["email"], "svc-ok@ldap.invalid")
+
+    def test_a_wanted_name_held_by_a_person_or_a_leftover_is_refused_never_adopted(self):
+        cases = ((user("svc-ok", ["sso_people"], email="svc-ok@ldap.invalid"), "sso_people"),  # a person, even with the marker
+                 (user("svc-ok", ["sso_people", "lldap_strict_readonly"]), "sso_people"),
+                 (account("svc-ok", groups=("lldap_strict_readonly", "lldap_admin")), "lldap_admin"),
+                 (account("svc-ok", groups=("lldap_strict_readonly", "ok-admin")), "ok-admin"),
+                 (account("svc-ok", groups=()), "in no group"),  # what a run interrupted between create and add leaves
+                 (user("svc-ok"), "in no group"))
+        for existing, needle in cases:
+            with self.subTest(existing=existing):
+                r = self.refused(self.settled(existing), {"svc-ok": SVC_PW}, "svc-ok", needle)
+                self.assertIn("lldap's UI", r.stderr)  # says what the owner does
+
+    def test_a_marker_email_held_by_another_user_is_refused_naming_that_user(self):
+        squatter = user("alice", ["sso_people"], email="SVC-OK@ldap.invalid")  # lldap compares emails lower-cased
+        self.refused(self.settled(squatter), {"svc-ok": SVC_PW}, "marker email of directory account svc-ok", "held by lldap user alice")
+        self.refused(self.settled(squatter, account("svc-ok", email="other@example.test")), {"svc-ok": SVC_PW}, "alice")
+
+    def test_a_hand_made_read_only_svc_account_survives_a_deploy_with_no_ldap_tenant(self):
+        fake = self.serve(self.settled(account("svc-ops", email="ops@example.test")))
+        r = self.ldap_ensure({})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((json.loads(r.stdout)["deleted_ldap_accounts"], json.loads(r.stdout)["left_ldap_accounts"]), ([], ["svc-ops"]))
+        self.assertEqual(fake.mutations, [])
+
+    def test_a_wanted_marker_held_by_another_own_wanted_account_is_repaired_first(self):
+        fake = self.serve(self.settled(account("svc-a", email="SVC-B@ldap.invalid")))  # svc-a took svc-b's marker
+        r = self.ldap_ensure({"svc-a": SVC_PW, "svc-b": SVC2_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["repaired_ldap_emails"], out["created_ldap_accounts"]), (["svc-a"], ["svc-b"]))
+        self.assertEqual([(op, v["user"]["id"] if op != "addUserToGroup" else v["user"]) for op, v, _ in fake.mutations],
+                         [("updateUser", "svc-a"), ("createUser", "svc-b"), ("addUserToGroup", "svc-b")])
+        emails = {u["id"]: u["email"] for u in fake.state["users"]}
+        self.assertEqual((emails["svc-a"], emails["svc-b"]), ("svc-a@ldap.invalid", "svc-b@ldap.invalid"))
+
+    def test_repairs_run_in_an_order_that_frees_each_marker_and_a_cycle_is_refused(self):
+        fake = self.serve(self.settled(account("svc-a", email="svc-b@ldap.invalid"), account("svc-b", email="x@example.test")))
+        r = self.ldap_ensure({"svc-a": SVC_PW, "svc-b": SVC2_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([v["user"]["id"] for op, v, _ in fake.mutations], ["svc-a", "svc-b"])  # svc-a first frees svc-b's
+        fake.close()
+        self.lldap = None
+        self.log.unlink()
+        self.refused(self.settled(account("svc-a", email="svc-b@ldap.invalid"), account("svc-b", email="svc-a@ldap.invalid")),
+                     {"svc-a": SVC_PW, "svc-b": SVC2_PW}, "svc-a, svc-b hold each other's marker emails")
+
+    def test_a_wanted_marker_held_by_an_own_account_no_tenant_asks_for_is_repaired_then_deleted(self):
+        # svc-x's tenant was removed after its account took svc-y's marker: left on that deploy, cleared when Y arrives.
+        fake = self.serve(self.settled(account("svc-x", email="svc-y@ldap.invalid")))
+        r = self.ldap_ensure({})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((json.loads(r.stdout)["left_ldap_accounts"], fake.mutations), (["svc-x"], []))
+        r = self.ldap_ensure({"svc-y": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["repaired_ldap_emails"], out["created_ldap_accounts"], out["deleted_ldap_accounts"], out["left_ldap_accounts"]),
+                         (["svc-x"], ["svc-y"], ["svc-x"], []))
+        self.assertEqual([(op, v["user"]["id"] if isinstance(v["user"], dict) else v["user"]) for op, v, _ in fake.mutations],
+                         [("updateUser", "svc-x"), ("createUser", "svc-y"), ("addUserToGroup", "svc-y"), ("deleteUser", "svc-x")])
+        self.assertEqual({u["id"]: u["email"] for u in fake.state["users"]}.get("svc-y"), "svc-y@ldap.invalid")
+        self.assertNotIn("svc-x", {u["id"] for u in fake.state["users"]})
+
+    def test_the_same_run_removes_x_and_adds_y(self):
+        fake = self.serve(self.settled(account("svc-ok"), account("svc-x", email="svc-y@ldap.invalid")))
+        r = self.ldap_ensure({"svc-ok": SVC_PW, "svc-y": SVC2_PW})  # X dropped from the registry, Y added, one deploy
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["created_ldap_accounts"], out["deleted_ldap_accounts"], out["left_ldap_accounts"]), (["svc-y"], ["svc-x"], []))
+        self.assertEqual(sorted(u["id"] for u in fake.state["users"] if u["id"].startswith("svc-")), ["svc-ok", "svc-y"])
+
+    def test_a_holder_that_is_not_the_syncs_own_is_still_refused(self):
+        for holder in (user("svc-x", ["sso_people"], email="svc-y@ldap.invalid"), account("svc-x", groups=(), email="svc-y@ldap.invalid"),
+                       user("bob", ["lldap_strict_readonly"], email="svc-y@ldap.invalid")):
+            with self.subTest(holder=holder["id"]):
+                self.refused(self.settled(holder), {"svc-y": SVC_PW}, f"held by lldap user {holder['id']}")
+                self.log.unlink(missing_ok=True)
+
+    def test_a_holder_whose_own_marker_someone_else_holds_is_refused(self):
+        self.refused(self.settled(account("svc-x", email="svc-y@ldap.invalid"), user("alice", ["sso_people"], email="svc-x@ldap.invalid")),
+                     {"svc-y": SVC_PW}, "svc-x needs its marker email back", "lldap user alice holds it")
+
+    def test_an_account_that_is_the_bind_user_is_refused(self):
+        self.refused(self.settled(), {"svc-ok": SVC_PW}, "bind user", bind="svc-ok")
+
+    def test_only_the_syncs_own_accounts_no_tenant_asks_for_are_deleted(self):
+        people = [user("alice", ["sso_people"]), user("svc-person", ["sso_people"], email="svc-person@ldap.invalid"),
+                  user("svc-plain"), account("svc-leftover", groups=()), account("svc-admin", groups=("lldap_strict_readonly", "lldap_admin"))]
+        # svc-ops: an administrator's own read-only account; svc-renamed: one of ours whose email was changed
+        people += [account("svc-ops", email="ops@example.test"), account("svc-renamed", email="x@example.test")]
+        fake = self.serve(self.settled(account("svc-ok"), account("svc-gone"), *people))
+        r = self.ldap_ensure({"svc-ok": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["deleted_ldap_accounts"], ["svc-gone"])  # its name, strict_readonly alone, and its marker email
+        self.assertEqual(out["left_ldap_accounts"], ["svc-admin", "svc-leftover", "svc-ops", "svc-person", "svc-plain", "svc-renamed"])
+        self.assertEqual([(op, v["user"]) for op, v, _ in fake.mutations], [("deleteUser", "svc-gone")])
+        for p in people:
+            self.assertIn(p, fake.state["users"])
+
+    def test_the_last_account_goes_when_no_tenant_asks(self):
+        self.serve(self.settled(account("svc-ok")))
+        r = self.ldap_ensure({})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["deleted_ldap_accounts"], ["svc-ok"])
+        self.assertEqual([c[-1] for c in self.docker_calls()], [BIND])
+
+    def test_two_accounts_each_get_their_own_password_by_env_only(self):
+        self.serve(self.settled())
+        r = self.ldap_ensure({"svc-a": SVC_PW, "svc-b": SVC2_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW, SVC2_PW])
+        for argv in self.docker_calls():
+            self.assertFalse([a for a in argv if SVC_PW in a or SVC2_PW in a], argv)
+        self.assertNoValues(r, SVC_PW, SVC2_PW)
+
+    def test_accounts_need_the_prefix_and_a_password(self):
+        for accounts, prefix, needle in (({"svc-ok": SVC_PW}, False, "--ldap-prefix"), ({"ok": SVC_PW}, True, "ok"),
+                                         ({"svc-ok": ""}, True, "ldap_accounts"), ([], True, "ldap_accounts")):
+            with self.subTest(accounts=accounts, prefix=prefix):
+                fake = self.serve(self.settled())
+                r = self.ldap_ensure(accounts, prefix=prefix)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(needle, r.stderr)
+                self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
+                self.assertNoValues(r, SVC_PW)
+                fake.close()
+                self.lldap = None
+
+    def test_without_the_prefix_nothing_of_this_runs(self):
+        fake = self.serve(self.settled(account("svc-ok")))
+        r = self.ensure()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(set(json.loads(r.stdout)), {"created_groups", "created_attribute", "created_bind_user"})
+        self.assertEqual(fake.mutations, [])
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,11 +2,14 @@
 """Run by the deploy on the edge, after lldap is up and before Authelia serves (SSO spec § 4.7, § 4.10).
 
   ensure     lldap has the SSO groups, the hidden read-only `sso-sub` attribute and Authelia's bind account (in
-             lldap_password_manager only), and that account's password is the one in SOPS.
+             lldap_password_manager only), and that account's password is the one in SOPS. With --ldap-prefix, each
+             LDAP tenant's read-only account (in lldap_strict_readonly only, email `<name>@<--ldap-domain>`) exists with
+             its SOPS password, and such an account no tenant asks for, still holding that email, is deleted.
   reconcile  each sso_people member's `sub` is the same in Authelia's storage and in lldap's `sso-sub`.
 
 Usage: sso_sync.py ensure --lldap-url URL --compose FILE --groups G... --bind-user NAME --bind-email EMAIL
-         (stdin: {"admin_password": ..., "bind_password": ...})
+         [--ldap-prefix PREFIX --ldap-domain DOMAIN]
+         (stdin: {"admin_password": ..., "bind_password": ..., "ldap_accounts": {name: password, ...}})
        sso_sync.py reconcile --lldap-url URL --compose FILE   (stdin: {"admin_password": ...})
 The secrets come on stdin as one JSON object, never in argv or the environment.
 Exit 0 done, 2 refused (unsafe state or mismatch; nothing written), 1 error. Prints one JSON object of usernames and
@@ -26,10 +29,11 @@ import yaml
 SUB_ATTRIBUTE = "sso-sub"
 PEOPLE_GROUP = "sso_people"
 PASSWORD_MANAGER_GROUP = "lldap_password_manager"
+READONLY_GROUP = "lldap_strict_readonly"
 ADMIN_USER = "admin"
 EXPORT_PATH = "/data/.sub-export.yml"
 AUTHELIA_CONFIG = "/config/configuration.yml"
-STATE_QUERY = ("{ groups { id displayName } users { id groups { displayName } attributes { name value } } "
+STATE_QUERY = ("{ groups { id displayName } users { id email groups { displayName } attributes { name value } } "
                "schema { userSchema { attributes { name attributeType isList isVisible isEditable } } } }")
 
 
@@ -47,6 +51,11 @@ class EnsurePlan:
     create_attribute: bool = False
     create_bind_user: bool = False
     add_bind_to_password_manager: bool = False
+    create_ldap_accounts: list = field(default_factory=list)
+    add_ldap_to_readonly: list = field(default_factory=list)
+    delete_ldap_accounts: list = field(default_factory=list)
+    repair_ldap_emails: list = field(default_factory=list)
+    left_ldap_accounts: list = field(default_factory=list)
 
 
 @dataclass
@@ -56,8 +65,73 @@ class ReconcilePlan:
     mismatched: list = field(default_factory=list)
 
 
-def ensure_plan(state: dict, groups: list, bind_user: str) -> EnsurePlan:
+def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain: str, bind_user: str) -> None:
+    """A wanted account is this sync's own when it is in READONLY_GROUP and no other group (only an administrator sets
+    groups; a user may change their own email): its email `<name>@<domain>` is set, not trusted. Any other holder of a
+    wanted name is refused, never adopted. An unwanted own one is deleted only when it still holds that email, or holds a
+    wanted one's (its own is put back first, so it goes in the same run)."""
+    users = {u["id"].lower(): u for u in state["users"]}
+    holders = {(u.get("email") or "").lower(): u["id"] for u in state["users"]}
+
+    def own(u):
+        return [g["displayName"] for g in u["groups"]] == [READONLY_GROUP]
+
+    wanted = {a.lower() for a in accounts}
+
+    for name in accounts:
+        marker = f"{name}@{domain}"
+        if name.lower() == bind_user.lower():
+            raise Refused(f"directory account {name} is Authelia's bind user")
+        u = users.get(name.lower())
+        if u is not None and not own(u):
+            groups = sorted(g["displayName"] for g in u["groups"])
+            where = f"in group(s) {', '.join(groups)}" if groups else "in no group"
+            raise Refused(f"lldap user {name} exists {where}, so it is not this deploy's directory account (in {READONLY_GROUP} "
+                          "only): in lldap's UI delete it if it was left by an interrupted deploy, or rename the person; "
+                          "then deploy again")
+        holder = holders.get(marker.lower())
+        held_by_own = (holder is not None and holder.lower() != name.lower() and holder.startswith(prefix)
+                       and own(users[holder.lower()]))
+        if holder is not None and holder.lower() != name.lower() and not held_by_own:  # an own one is repaired first
+            raise Refused(f"the marker email of directory account {name} is held by lldap user {holder}: "
+                          "change that user's email in lldap's UI, then deploy again")
+        if held_by_own and holder.lower() not in wanted:  # no tenant asks for it: its own email back, then deleted
+            plan.repair_ldap_emails.append(holder)
+        if u is None:
+            plan.create_ldap_accounts.append(name)
+            plan.add_ldap_to_readonly.append(name)
+        elif (u.get("email") or "").lower() != marker.lower():
+            plan.repair_ldap_emails.append(name)
+    # A repair writes a unique email: one whose marker another repaired account holds goes after it.
+    pending, ordered = list(dict.fromkeys(plan.repair_ldap_emails)), []
+    for n in pending:
+        other = holders.get(f"{n}@{domain}".lower())
+        if other is not None and other.lower() != n.lower() and other.lower() not in {m.lower() for m in pending}:
+            raise Refused(f"directory account {n} needs its marker email back, but lldap user {other} holds it: "
+                          "change that user's email in lldap's UI, then deploy again")
+    while pending:
+        free = [n for n in pending if holders.get(f"{n}@{domain}".lower(), n).lower() not in {m.lower() for m in pending if m != n}]
+        if not free:
+            raise Refused(f"directory accounts {', '.join(sorted(pending))} hold each other's marker emails: "
+                          "set one of their emails to anything else in lldap's UI, then deploy again")
+        ordered += free
+        pending = [n for n in pending if n not in free]
+    plan.repair_ldap_emails = ordered
+    stale = [u for u in state["users"] if u["id"].startswith(prefix) and u["id"].lower() not in wanted]
+
+    def marked(u):
+        return (u.get("email") or "").lower() == f"{u['id']}@{domain}".lower()
+    repaired = {n.lower() for n in plan.repair_ldap_emails}
+    gone = [u for u in stale if own(u) and (marked(u) or u["id"].lower() in repaired)]
+    plan.delete_ldap_accounts = sorted(u["id"] for u in gone)
+    plan.left_ldap_accounts = sorted(u["id"] for u in stale if u not in gone)
+
+
+def ensure_plan(state: dict, groups: list, bind_user: str, ldap: tuple | None = None) -> EnsurePlan:
+    """ldap: (account names, prefix, domain), or None to leave directory accounts alone."""
     plan = EnsurePlan()
+    if ldap is not None:
+        ldap_plan(plan, state, *ldap, bind_user)
     existing = {g["displayName"].lower() for g in state["groups"]}  # lldap's group names are unique case-insensitively
     plan.create_groups = [g for g in groups if g.lower() not in existing]
     attrs = {a["name"]: a for a in state["schema"]["userSchema"]["attributes"]}
@@ -190,7 +264,7 @@ def authelia_run(compose_file, *args):
     return compose(compose_file, "run", "--rm", "--no-deps", "-T", "authelia", *args)
 
 
-def read_secrets(stream, *keys) -> list:
+def read_secrets(stream, *keys, optional=()) -> list:
     try:
         doc = json.loads(stream.read())
     except ValueError:
@@ -200,13 +274,39 @@ def read_secrets(stream, *keys) -> list:
     for k in keys:
         if not isinstance(doc.get(k), str) or not doc[k]:
             raise SyncError(f"stdin lacks {k}")
-    return [doc[k] for k in keys]
+    return [doc[k] for k in keys] + [doc.get(k) for k in optional]
 
 
-def ensure(args, admin_password, bind_password) -> dict:
+def set_password(args, token, user, password):
+    # Docker's exec events record argv, not env: the password goes by env, and the token is revoked after.
+    r = compose(args.compose, "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap", "/app/lldap_set_password",
+                "--base-url", "http://localhost:17170", f"--token={token}", "--username", user,
+                env={**os.environ, "LLDAP_USER_PASSWORD": password})
+    if r.returncode != 0:
+        raise SyncError(f"lldap_set_password for {user} exited {r.returncode}")
+
+
+def ldap_accounts(args, accounts) -> dict:
+    if accounts is None:
+        return None
+    if not isinstance(accounts, dict) or not all(isinstance(v, str) and v for v in accounts.values()):
+        raise SyncError("stdin's ldap_accounts is not a map of account names to passwords")
+    if args.ldap_prefix is None or args.ldap_domain is None:
+        raise SyncError("ldap_accounts needs --ldap-prefix and --ldap-domain")
+    for name in accounts:
+        if not name.startswith(args.ldap_prefix) or name == args.ldap_prefix:
+            raise SyncError(f"{name} is not a directory account name (it lacks the prefix {args.ldap_prefix})")
+    return accounts
+
+
+def ensure(args, admin_password, bind_password, accounts=None) -> dict:
+    if args.ldap_prefix is not None and accounts is None:
+        accounts = {}
+    accounts = ldap_accounts(args, accounts)
     ld = Lldap(args.lldap_url, admin_password)
     state = ld.state()
-    plan = ensure_plan(state, args.groups, args.bind_user)
+    plan = ensure_plan(state, args.groups, args.bind_user,
+                       None if accounts is None else (list(accounts), args.ldap_prefix, args.ldap_domain))
     for name in plan.create_groups:
         ld.gql("mutation($name: String!) { createGroup(name: $name) { id } }", {"name": name}, "createGroup")
     if plan.create_attribute:
@@ -221,17 +321,33 @@ def ensure(args, admin_password, bind_password) -> dict:
             raise SyncError(f"lldap has no {PASSWORD_MANAGER_GROUP} group")
         ld.gql("mutation($user: String!, $group: Int!) { addUserToGroup(userId: $user, groupId: $group) { ok } }",
                {"user": args.bind_user, "group": gid}, "addUserToGroup")
-    # Docker's exec events record argv, not env: the password goes by env, and the token is revoked after.
+    if plan.add_ldap_to_readonly:
+        ro = next((g["id"] for g in state["groups"] if g["displayName"] == READONLY_GROUP), None)
+        if ro is None:
+            raise SyncError(f"lldap has no {READONLY_GROUP} group")
+    for name in plan.repair_ldap_emails:  # first: a repaired email may be the marker a new account needs
+        ld.gql("mutation($user: UpdateUserInput!) { updateUser(user: $user) { ok } }",
+               {"user": {"id": name, "email": f"{name}@{args.ldap_domain}"}}, "updateUser")
+    for name in plan.create_ldap_accounts:
+        ld.gql("mutation($user: CreateUserInput!) { createUser(user: $user) { id } }",
+               {"user": {"id": name, "email": f"{name}@{args.ldap_domain}"}}, "createUser")
+    for name in plan.add_ldap_to_readonly:
+        ld.gql("mutation($user: String!, $group: Int!) { addUserToGroup(userId: $user, groupId: $group) { ok } }",
+               {"user": name, "group": ro}, "addUserToGroup")
+    for name in plan.delete_ldap_accounts:
+        ld.gql("mutation($user: String!) { deleteUser(userId: $user) { ok } }", {"user": name}, "deleteUser")
     try:
-        r = compose(args.compose, "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap", "/app/lldap_set_password",
-                    "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", args.bind_user,
-                    env={**os.environ, "LLDAP_USER_PASSWORD": bind_password})
+        set_password(args, ld.token, args.bind_user, bind_password)
+        for name, password in (accounts or {}).items():
+            set_password(args, ld.token, name, password)
     finally:
         ld.logout()
-    if r.returncode != 0:
-        raise SyncError(f"lldap_set_password for {args.bind_user} exited {r.returncode}")
-    return {"created_groups": plan.create_groups, "created_attribute": plan.create_attribute,
-            "created_bind_user": plan.create_bind_user}
+    summary = {"created_groups": plan.create_groups, "created_attribute": plan.create_attribute,
+               "created_bind_user": plan.create_bind_user}
+    if accounts is not None:
+        summary |= {"created_ldap_accounts": plan.create_ldap_accounts, "deleted_ldap_accounts": plan.delete_ldap_accounts,
+                    "repaired_ldap_emails": plan.repair_ldap_emails, "left_ldap_accounts": plan.left_ldap_accounts}
+    return summary
 
 
 def authelia_export(compose_file) -> dict:
@@ -287,10 +403,12 @@ def main(argv=None) -> int:
     e.add_argument("--groups", nargs="+", required=True)
     e.add_argument("--bind-user", required=True)
     e.add_argument("--bind-email", required=True)
+    e.add_argument("--ldap-prefix")
+    e.add_argument("--ldap-domain")
     args = p.parse_args(argv)
     try:
         if args.cmd == "ensure":
-            print(json.dumps(ensure(args, *read_secrets(sys.stdin, "admin_password", "bind_password"))))
+            print(json.dumps(ensure(args, *read_secrets(sys.stdin, "admin_password", "bind_password", optional=("ldap_accounts",)))))
             return 0
         summary, refused = reconcile(args, *read_secrets(sys.stdin, "admin_password"))
         print(json.dumps(summary))

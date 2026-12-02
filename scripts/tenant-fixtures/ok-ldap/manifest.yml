@@ -1,0 +1,20 @@
+---
+schema: 1
+name: ok-ldap
+roles: [member]
+ldap: true
+images:
+  api: {repository: ghcr.io/example/ok-ldap-api}
+secrets:
+  internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+services:
+  api:
+    image: api
+    env:
+      INTERNAL_API_TOKEN: "${secret.internal_api_token}"
+    mem_limit: 96m
+  ui:
+    image: api
+    env:
+      API_BASE_URL: "http://${service.api.host}:8080"
+    mem_limit: 64m

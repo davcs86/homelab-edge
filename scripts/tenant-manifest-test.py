@@ -39,10 +39,14 @@ PLATFORM = {
     "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
     "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_portal_web"}],
     "sso_groups": ["sso_people", "portal"],
+    "lldap_base_dn": "dc=example,dc=test", "authelia_ldap_bind_user": "authelia",
     "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
                   "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
 }
 VARS = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
+_LDAP = yaml.safe_load((FIXTURES / "registry-ldap.yml").read_text())
+# The fixtures plus the LDAP tenant ok-ldap and its directory link (scripts/tenant-fixtures/registry-ldap.yml).
+LDAP_VARS = {**VARS, **_LDAP, **{k: VARS[k] + _LDAP[k] for k in ("edge_tenants", "edge_links")}}
 M = None  # built in FixtureModel.setUpClass, so a build failure fails tests, not the import
 PEM = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
 SECRETS = {
@@ -60,7 +64,7 @@ def route(t, name):
     return next(r for r in M["routes"] if r["tenant"] == t and r["name"] == name)
 
 
-def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None, model=tenant_model.build):
+def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None, model=tenant_model.build, vars=None):
     """Builds (or runs `model`) from a temporary copy of the fixtures after editing one manifest and/or the registry."""
     d = Path(tempfile.mkdtemp())
     try:
@@ -72,7 +76,7 @@ def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registr
         if manifest_edit:
             manifest_edit(manifest)
         path.write_text(yaml.safe_dump(manifest))
-        v = copy.deepcopy(VARS)
+        v = copy.deepcopy(VARS if vars is None else vars)
         if registry_edit:
             registry_edit(v)
         return model(v, d)
@@ -507,8 +511,8 @@ class Refusals(unittest.TestCase):
 
     def test_only_a_core_service_that_can_join_a_link_is_bound(self):
         def other(v):
-            v["edge_links"][0]["core_service"] = "lldap"
-        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: core service lldap cannot join a link"):
+            v["edge_links"][0]["core_service"] = "ntfy"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: core service ntfy cannot join a link \(only authelia, lldap\)"):
             build_with(registry_edit=other)
 
     def test_subnet_outside_the_range_is_refused(self):
@@ -1793,6 +1797,179 @@ class ModelHelperCli(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "commsgun: source is missing\n"))
         finally:
             shutil.rmtree(d)
+
+
+LDAP_SECRETS = {"ok_ldap_internal_api_token": "t" * 40, "lldap_bind_password_ok_ldap": "b" * 48, "lldap_ldaps_ca_crt": PEM}
+LDAP_ENV = {"LDAP_URL": "ldaps://lldap:6360", "LDAP_BASE_DN": "dc=example,dc=test",
+            "LDAP_BIND_DN": "uid=svc-ok-ldap,ou=people,dc=example,dc=test", "LDAP_BIND_PASSWORD": "b" * 48,
+            "LDAP_CA_FILE": "/etc/ssl/ldap-ca.pem"}
+
+
+def build_ldap(manifest_edit=None, registry_edit=None, tenant_name="ok-ldap", model=tenant_model.build):
+    return build_with(tenant_name, manifest_edit=manifest_edit, registry_edit=registry_edit, model=model, vars=LDAP_VARS)
+
+
+def ldap_tenant(m):
+    return next(t for t in m["tenants"] if t["name"] == "ok-ldap")
+
+
+class DirectoryLdap(unittest.TestCase):
+    """`ldap: true`: the tenant's service `api` gets LDAP_* and the directory's CA, on a link the core's lldap joins."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = tenant_model.build(LDAP_VARS, FIXTURES)
+        cls.t = ldap_tenant(cls.m)
+
+    def refused(self, pattern, manifest_edit=None, registry_edit=None, tenant_name="ok-ldap"):
+        with self.assertRaisesRegex(tenant_model.TenantError, pattern):
+            build_ldap(manifest_edit, registry_edit, tenant_name)
+
+    def test_the_schema_key_is_a_top_level_boolean(self):
+        schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        self.assertEqual(schema["properties"]["ldap"], {"type": "boolean"})
+        for bad in ("yes", 1, {"service": "api"}):
+            with self.subTest(bad=bad):
+                self.refused(r"^ok-ldap: ldap: ", lambda m, bad=bad: m.update(ldap=bad))
+
+    def test_only_the_api_gets_the_five_values_and_the_ca_file(self):
+        out = tenant_model.render(self.t, LDAP_SECRETS, LDAP_VARS)
+        self.assertEqual({k: v for k, v in out["env"]["ok-ldap-api"].items() if k.startswith("LDAP_")}, LDAP_ENV)
+        self.assertEqual([k for k in out["env"]["ok-ldap-ui"] if k.startswith("LDAP_")], [])
+        self.assertEqual(out["files"], [{"path": "files/api/ldap-ca.pem", "content": PEM, "uid": 10001, "mode": "0444",
+                                         "service": "ok-ldap-api"}])
+        api = self.t["services"][0]
+        self.assertEqual(api["files"], [{"path": "/etc/ssl/ldap-ca.pem", "source": "files/api/ldap-ca.pem", "secret": None,
+                                         "key": "lldap_ldaps_ca_crt", "uid": 10001, "mode": "0444"}])
+        self.assertEqual(tenant_model.secret_problems(self.t, LDAP_SECRETS, LDAP_VARS), [])
+
+    def test_the_link_is_the_cores_with_no_fixed_address(self):
+        self.assertIn({"name": "ok-ldap-dir", "network": "edge_ok-ldap-dir", "subnet": "172.16.201.80/28",
+                       "ip_range": "172.16.201.80/29", "core_service": "lldap", "tenant": "ok-ldap", "service": "ok-ldap-api",
+                       "address": None}, self.m["links"])
+        api, ui = self.t["services"]
+        self.assertEqual(api["links"], [{"name": "ok-ldap-dir", "network": "edge_ok-ldap-dir", "address": None}])
+        self.assertEqual((api["addresses"], api["gw_priority"]), ({}, 1))
+        self.assertEqual((ui["links"], ui["gw_priority"]), ([], None))
+
+    def test_the_account_its_key_and_the_ldaps_set(self):
+        self.assertEqual(self.m["ldap_accounts"], [{"tenant": "ok-ldap", "name": "svc-ok-ldap", "email": "svc-ok-ldap@ldap.invalid",
+                                                     "key": "lldap_bind_password_ok_ldap"}])
+        self.assertEqual((self.m["ldap_account_prefix"], self.m["ldap_marker_domain"]), ("svc-", "ldap.invalid"))
+        self.assertEqual(self.m["ldaps"], {"host": "lldap", "port": 6360, "key_names": {
+            "ca_crt": "lldap_ldaps_ca_crt", "server_crt": "lldap_ldaps_server_crt", "server_key": "lldap_ldaps_server_key"},
+            "required": [{"key": "lldap_bind_password_ok_ldap", "tenants": ["ok-ldap"], "pem": False},
+                         *({"key": f"lldap_ldaps_{m}", "tenants": ["ok-ldap"], "pem": True} for m in ("ca_crt", "server_crt", "server_key"))]})
+        self.assertEqual(self.m["ldap_groups"], ["ok-ldap"])  # the access group: ok-ldap has no OIDC client
+        self.assertIn({"key": "lldap_bind_password_ok_ldap", "kind": "token", "params": {"length": 48}}, self.m["generated_secrets"])
+        self.assertEqual([g for g in self.m["generated_secrets"] if g["kind"] == "tls_set" and g["key"] == "lldap_ldaps"],
+                         [{"key": "lldap_ldaps", "kind": "tls_set", "params": {"server_name": "lldap"}}])
+        keys = tenant_model.secret_keys(FIXTURES, LDAP_VARS)
+        self.assertLessEqual({"lldap_bind_password_ok_ldap", "lldap_ldaps_ca_crt", "lldap_ldaps_ca_key", "lldap_ldaps_server_crt",
+                              "lldap_ldaps_server_key"}, keys)
+
+    def test_without_an_ldap_tenant_nothing_of_it_exists(self):
+        m = tenant_model.build(VARS, FIXTURES)
+        self.assertEqual((m["ldaps"], m["ldap_accounts"], m["ldap_groups"]), (None, [], []))
+        self.assertFalse([g for g in m["generated_secrets"] if g["key"].startswith("lldap_")])
+        self.assertFalse({k for k in tenant_model.secret_keys(FIXTURES, VARS) if k.startswith("lldap_")})
+        self.assertEqual(build_ldap(lambda mf: mf.update(ldap=False), lambda v: v["edge_links"].pop())["ldaps"], None)
+
+    def test_a_tenant_with_an_oidc_client_already_has_its_access_group(self):
+        def both(m):
+            m["ldap"] = True
+        def link(v):
+            v["edge_links"].append({"name": "ok-dir", "subnet": "172.16.201.96/28", "core_service": "lldap", "tenant": "ok"})
+        m = build_ldap(both, link, tenant_name="ok")
+        self.assertEqual(m["ldap_groups"], ["ok-ldap"])
+        self.assertIn("ok", m["sso_groups"])
+        self.assertEqual([a["name"] for a in m["ldap_accounts"]], ["svc-ok", "svc-ok-ldap"])
+
+    def test_the_api_service_is_required_and_started(self):
+        def rename(m):
+            m["services"]["app"] = m["services"].pop("api")
+            m["services"]["ui"]["env"]["API_BASE_URL"] = "http://${service.app.host}:8080"
+        self.refused(r"^ok-ldap: ldap: the manifest has no started service api", rename)
+        self.refused(r"^ok-ldap: ldap: the manifest has no started service api", lambda m: m["services"]["api"].update(profile="x"))
+
+    def test_the_manifest_cannot_set_the_five_values(self):
+        for name in LDAP_ENV:
+            with self.subTest(name):
+                self.refused(rf"^ok-ldap: service api: env {name} is the platform's for ldap$",
+                             lambda m, name=name: m["services"]["api"]["env"].update({name: "x"}))
+        self.refused(r"^ok-ldap: services\.ui\.env\.X: unknown reference \$\{ldap\.bind_password\}$",
+                     lambda m: m["services"]["ui"]["env"].update(X="${ldap.bind_password}"))
+
+    def test_the_ca_path_and_file_name_are_the_platforms(self):
+        def at(path):
+            def edit(m):
+                m["secrets"]["ca"] = {"source": "owner"}
+                m["services"]["api"]["files"] = [{"path": path, "secret": "ca", "uid": 10001, "mode": "0444"}]
+            return edit
+        self.refused(r"^ok-ldap: service api: file /etc/ssl/ldap-ca\.pem is the platform's for ldap$", at("/etc/ssl/ldap-ca.pem"))
+        self.refused(r"^ok-ldap: service api: two secret files share a file name$", at("/other/ldap-ca.pem"))
+
+    def test_the_directory_link_matches_ldap(self):
+        self.refused(r"^ok-ldap: ldap: no edge_links entry with core_service lldap names this tenant$",
+                     registry_edit=lambda v: v["edge_links"].pop())
+        self.refused(r"^link ok-ldap-dir: tenant ok-ldap does not set ldap$", lambda m: m.pop("ldap"))
+        self.refused(r"^link ok-ldap-dir2: ok-ldap already has a directory link$", registry_edit=lambda v: v["edge_links"].append(
+            {"name": "ok-ldap-dir2", "subnet": "172.16.201.96/28", "core_service": "lldap", "tenant": "ok-ldap"}))
+        self.refused(r"^registry: edge_links\.1: ", registry_edit=lambda v: v["edge_links"][1].update(address="172.16.201.90"))
+        self.refused(r"^registry: edge_links\.1: ", registry_edit=lambda v: v["edge_links"][1].update(provides="smtp"))
+        self.refused(r"^registry: edge_links\.0: ", registry_edit=lambda v: v["edge_links"][0].pop("address"))
+        self.refused(r"^link ok-ldap-dir: subnet 172\.16\.201\.64/28 overlaps|^ok-ldap: subnet 172\.16\.201\.64/28 overlaps",
+                     registry_edit=lambda v: v["edge_links"][1].update(subnet="172.16.201.64/28"))
+        self.refused(r"^link ok-ldap: network name ok-ldap is link ok-ldap and the network of tenant ok-ldap$",
+                     registry_edit=lambda v: v["edge_links"][1].update(name="ok-ldap"))
+
+    def test_the_bind_user_keeps_out_of_the_account_namespace(self):
+        self.refused(r"^registry: authelia_ldap_bind_user svc-x is in the directory accounts' namespace \(svc-\)$",
+                     registry_edit=lambda v: v.update(authelia_ldap_bind_user="svc-x"))
+
+    def test_a_base_dn_an_env_file_cannot_carry_is_refused(self):
+        for bad in ("dc=it's,dc=x", "dc=a\\,b"):
+            with self.subTest(bad=bad):
+                self.refused(r"^ok-ldap: lldap_base_dn holds a character an env file cannot carry",
+                             registry_edit=lambda v, bad=bad: v.update(lldap_base_dn=bad))
+
+    def test_the_keys_are_claimed(self):
+        self.refused(r"^ok: SOPS key lldap_bind_password_ok_ldap is already claimed by ok-ldap$|"
+                     r"^ok-ldap: SOPS key lldap_bind_password_ok_ldap is already claimed by ok$",
+                     registry_edit=lambda v: v["edge_tenants"][0]["secret_keys"].update(admin_username="lldap_bind_password_ok_ldap"))
+        for key in ("lldap_ldaps_ca_crt", "lldap_ldaps_server_key"):  # reserved even with no LDAP tenant
+            with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: SOPS key {key} is already claimed by the core"):
+                build_with(registry_edit=lambda v, key=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=key))
+
+    def test_secret_problems_name_the_keys(self):
+        for drop, needle in (("lldap_bind_password_ok_ldap", "secret lldap_bind_password_ok_ldap is missing"),
+                             ("lldap_ldaps_ca_crt", "secret lldap_ldaps_ca_crt is missing")):
+            with self.subTest(drop):
+                s = {k: v for k, v in LDAP_SECRETS.items() if k != drop}
+                self.assertIn(needle, tenant_model.secret_problems(self.t, s, LDAP_VARS))
+        self.assertIn("secret lldap_ldaps_ca_crt is not a PEM",
+                      tenant_model.secret_problems(self.t, LDAP_SECRETS | {"lldap_ldaps_ca_crt": "x"}, LDAP_VARS))
+        bad = tenant_model.secret_problems(self.t, LDAP_SECRETS | {"lldap_bind_password_ok_ldap": "it's"}, LDAP_VARS)
+        self.assertEqual(bad, ["lldap_bind_password_ok_ldap holds a character an env file cannot carry (', \\, CR or LF)"])
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-ldap: secret lldap_ldaps_ca_crt is missing$"):
+            tenant_model.render(self.t, {k: v for k, v in LDAP_SECRETS.items() if k != "lldap_ldaps_ca_crt"}, LDAP_VARS)
+
+    def test_the_account_fits_lldaps_user_columns(self):
+        self.assertEqual(tenant_model.LLDAP_USER_ID_MAX, 255)
+        longest = "a" + "-b" * 15 + "c"  # 32 characters, the schema's longest tenant name
+        self.assertLessEqual(len(tenant_model.ldap_account(longest)["email"]), tenant_model.LLDAP_USER_ID_MAX)
+        from unittest import mock
+        with mock.patch.object(tenant_model, "LLDAP_USER_ID_MAX", 20):
+            self.refused(r"^ok-ldap: ldap: directory account svc-ok-ldap or its email is longer than lldap's 20 characters$")
+
+    def test_the_ldaps_set_is_the_reserved_core_set(self):
+        self.assertEqual(set(tenant_model._ldaps_keys().values()), set(tenant_model.core_secret_keys.LDAPS_KEYS))
+
+    def test_the_account_name_and_marker_come_from_one_place(self):
+        import sso_sync
+        self.assertEqual(tenant_model.ldap_account("ok-ldap"), {"name": "svc-ok-ldap", "email": "svc-ok-ldap@ldap.invalid"})
+        self.assertNotIn("svc-", Path(sso_sync.__file__).read_text())  # the sync gets the prefix and domain as arguments
+        self.assertNotIn("ldap.invalid", Path(sso_sync.__file__).read_text())
 
 
 if __name__ == "__main__":

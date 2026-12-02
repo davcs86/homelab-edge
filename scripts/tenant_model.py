@@ -42,7 +42,16 @@ MAX_DEPTH = 10
 CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "caddy"}
 CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 # A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
-LINK_CORE_SERVICES = ("authelia",)
+LINK_CORE_SERVICES = ("authelia", "lldap")
+# `ldap: true` gives service LDAP_SERVICE these LDAP_ENV names and the directory's CA at LDAP_CA_PATH (the tenant kit's
+# contract), over LDAPS to the core's lldap on a directory link; LDAPS_SET is the certificate's tls_set in SOPS.
+LDAP_SERVICE = "api"
+LDAP_ENV = ("LDAP_URL", "LDAP_BASE_DN", "LDAP_BIND_DN", "LDAP_BIND_PASSWORD", "LDAP_CA_FILE")
+LDAP_CA_PATH = "/etc/ssl/ldap-ca.pem"
+LDAPS_HOST, LDAPS_PORT = "lldap", 6360
+LDAPS_SET = "lldap_ldaps"
+LDAP_ACCOUNT_PREFIX = "svc-"
+LDAP_MARKER_DOMAIN = "ldap.invalid"
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
 # A declared pattern runs in a child killed after MATCH_SECONDS (the guarantee); lengths and shape only refuse early.
@@ -52,6 +61,8 @@ MAX_PATTERN_LENGTH = 256
 MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
 LLDAP_GROUP_NAME_MAX = 255
+# ... and a user's id and email in 255-character columns (users table, read on the pinned image 2026-12-02).
+LLDAP_USER_ID_MAX = 255
 
 
 def python_pattern(pattern: str) -> str:
@@ -295,7 +306,8 @@ CORE_COMPOSE = _core_compose()
 CORE_CADDY = _core_caddy()
 CORE_GATUS_ENDPOINTS = re.findall(r"^  - name: ([a-z0-9][a-z0-9-]*)$", (CORE_TEMPLATES / "gatus-config.yaml.j2").read_text(), re.M)
 # The inventory variables the model reads to compare tenants with the core; site.yml's "Tenant model" passes each.
-CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "authelia_oidc_clients", "sso_groups")
+CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "authelia_oidc_clients", "sso_groups",
+                                                                    "lldap_base_dn", "authelia_ldap_bind_user")
 
 
 class TenantError(Exception):
@@ -372,6 +384,17 @@ def _sops_key(tenant: str, name: str) -> str:
     return f"{tenant}_{name}".replace("-", "_")
 
 
+def ldap_account(tenant: str) -> dict:
+    """A tenant's read-only directory account and the email scripts/sso_sync.py sets on it (a user may change their own,
+    so it never marks ownership: membership of lldap_strict_readonly alone does)."""
+    name = f"{LDAP_ACCOUNT_PREFIX}{tenant}"
+    return {"name": name, "email": f"{name}@{LDAP_MARKER_DOMAIN}"}
+
+
+def _ldaps_keys() -> dict:
+    return {m: f"{LDAPS_SET}_{m}" for m in TLS_MEMBERS}
+
+
 def _halves(subnet: ipaddress.IPv4Network) -> list[ipaddress.IPv4Network]:
     return list(subnet.subnets(prefixlen_diff=1))
 
@@ -408,7 +431,7 @@ def _strings(value, where: str):
             yield from _strings(v, f"{where}[{i}]")
 
 
-def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
+def _build_tenant(entry: dict, root: Path, vars: dict, links: dict, directory_link: dict | None) -> dict:
     name = entry["name"]
 
     def fail(message: str):
@@ -541,6 +564,33 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for pname, link in links.items():
         if pname not in provides:
             raise fail(f"link {link['name']} binds provides.{pname}, which the manifest does not declare")
+    ldap = None
+    if manifest.get("ldap"):
+        api = services_decl.get(LDAP_SERVICE)
+        if api is None or "profile" in api:
+            raise fail(f"ldap: the manifest has no started service {LDAP_SERVICE}, the one the directory's values reach")
+        for var in LDAP_ENV:
+            if var in api.get("env", {}):
+                raise fail(f"service {LDAP_SERVICE}: env {var} is the platform's for ldap")
+        if any(f["path"] == LDAP_CA_PATH for f in api.get("files", [])):
+            raise fail(f"service {LDAP_SERVICE}: file {LDAP_CA_PATH} is the platform's for ldap")
+        if directory_link is None:
+            raise fail("ldap: no edge_links entry with core_service lldap names this tenant")
+        base_dn = vars["lldap_base_dn"]
+        if any(c in base_dn for c in ENV_FORBIDDEN):
+            raise fail("lldap_base_dn holds a character an env file cannot carry (', \\, CR or LF)")
+        account = ldap_account(name)
+        if max(len(account["name"]), len(account["email"])) > LLDAP_USER_ID_MAX:
+            raise fail(f"ldap: directory account {account['name']} or its email is longer than lldap's {LLDAP_USER_ID_MAX} characters")
+        key = f"lldap_bind_password_{name.replace('-', '_')}"
+        secret_keys["ldap.bind_password"] = key
+        generated.append({"key": key, "kind": "token", "params": {"length": 48}})
+        ldap = {"service": f"{name}-{LDAP_SERVICE}", "account": account["name"], "email": account["email"], "password_key": key,
+                "ca_key": _ldaps_keys()["ca_crt"],
+                "env": {"LDAP_URL": f"ldaps://{LDAPS_HOST}:{LDAPS_PORT}", "LDAP_BASE_DN": base_dn,
+                        "LDAP_BIND_DN": f"uid={account['name']},ou=people,{base_dn}", "LDAP_CA_FILE": LDAP_CA_PATH}}
+    elif directory_link is not None:
+        raise TenantError(f"link {directory_link['name']}", f"tenant {name} does not set ldap")
 
     adopt = entry.get("adopt_volumes", {})
     volume_keys = list(dict.fromkeys(k for s in services_decl.values() for k in s.get("volumes", {})))
@@ -573,6 +623,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
                 raise fail(f"{where}: file {f['path']} has a . or .. component")
             files.append({"path": f["path"], "source": f"files/{skey}/{posixpath.basename(f['path'])}",
                           "secret": f["secret"], "uid": f["uid"], "mode": f["mode"]})
+        if ldap and skey == LDAP_SERVICE:  # a public certificate, read like any secret file
+            files.append({"path": LDAP_CA_PATH, "source": f"files/{skey}/{posixpath.basename(LDAP_CA_PATH)}", "secret": None,
+                          "key": ldap["ca_key"], "uid": 10001, "mode": "0444"})
         if len({f["source"] for f in files}) != len(files):
             raise fail(f"{where}: two secret files share a file name")
         addresses = {}
@@ -586,6 +639,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             if provides[pname]["service"] == skey:
                 addresses[pname] = link["address"]
                 svc_links.append({"name": link["name"], "network": f"edge_{link['name']}", "address": link["address"]})
+        if ldap and skey == LDAP_SERVICE:
+            svc_links.append({"name": directory_link["name"], "network": f"edge_{directory_link['name']}", "address": None})
         for net, address in addresses.items():
             refs[f"service.{skey}.address.{net}"] = address
         refs[f"service.{skey}.host"] = f"{name}-{skey}"
@@ -673,13 +728,14 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
               + [("Caddy matcher", f"tenant_{name}_{r['name']}".replace("-", "_"), f"route {r['name']} {of}") for r in routes]
               + [("Compose service", s["name"], f"service {s['key']} {of}") for s in services]
               + [("Compose container", f"{name}-{s['name']}-1", f"service {s['key']} {of}") for s in services]
-              + [("volume", v["name"], f"volume {v['key']} {of}") for v in volumes])
+              + [("volume", v["name"], f"volume {v['key']} {of}") for v in volumes]
+              + ([("directory account", ldap["account"], f"the directory account {of}")] if ldap else []))
 
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
         "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
-        "refs": refs,
+        "refs": refs, "ldap": ldap,
     }
     _check_references(tenant, setting_decl)
     for r in routes:
@@ -724,6 +780,9 @@ def _core(vars: dict) -> dict:
     missing = [n for n in CORE_INPUT_VARS if n not in vars]
     if missing:
         raise TenantError("registry", f"core variables missing: {', '.join(missing)}")
+    bind_user = vars["authelia_ldap_bind_user"]
+    if bind_user.lower().startswith(LDAP_ACCOUNT_PREFIX):
+        raise TenantError("registry", f"authelia_ldap_bind_user {bind_user} is in the directory accounts' namespace ({LDAP_ACCOUNT_PREFIX})")
     sites, project = vars["edge_sites"], CORE_COMPOSE["project"]
     hostnames = {vars[v].lower(): f"the core ({v})" for v in CORE_CADDY["hostname_vars"]}
     hostnames |= {s["hostname"].lower(): f"the core (edge site {s['name']})" for s in sites}
@@ -736,7 +795,8 @@ def _core(vars: dict) -> dict:
             "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
             "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS},
             "Compose container": {f"{project}-{s}-1": f"core service {s}" for s in CORE_COMPOSE["services"]},
-            "volume": {f"{project}_{v}": f"core volume {v}" for v in CORE_COMPOSE["volumes"]}},
+            "volume": {f"{project}_{v}": f"core volume {v}" for v in CORE_COMPOSE["volumes"]},
+            "directory account": {bind_user: "Authelia's bind user (authelia_ldap_bind_user)"}},
     }
 
 
@@ -823,20 +883,27 @@ def build(vars: dict, root: Path) -> dict:
     _check_names(registry)
     core = _core(vars) if registry["edge_tenants"] else None
 
-    links_by_tenant = {}
+    links_by_tenant, directory_links = {}, {}
     for lk in registry["edge_links"]:
         label = f"link {lk['name']}"
         subnet = _subnet(label, lk["subnet"])
-        _upper_half(label, "link", lk["address"], subnet)
+        if "address" in lk:
+            _upper_half(label, "link", lk["address"], subnet)
         if lk["tenant"] not in names:
             raise TenantError(label, f"tenant {lk['tenant']} is not in the registry")
         if lk["core_service"] not in LINK_CORE_SERVICES:
             raise TenantError(label, f"core service {lk['core_service']} cannot join a link (only {', '.join(LINK_CORE_SERVICES)})")
+        if lk["core_service"] == "lldap":
+            if lk["tenant"] in directory_links:
+                raise TenantError(label, f"{lk['tenant']} already has a directory link")
+            directory_links[lk["tenant"]] = lk
+            continue
         if lk["provides"] in links_by_tenant.setdefault(lk["tenant"], {}):
             raise TenantError(label, f"{lk['tenant']} provides.{lk['provides']} is already bound")
         links_by_tenant[lk["tenant"]][lk["provides"]] = lk
 
-    built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
+    built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {}), directory_links.get(e["name"]))
+             for e in registry["edge_tenants"]]
     if built:  # no tenant, no link: nothing to compare with the core
         _check_collisions(built, registry["edge_links"], core)
     _check_groups(built, vars.get("sso_groups") or [])
@@ -847,30 +914,48 @@ def build(vars: dict, root: Path) -> dict:
         service = next(s for s in tenant["services"] if any(x["name"] == lk["name"] for x in s["links"]))
         model_links.append({"name": lk["name"], "network": f"edge_{lk['name']}", "subnet": lk["subnet"],
                             "ip_range": str(_halves(ipaddress.ip_network(lk["subnet"]))[0]), "core_service": lk["core_service"],
-                            "tenant": lk["tenant"], "service": service["name"], "address": lk["address"]})
+                            "tenant": lk["tenant"], "service": service["name"], "address": lk.get("address")})
 
     routes = [r for b in built for r in b["routes"]]
+    ldap_tenants = [b["tenant"] for b in built if b["tenant"]["ldap"]]
+    sso_groups = [b["tenant"]["name"] for b in built if b["oidc_clients"]]
+    ldaps = None
+    if ldap_tenants:
+        keys = {m: k for m, k in _ldaps_keys().items() if m != "ca_key"}  # the CA's key stays in SOPS, for re-issuing
+        names = [t["name"] for t in ldap_tenants]
+        # What the deploy checks before lldap changes, by key, with the tenants that need it.
+        required = ([{"key": t["ldap"]["password_key"], "tenants": [t["name"]], "pem": False} for t in ldap_tenants]
+                    + [{"key": k, "tenants": names, "pem": True} for k in keys.values()])
+        ldaps = {"host": LDAPS_HOST, "port": LDAPS_PORT, "key_names": keys, "required": required}
     return {
         "tenants": [b["tenant"] for b in built],
         "routes": routes,
         "probes": [p for b in built for p in b["probes"]],
         "oidc_clients": [c for b in built for c in b["oidc_clients"]],
-        "sso_groups": [b["tenant"]["name"] for b in built if b["oidc_clients"]],
+        "sso_groups": sso_groups,
         "role_groups": [g for b in built for g in b["role_groups"]],
         "lifespans": {k: v for b in built for k, v in b["lifespans"].items()},
         "private_names": [r["hostname"] for r in routes if r["zone"] == "private"],
         "backups": [x for b in built for x in b["backups"]],
         "links": model_links,
-        "generated_secrets": [g for b in built for g in b["generated"]],
+        "generated_secrets": [g for b in built for g in b["generated"]]
+                             + ([{"key": LDAPS_SET, "kind": "tls_set", "params": {"server_name": LDAPS_HOST}}] if ldaps else []),
         "owner_secrets": [k for b in built for k in b["owner"]],
         "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
         "tenant_name_pattern": python_pattern(TENANT_NAME_PATTERN),
+        "ldaps": ldaps,
+        "ldap_accounts": [{"tenant": t["name"], "name": t["ldap"]["account"], "email": t["ldap"]["email"],
+                           "key": t["ldap"]["password_key"]} for t in ldap_tenants],
+        "ldap_groups": [t["name"] for t in ldap_tenants if t["name"] not in sso_groups],
+        "ldap_account_prefix": LDAP_ACCOUNT_PREFIX,
+        "ldap_marker_domain": LDAP_MARKER_DOMAIN,
     }
 
 
 def secret_keys(root: Path, vars: dict) -> set[str]:
     model = build(vars, root)
     keys = {k for t in model["tenants"] for k in t["secret_keys"].values()}
+    keys |= set(_ldaps_keys().values()) if model["ldaps"] else set()
     return keys | {f"{k}_pbkdf2" for k in model["oidc_pairs"]}
 
 
@@ -1003,6 +1088,18 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 yield f"secret {key} {problem}"
     if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
+    ldap = tenant.get("ldap")
+    if ldap:
+        password = secrets.get(ldap["password_key"])
+        if not (isinstance(password, str) and password):
+            yield f"secret {ldap['password_key']} is missing"
+        elif any(c in password for c in ENV_FORBIDDEN):
+            yield f"{ldap['password_key']} holds a character an env file cannot carry (', \\, CR or LF)"
+        ca = secrets.get(ldap["ca_key"])
+        if not isinstance(ca, str):
+            yield f"secret {ldap['ca_key']} is missing"
+        elif not ca.startswith("-----BEGIN "):
+            yield f"secret {ldap['ca_key']} is not a PEM"
 
 
 def _check_secrets(tenant: dict, secrets: Mapping) -> None:
@@ -1075,8 +1172,11 @@ def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
             if any(c in REF.sub("", text) for c in ENV_FORBIDDEN):
                 raise r.fail(f"{s['name']} {var} holds a character an env file cannot carry (', \\, CR or LF)")
             out[var] = r.interpolate(text, True, 0)
-    files = [{"path": f["source"], "content": secrets[tenant["secret_keys"][f["secret"]]], "uid": f["uid"], "mode": f["mode"],
-              "service": s["name"]} for s in tenant["services"] for f in s["files"]]
+        ldap = tenant.get("ldap")
+        if ldap and ldap["service"] == s["name"]:
+            out |= ldap["env"] | {"LDAP_BIND_PASSWORD": secrets[ldap["password_key"]]}
+    files = [{"path": f["source"], "content": secrets[f.get("key") or tenant["secret_keys"][f["secret"]]], "uid": f["uid"],
+              "mode": f["mode"], "service": s["name"]} for s in tenant["services"] for f in s["files"]]
     return {"env": env, "files": files}
 
 
