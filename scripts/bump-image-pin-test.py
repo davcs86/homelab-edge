@@ -563,7 +563,6 @@ class PairPins(unittest.TestCase):
                 self.assertNotEqual(bump.replace_docs_row(docs, var, img, API_NEW, a.rev, "2026-12-01"), docs)
 
 
-OLD_WORKFLOWS = "bf8e5f1bd321dfac67e5fcf1e12dab94e47dd523"  # main with the three per-tenant bump workflows
 COMMIT, OTHER_COMMIT = "1a2b3c4" + "5" * 33, "9f8e7d6" + "5" * 33
 OLDS, NEWS = (API_OLD, UI_OLD), (API_NEW, UI_NEW)
 SHIM = """import importlib.util, json, os, sys
@@ -573,9 +572,7 @@ spec.loader.exec_module(tests)
 routes = {(m, u): (s, h, b.encode() if isinstance(b, str) else b) for m, u, s, h, b in json.load(open(os.environ["FAKE_ROUTES"]))}
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"cmd": "bump_image_pin.py", "argv": sys.argv[1:]}) + "\\n")
-files = json.loads(os.environ.get("FAKE_PIN_FILES", "null"))  # the old workflows' layout, where they staged their pins
-argv = sys.argv[1:] + (["--versions", files[0], "--docs", files[1]] if files else [])
-rc = tests.bump.main(argv, fetch=tests.FakeRegistry(routes), today="2026-12-02")
+rc = tests.bump.main(sys.argv[1:], fetch=tests.FakeRegistry(routes), today="2026-12-02")
 for key in ("revision", "previous"):
     forged = os.environ.get(f"FAKE_OUTPUT_{key.upper()}")
     if forged is not None and f"{key}=" in open(os.environ["GITHUB_OUTPUT"]).read():
@@ -612,39 +609,7 @@ def title_for(item, digests):
     return f"Bump {item['tenant']} to " + " / ".join(f"{i['name']} sha256:{d[7:19]}…" for i, d in zip(item["images"], digests))
 
 
-def old_steps(tenant, commit=OLD_WORKFLOWS):
-    if subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT, capture_output=True, check=False).returncode:
-        raise AssertionError(f"commit {commit} is not in this checkout: the comparison with the old bump workflows needs "
-                             "full history (actions/checkout with fetch-depth: 0, or git fetch --unshallow)")
-    text = subprocess.run(["git", "show", f"{commit}:.github/workflows/bump-{tenant}.yml"], cwd=ROOT,
-                          capture_output=True, text=True, check=True).stdout
-    return yaml.safe_load(text)["jobs"]["bump"]["steps"]
-
-
-def old_step_runs(cond, outputs):
-    if cond is None:
-        return True
-
-    def atom(a):
-        m = re.fullmatch(r"\s*steps\.(\w+)\.outputs\.(\w+) == '(\w*)'\s*", a)
-        return outputs.get(m[1], {}).get(m[2], "") == m[3]
-    return any(all(atom(a) for a in alt.split("&&")) for alt in cond.split("||"))
-
-
-def old_env_value(value, inputs, outputs):
-    m = re.fullmatch(r"\$\{\{ (inputs|secrets|steps)\.(\w+)(?:\.outputs\.(\w+))? \}\}", value)
-    return {"inputs": lambda: inputs.get(m[2], ""), "secrets": lambda: SECRET, "steps": lambda: outputs.get(m[2], {}).get(m[3], "")}[m[1]]()
-
-
 INST = "inst"  # the instance in run_bump's temporary checkout
-
-
-def old_paths(tenant):
-    """The pin file and docs row file the old per-tenant workflow staged: its own `git add` line, at OLD_WORKFLOWS."""
-    found = {m for s in old_steps(tenant) for m in re.findall(r"^\s*git add (\S+) (\S+)$", s.get("run", ""), re.M)}
-    if len(found) != 1:
-        raise AssertionError(f"bump-{tenant} at {OLD_WORKFLOWS} stages {found}, not one pin file and one docs file")
-    return found.pop()
 
 
 def new_paths(d):
@@ -653,10 +618,10 @@ def new_paths(d):
     return instance.tenant_versions(inst), instance.tenant_versions_doc(inst)
 
 
-def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
+def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
              digests=None, digests_raw=None, tenant_json=None, forged_revision=None,
              forged_previous=None, fail=None, extra_docs="", all_pins=False):
-    """Runs scripts/bump-tenant.sh (or, with old=True, the old workflow's steps) on a fake registry, git and gh."""
+    """Runs scripts/bump-tenant.sh on a fake registry, git and gh."""
     item = item or matrix()[tenant]
     n = len(item["images"])
     newest = newest or NEWS[:n]
@@ -664,7 +629,7 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
     docs_commits = docs_commits or [COMMIT[:7]] * n
     others = [i for t in matrix().values() if t["tenant"] != item["tenant"] for i in t["images"]] if all_pins else []
     with tempfile.TemporaryDirectory() as d:
-        versions, docs = (Path(d, p) for p in old_paths(tenant)) if old else new_paths(d)
+        versions, docs = new_paths(d)
         for p in (versions, docs):
             p.parent.mkdir(parents=True, exist_ok=True)
         Path(d, "scripts").mkdir()
@@ -687,8 +652,6 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
                          "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
                          "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
                          "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST))})
-        if old:
-            env["FAKE_PIN_FILES"] = json.dumps([str(versions), str(docs)])
         if forged_revision is not None:
             env["FAKE_OUTPUT_REVISION"] = forged_revision
         if forged_previous is not None:
@@ -696,16 +659,12 @@ def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commit
         if fail:
             env["FAKE_FAIL_CMD"], env["FAKE_FAIL_VERB"] = fail
         given = digests or [None] * n
-        if old:
-            rc, stdout = run_old_job(tenant, d, env, given)
-        else:
-            env["TENANT_JSON"] = json.dumps(item) if tenant_json is None else tenant_json
-            raw = digests_raw if digests_raw is not None else ",".join(f"{i['name']}={g}" for i, g in zip(item["images"], given) if g)
-            if raw:
-                env["DIGESTS"] = raw
-            r = subprocess.run(["bash", str(ROOT / "scripts/bump-tenant.sh")], cwd=d, env=env, capture_output=True, text=True, check=False)
-            rc, stdout = r.returncode, r.stdout + r.stderr
-        return {"rc": rc, "out": stdout, "summary": summary.read_text() if summary.exists() else "",
+        env["TENANT_JSON"] = json.dumps(item) if tenant_json is None else tenant_json
+        raw = digests_raw if digests_raw is not None else ",".join(f"{i['name']}={g}" for i, g in zip(item["images"], given) if g)
+        if raw:
+            env["DIGESTS"] = raw
+        r = subprocess.run(["bash", str(ROOT / "scripts/bump-tenant.sh")], cwd=d, env=env, capture_output=True, text=True, check=False)
+        return {"rc": r.returncode, "out": r.stdout + r.stderr, "summary": summary.read_text() if summary.exists() else "",
                 "calls": [json.loads(l.replace(d, "<tmp>")) for l in log.read_text().splitlines()] if log.exists() else [],
                 "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists()}
 
@@ -716,27 +675,6 @@ def other_pin_line(image):
 
 def other_docs_row(image):
     return f'| {image["name"]} (`{image["pin"]}`) | `{image["repository"]}@sha256:99999999…`, digest only (commit `9999999`, 2026-11-01) | x |\n'
-
-
-def run_old_job(tenant, d, env, given):
-    """The old workflow's job: each run step in order, its `if` and its env resolved as Actions would."""
-    names = [i["name"] for i in matrix()[tenant]["images"]]
-    inputs = {"digest": given[0] or ""} if len(names) == 1 else {f"{n}_digest": g or "" for n, g in zip(names, given)}
-    outputs, stdout = {}, ""
-    for step in old_steps(tenant):
-        if "run" not in step or not old_step_runs(step.get("if"), outputs):
-            continue
-        out = Path(d, "tmp", "github-output")
-        out.write_text("")
-        step_env = {k: old_env_value(v, inputs, outputs) for k, v in step.get("env", {}).items()}
-        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=d,
-                           env={**env, **step_env, "GITHUB_OUTPUT": str(out)}, capture_output=True, text=True, check=False)
-        stdout += r.stdout + r.stderr
-        if "id" in step:
-            outputs[step["id"]] = dict(l.split("=", 1) for l in out.read_text().splitlines())
-        if r.returncode:
-            return r.returncode, stdout
-    return 0, stdout
 
 
 def calls_of(run, cmd, verb=None):
@@ -850,6 +788,35 @@ class Tenant(unittest.TestCase):
         self.assertEqual([e["argv"][:4] for e in edits], [["api", "-X", "PATCH", "repos/owner/repo/pulls/7"]])
         self.assertIn(f"title={title}", edits[0]["argv"])
         self.assertIn("Updated https://github.com/owner/repo/pull/7", run["summary"])
+        self.assertIn("https://github.com/owner/repo/pull/7 is 2 commit(s) behind main; rebuilding its branch.\n", run["out"])
+
+    def test_a_new_pr_is_one_bot_commit_on_main_with_the_whole_body(self):
+        for tenant, item in matrix().items():
+            run = run_bump(tenant)
+            self.assertEqual(run["rc"], 0, run["out"])
+            title = title_for(item, NEWS)
+            self.assertEqual([c["argv"] for c in calls_of(run, "git", "commit")],
+                             [["-c", "user.name=github-actions[bot]", "-c",
+                               "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "-m", title]])
+            pr = created_pr(run)
+            self.assertEqual(pr["argv"], ["pr", "create", "--base", "main", "--head", f"bump/{tenant}", "--title", title,
+                                          "--body-file", "<tmp>/tmp/bump-body.md"])
+            if len(item["images"]) == 1:
+                digests, newer = f"Previous: `{API_OLD}`\nNew: `{API_NEW}`\n", "a newer image is"
+            else:
+                digests = f"API previous: `{API_OLD}`\nAPI new: `{API_NEW}`\nUI previous: `{UI_OLD}`\nUI new: `{UI_NEW}`\n"
+                newer = "newer images are"
+            self.assertEqual(pr["body"], digests + (
+                f"\nSource commit, as labelled by the image (not verified): https://github.com/{item['source']}/commit/{COMMIT}\n"
+                "\nMerging this deploys nothing: run deploy (tailnet) afterwards.\n"
+                "CI for this PR was started by the bump-tenants workflow (PRs opened with the workflow token do not trigger it).\n"
+                f"This branch is rebuilt by that workflow when {newer} published; commits added to it by hand are lost.\n"))
+            self.assertEqual(run["summary"], "Opened https://github.com/owner/repo/pull/7\n")
+            self.assertTrue(run["out"].endswith("\nOpened https://github.com/owner/repo/pull/7\n"), run["out"])
+            self.assertEqual([(c["cmd"], c["argv"][0] if c["cmd"] == "gh" else next(a for a in c["argv"] if not a.startswith(("-", "user."))))
+                              for c in run["calls"] if c["cmd"] in ("git", "gh")],
+                             [("gh", "pr"), ("git", "checkout"), ("git", "add"), ("git", "commit"), ("git", "push"), ("gh", "pr"),
+                              ("gh", "workflow")])
 
     def test_rejected_title_is_not_proposed_again(self):
         url = "https://github.com/owner/repo/pull/9"
@@ -1020,6 +987,9 @@ class Tenant(unittest.TestCase):
         refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=["unknown", COMMIT[:7]])
         self.assertIn("(api unknown, ui ", refused["out"])
         self.assert_nothing_written(refused)
+        refused = run_bump("commsgun", newest=[API_NEW, UI_OLD], docs_commits=[COMMIT[:7], "unknown"])
+        self.assertIn(f"(api {COMMIT}, ui unknown); nothing proposed.", refused["out"])
+        self.assert_nothing_written(refused)
 
     def test_open_pr_for_this_digest_not_behind_main_is_checked_and_left_alone(self):
         run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title_for(matrix()["webhooks-mcp"], NEWS))],
@@ -1028,11 +998,6 @@ class Tenant(unittest.TestCase):
         self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
         self.assert_nothing_written(run)
         self.assertEqual(dispatches(run["calls"]), [])
-
-    def test_an_unreachable_comparison_commit_names_the_commit_and_full_history(self):
-        missing = "0" * 40
-        with self.assertRaisesRegex(AssertionError, f"commit {missing} is not in this checkout.*full history.*fetch-depth: 0"):
-            old_steps("commsgun", commit=missing)
 
     def test_a_failed_lookup_stops_before_git_and_gh(self):
         run = run_bump("commsgun", digests=["sha256:" + "f" * 64, None])
@@ -1109,53 +1074,6 @@ class Tenant(unittest.TestCase):
                 self.assertFalse(run["pwned"])
         single = run_bump("webhooks-mcp", newest=[API_OLD], digests_raw=f"app={API_NEW}")
         self.assertEqual(calls_of(single, "bump_image_pin.py")[0]["argv"][-2:], ["--digest", API_NEW])
-
-    # Migration check: once bump-tenants runs green on main, delete this test, OLD_WORKFLOWS, old_steps (and its test), old_step_runs,
-    # old_env_value, run_old_job, run_bump's old=True path, and fetch-depth: 0 in ci.yml's lint job.
-    def test_titles_match_the_old_workflows_byte_for_byte(self):
-        """Every outcome of the old per-tenant job and the script on the same fakes: only the body's workflow name differs."""
-        for tenant, item in matrix().items():
-            pair = len(item["images"]) > 1
-            same = title_for(item, NEWS)
-            scenarios = {
-                "all changed": {}, "unlabelled": {"labels": [COMMIT, None] if pair else [None]},
-                "up to date": {"newest": list(OLDS)}, "chosen digests": {"newest": list(OLDS), "digests": list(NEWS)},
-                "open, same title, ci ran": {"prs": [pr_json("OPEN", 7, same)], "ci_runs": [{"headSha": HEAD_SHA}]},
-                "open, same title, no ci": {"prs": [pr_json("OPEN", 7, same)]},
-                "open, same title, behind": {"prs": [pr_json("OPEN", 7, same)], "behind": "3"},
-                "open, compare unanswered": {"prs": [pr_json("OPEN", 7, same)], "behind": ""},
-                "rejected": {"prs": [pr_json("CLOSED", 9, same)]},
-                "open for older digests": {"prs": [pr_json("OPEN", 3, "Bump older"), pr_json("MERGED", 2, "older")]},
-                "forks": {"prs": [pr_json("OPEN", 4, "Bump older", fork=True), pr_json("CLOSED", 5, same, fork=True)]},
-            }
-            if pair:
-                scenarios.update({
-                    "different commits": {"labels": [COMMIT, OTHER_COMMIT]},
-                    "only ui changed": {"newest": [API_OLD, UI_NEW]},
-                    "only api changed, ui unknown in docs": {"newest": [API_NEW, UI_OLD], "docs_commits": [COMMIT[:7], "unknown"]},
-                    "sibling's docs row differs": {"newest": [API_OLD, UI_NEW], "docs_commits": [OTHER_COMMIT[:7], COMMIT[:7]]},
-                    "full revisions sharing a prefix": {"labels": [COMMIT, COMMIT[:7] + "9" * 33]},
-                })
-            for name, kw in scenarios.items():
-                with self.subTest(tenant=tenant, scenario=name):
-                    old, new = run_bump(tenant, old=True, **kw), run_bump(tenant, **kw)
-                    self.assertEqual(bool(old["rc"]), bool(new["rc"]))
-                    self.assertEqual(new["out"], old["out"])
-                    self.assertEqual(new["summary"], old["summary"])
-                    self.assertEqual((new["versions"], new["docs"]), (old["versions"], old["docs"]))
-                    line = f"CI for this PR was started by the bump-{tenant} workflow"
-                    old_calls = []
-                    for c in old["calls"]:
-                        if c["cmd"] == "git" and c["argv"][:1] == ["add"]:  # the move: the instance's files, not the repo's
-                            self.assertEqual(c["argv"], ["add", *old_paths(tenant)])
-                            c = {**c, "argv": ["add", *map(str, new_paths("<tmp>"))]}
-                        if "body" in c:
-                            self.assertEqual(c["body"].count(line), 1)
-                            c = {**c, "body": c["body"].replace(line, "CI for this PR was started by the bump-tenants workflow")}
-                        old_calls.append(c)
-                    self.assertEqual(new["calls"], old_calls)
-                    if name == "all changed":
-                        self.assertEqual(created_pr(new)["argv"][created_pr(new)["argv"].index("--title") + 1], same)
 
 
 class CiWorkflow(unittest.TestCase):
