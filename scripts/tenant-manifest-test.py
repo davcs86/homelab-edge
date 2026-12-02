@@ -156,6 +156,14 @@ class Model(FixtureModel):
                                            "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"})
         self.assertEqual((admin["name"], admin["profile"], admin["ports"]), ("ok-files-admin", "admin", []))
 
+    def test_retire_networks(self):
+        self.assertEqual(tenant("ok")["retire_networks"], [])
+        m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_networks=["edge_ok", "edge_ok.old"]))
+        self.assertEqual(m["tenants"][0]["retire_networks"], ["edge_ok", "edge_ok.old"])
+        for bad in (["-x"], ["a b"], ["edge_ok", "edge_ok"]):
+            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "retire_networks"):
+                build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_networks=bad))
+
 
 class Refusals(unittest.TestCase):
     def test_forbidden_fields_are_refused(self):
