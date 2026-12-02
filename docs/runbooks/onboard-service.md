@@ -65,7 +65,7 @@ registry entry) are generated the same way, with their Gatus probes; a route of 
 tenant's container behind the app's own auth. Other Gatus probes are still written per service. The webhooks ingest is
 `webhooks.private.<domain>` (the webhooks-mcp tenant's route `ingest`) on 443, one URL for every environment: it is the one `*.private` name the staging VM may reach (see `docs/decisions.md`).
 A workload that must send email or SMS needs no route of its own: it POSTs to commsgun's tailnet-only enqueue name
-(`commsgun_enqueue_private_hostname`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
+(the commsgun tenant's route `enqueue`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
 register the app as in `docs/runbooks/commsgun.md` § 2.
 
 A new public hostname with its own certificate also needs three things outside this repo, **all before the deploy**

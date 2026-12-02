@@ -18,6 +18,10 @@ _None open._
 - `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
   with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
   in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Status: **open** (owner).
+- Since commsgun became a tenant, two pieces have no production user: the registry-loop form in `scripts/secret_keys.py`
+  (`REGISTRY_LOOP`, `{% for app in <registry> %}…edge_secrets[app.key]`; only its own tests exercise it) and the hand-wired
+  capture in `scripts/tenant-snapshot.py` (`HAND_WIRED = ()`, the stack-role env-file reader). Drop both, or keep the
+  snapshot's reader for the plan's Task 9 comparisons? Status: **open** (owner).
 
 ## Open questions (unresolved *why* — needs a maintainer)
 
