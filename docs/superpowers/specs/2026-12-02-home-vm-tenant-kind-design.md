@@ -27,6 +27,9 @@ own repo's CI through a gate. A third-party app with no repo, such as Hermes, ha
 | D8 | mTLS trusts **one home CA per instance** |
 | D9 | Built **after stage 6**, in the new repos |
 | D10 | A tenant may have **no source repo**: its manifest is written in the config repo and the bump job skips it (Hermes; stage 2 already allows it) |
+| D11 | The backup host's accounts are managed by a small switchable role **`backup_host`** in the home repo |
+| D12 | The **`database` block exists for both kinds**: an edge tenant may use the home Postgres too |
+| D13 | A home tenant may use **`ldap: true`**, reaching lldap **over the tailnet** |
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -46,6 +49,7 @@ Non-goals
 - Generating the tailnet policy. It stays hand-written; the kind checks it (§ 6.9).
 - GPU or other devices. The model host is infrastructure, not a tenant (Hermes spec H17).
 - A second database engine, or a tenant-owned Postgres server. `database` means a database on the home Postgres host.
+- Resizing or replacing the backup host's disk (a 16G stopgap today). The owner sizes it; the role only manages accounts.
 - The kit's use of these features (its `database` and `rpc` packages). The kit spec owns that.
 
 Anti-goals
@@ -78,7 +82,17 @@ deploy depends on a second pinned repo. § 6.2 bounds that cost with a narrow co
 
 **Offsite backups.** D5 asks for both targets. The edge copy is **pulled by the edge from the backup host** (author's
 call), not pushed by home hosts: it reuses the existing `tag:edge → tag:backup:22` grant and opens no SSH into the edge
-(Rule 2's intent). Pushing from each host to the edge was rejected for that reason.
+(Rule 2's intent). The edge's account there is write-only today, so the pull uses a second, read-only account (D11).
+Pushing from each host to the edge was rejected for that reason.
+
+**Secrets.** Each side generates what it owns (author's call): the home repo ships its own generator for home-owned
+secrets, and the platform's `init-secrets` generates the edge-owned ones named in the edge view. One generator for both
+was rejected: it would have to live in the platform and read home manifests (the anti-goal), or live in the home repo
+and write the edge's client secrets.
+
+**Bumps with several instances.** Each instance vendors its own copy of the manifest (author's call), so an instance's
+images and manifest always come from one commit and staging can move before production. One shared vendored manifest
+was rejected: it breaks that rule the moment two instances sit on different commits.
 
 ## 5. Constraints
 
@@ -102,7 +116,8 @@ call), not pushed by home hosts: it reuses the existing `tag:edge → tag:backup
 | `schemas/home-tenant-manifest.schema.json`, `schemas/home-registry.schema.json`, the home model, role `home_tenant`, role `home_tenant_host`, the reusable workflow, their tests, an example | `homelab-node-home` |
 | `schemas/edge-view.schema.json`, the code that consumes an edge view, its tests on a fixture view | `homelab-node-edge` |
 | The registry, vendored manifests, pins, secrets, policy | `homelab-node-edge-config-private` (and the template's optional home section) |
-| The bump job | `homelab-node-edge` (it reads only fields both registries share, § 6.11) |
+| The bump job; the `database` block for edge tenants (§ 6.5); lldap over the tailnet (§ 6.13) | `homelab-node-edge` |
+| Role `backup_host`; the DB host role's changes (§ 6.5); the home secrets generator | `homelab-node-home` |
 
 ### 6.2 The edge view
 
@@ -112,22 +127,25 @@ render for home tenants, as plain data in the platform's own terms:
 ```yaml
 edge_view: 1
 sites:            # one per enabled route
-  - {name: notes-ui, zone: private, label: notes, upstream: "apps-1.<tailnet>:9301", body_limit: 64KB, rate_limits: []}
+  - {name: notes-staging-ui, zone: private, label: notes-staging, upstream: "apps-1.<tailnet>:9301", body_limit: 64KB, rate_limits: []}
 oidc_clients:     # same shape the platform's client macro takes
-  - {id: notes, kind: web, group: notes, redirect_uri: "https://notes.private.<domain>/auth/callback", groups: true}
-sso_groups: [notes]
-role_groups: [notes-admin]
+  - {id: notes-staging, kind: web, group: notes-staging, redirect_uri: "https://notes-staging.private.<domain>/auth/callback", groups: true}
+sso_groups: [notes-staging]
+role_groups: [notes-staging-admin]
+ldap_binds: [notes-staging]          # read-only bind accounts the SSO sync creates (§ 6.13)
 monitors:
-  - {kind: probe, name: notes-ui, site: notes-ui, path: /healthz, status: 200}
-  - {kind: pushed, group: home, name: notes-heartbeat, interval: 11m, token_key: heartbeat_token}
+  - {kind: probe, name: notes-staging-ui, site: notes-staging-ui, path: /healthz, status: 200}
+  - {kind: pushed, group: home, name: notes-staging-heartbeat, interval: 11m, token_key: heartbeat_token}
 confined_nodes:
-  - {node: apps-1, allow: [{method: POST, host_label: status, path: /api/v1/endpoints/home_notes-heartbeat/external}]}
-secrets:          # names only; values are read from SOPS by the platform's existing shapes (EDGE-08)
-  - {tenant: notes, name: oidc_client_secret, kind: oidc_pair}
+  - {node: apps-1, allow: [{method: POST, host_label: status, path: /api/v1/endpoints/home_notes-staging-heartbeat/external}]}
+secrets:          # what the edge owns and must generate; the platform's init-secrets fills these, nothing else
+  - {tenant: notes-staging, name: oidc_client_secret, kind: oidc_pair}
+  - {tenant: notes-staging, name: ldap_bind_password, kind: token}
 ```
 
-- `homelab-node-edge` publishes `schemas/edge-view.schema.json` and consumes any document that passes it. It never reads a
-  home manifest or registry. This is the platform's E1–E4 of the Hermes spec, delivered as one input.
+- `homelab-node-edge` publishes `schemas/edge-view.schema.json` and consumes any document that passes it. It never parses a
+  home manifest. This is the platform's E1–E4 of the Hermes spec, delivered as one input. The one place the platform
+  reads the home registry is the bump job, and only the fields of § 6.11.
 - The home repo states which `edge_view` version it emits. `check-instance` fails when the pinned platform does not
   accept that version, so the two pins cannot drift apart silently.
 - The view is computed at `check-instance`, `init-secrets` and `deploy`, from the config repo, by checking out the home repo
@@ -139,14 +157,18 @@ secrets:          # names only; values are read from SOPS by the platform's exis
 
 ```yaml
 home_hosts:
-  - {name: apps-1, tag: "tag:apps", exclusive: false}
-  - {name: hermes, tag: "tag:agent", exclusive: true, grants: [docker_access]}
+  - {name: apps-1, tag: "tag:apps", exclusive: false, memory_mb: 8192}
+  - {name: hermes, tag: "tag:agent", exclusive: true, grants: [docker_access], memory_mb: 3072}
 ```
 
 - A host is an inventory host in the home section, already a tailnet node with the stated tag. Role `home_tenant_host`
   gives it pinned Docker (the shared `docker` role), the tenant directory layout, the health and backup timers.
 - `exclusive: true` admits exactly one tenant. `grants` lists what tenants on it may ask for; `docker_access` is only
   valid on an exclusive host.
+- `memory_mb` is the VM's size. `check-instance` refuses a host whose tenants' `mem_limit`s do not fit under it with a
+  reserve for the system, and the role refuses to converge a VM smaller than stated.
+- **Bootstrap:** a new play in the home repo: the shared `tailnet_host` and `docker` roles, then `home_tenant_host`, with
+  `app.yml`'s two stages (once over the LAN, then from CI over the tailnet). It installs no `app-deploy` gate.
 - Layout: `/opt/home/tenants/<instance>/compose.yml`, `<instance>-<svc>.env` (0600), `files/<svc>/…`, as on the edge.
 
 ### 6.4 Manifest and registry
@@ -191,9 +213,12 @@ backup: [{volume: data, archive: true}]
 ```yaml
 home_tenants:
   - name: notes-staging            # the instance
-    manifest: home-tenants/notes/manifest.yml
+    source: example/notes
+    manifest: home-tenants/notes-staging/manifest.yml
     host: apps-1
-    images: {api: {pin: notes_staging_api_image}, ui: {pin: notes_staging_ui_image}}
+    images:
+      api: {pin: notes_staging_api_image, repository: ghcr.io/example/notes-api}
+      ui: {pin: notes_staging_ui_image, repository: ghcr.io/example/notes-ui}
     subnet: 172.16.204.0/28
     routes: {ui: {zone: private, label: notes-staging, host_port: 9301, enabled: true}}
     provides: {api: {host_port: 9311}}
@@ -222,21 +247,37 @@ home_tenants:
 | `backup` | manifest; registry `backup.enabled` | § 6.10. Off unless the registry turns it on (R12) | |
 | `edge_access` | registry | Private edge names this tenant's host may call through Caddy | Added to the host's confinement allow-list (§ 6.9) |
 
+Stage 1 fields the home kind **refuses**, because they assume the edge: `needs_sso_issuer` (a home VM reaches the portal
+by its public name), `staging_vm`, `starttls` probes (Gatus cannot reach a home service address), a manifest `provides`
+bound to a core service through `edge_links` (§ 6.7 replaces it), and the registry's `adopt_volumes`. Kept as they are:
+`healthcheck` (Compose's own, beside `health`), `profile`, `addresses`, the `tls_set` secret kind, and `ldap: true` (§ 6.13).
+
 Still not expressible: host or bind mounts other than rendered files, `privileged`, `cap_add`, `devices`, host networking,
 `pid`/`ipc` modes, a `user` of 0, any published port the registry did not assign, and the Docker socket except through the
 capability. Outbound internet is not modelled: home VMs have it today, and Hermes needs it (R13).
 
 ### 6.5 Database
 
-- `database: {kind: postgres}` in the manifest; the registry may set `connection_limit` and role `settings`.
+- `database: {kind: postgres}` in the manifest, with optional `extensions`; the registry may set `pool_size`,
+  `connection_limit` and role `settings`.
 - The model derives one `db_workloads` entry per instance: database `<instance>`, role `<instance>` with `-` as `_`, a
-  generated password in the tenant's SOPS file, the tenant's host as the client. The DB host's existing role converges
-  it, beside the hand-written entries.
+  generated password in the tenant's SOPS file, the tenant's host as the client. The DB host's role converges it beside
+  the hand-written entries.
+- **The DB host's role changes** (it treats every workload alike today):
+  - PgBouncer's pool size becomes per workload, defaulting to today's global value;
+  - `timescaledb` is created only for a workload that lists it. The hand-written xstockstrat entries list it, so they do
+    not change;
+  - a workload's password is looked up in the file its entry names, not only in the edge's.
 - References: `${database.url}` (through PgBouncer, 6432) and `${database.direct_url}` (5432, for migrations), plus
   `.host`, `.port`, `.name`, `.user`, `.password`. TLS verification uses the DB host's CA, mounted as a rendered file.
 - Order: the DB host converges before the tenant's host. The tenant's pre-flight connects with its role; a failure fails
   that tenant only and says to run the DB host's workflow.
 - A tenant that leaves the registry leaves its database, role and backups in place. Dropping them is a runbook step.
+- **Edge tenants (D12).** The edge manifest gains the same block and references. The platform's model emits the derived
+  workloads as plain data in the DB host role's own input shape, the mirror of the edge view, and the DB host's workflow
+  reads it. It needs a grant `tag:edge → tag:db` on 5432 and 6432, which the policy's tests deny today on purpose: the
+  owner changes that line knowingly, and `check-instance` asks for it only when an edge tenant declares a database. Such
+  a tenant stops working whenever the home link or the DB host is down; its manifest's health and the docs say so.
 
 ### 6.6 Docker access
 
@@ -255,7 +296,7 @@ Either way the VM, its tailnet tag and the edge's confinement are the boundary, 
   host's tailnet address. A caller declares `consumes: {<name>: {}}`; the registry binds it to an instance and a
   `provides` name. A manifest never names an instance.
 - The home CA is a key pair in the home SOPS file, generated by `init-secrets`. At converge, each service of a tenant
-  with `service_auth: mtls` gets a leaf certificate, issued on the controller, whose name is `<instance>-<service>`,
+  with `service_auth: mtls` gets a leaf certificate, issued on the controller by the home workflow, whose name is `<instance>-<service>`,
   mounted with the CA certificate as rendered files. Leaves are short-lived and re-issued when a third of their life is left.
 - The provider receives the list of peer names bound to it (its allow-list) as an env value. The caller receives
   `${consumes.<name>.url}`. Enforcement is the app's: the kit's interceptor, or any server that checks the peer name.
@@ -280,7 +321,9 @@ health:
 - Check kinds: `container`, `http` (a service port or a referenced URL), `exec` (a fixed argument list run inside the
   tenant's own container, never through a shell). With `fail_exit`, only those exit codes fail; other non-zero codes
   count as "could not tell" and do not fail the check, so an unreachable dependency is not reported as a refused login.
-- The token is in the home SOPS file and reaches `curl` on stdin, never on a command line.
+- The token is generated into the home SOPS file by the home generator and read by both sides. It reaches `curl` on
+  stdin, never on a command line.
+- The endpoint key is derived, so Hermes's is `home_hermes-heartbeat` (the Hermes spec is amended to match).
 - The edge's alert is silence longer than the interval the edge view states (R9).
 
 ### 6.9 Policy and confinement
@@ -289,9 +332,11 @@ health:
   `check-instance` runs them as `accept` tests against the policy on the throwaway headscale:
   edge → host on each route's `host_port`; host → edge on 443; host → DB host on 5432 and 6432 for a `database`;
   caller's host → provider's host on its `host_port`; host → backup host on 22 for a backup; CI → host on 22.
-- On the edge, every home tenant host is a confined node: from its tailnet address, Caddy answers 403 to everything except
-  its tenants' heartbeat pushes and the private names in their `edge_access`. Public names arrive over the home WAN and are
-  not affected.
+- On the edge, every home tenant host is a confined node: from its tailnet address, Caddy drops every request except
+  its tenants' heartbeat pushes and the private names in their `edge_access`. It uses `abort`, as the staging VM rule does
+  today, so there is one behaviour. Public names arrive over the home WAN and are not affected.
+- The flows also cover host → edge on the LDAPS port for a tenant with `ldap: true` (§ 6.13), and edge → DB host for an
+  edge tenant with a database (§ 6.5).
 - A host that is not yet a tailnet node renders an empty rule and the deploy says so, as the staging VM rule does today.
 
 ### 6.10 Backups
@@ -299,9 +344,12 @@ health:
 - `backup` in the manifest lists SQLite snapshots (as on the edge) or whole-volume archives; nothing is backed up unless
   the registry sets `backup.enabled`.
 - A timer on each host snapshots, encrypts to the instance's age recipients, keeps a few days locally, pushes to the
-  **backup host** over rrsync (one account per host), runs a restore drill, and pushes a heartbeat.
-- The **edge pulls** the home-tenant archives from the backup host over the grant it already holds, into a directory with
-  a size cap; exceeding the cap skips the pull and alerts. The edge cannot read them: they are encrypted to the offline key.
+  **backup host** over rrsync, runs a restore drill, and pushes a heartbeat.
+- **Role `backup_host`** (D11, home repo, off by default): from `home_hosts` it creates one write-only rrsync account per
+  home tenant host, one read-only account for the edge confined to the home-tenant archives, and a pruning timer for
+  them. It leaves the edge's existing account and its data untouched. It reports free space and fails a run below a floor.
+- The **edge pulls** the home-tenant archives through the read-only account, into a directory with a size cap; exceeding
+  the cap skips the pull and alerts. The edge cannot read them: they are encrypted to the offline key.
 - Postgres data is not part of this: the DB host's pgBackRest already covers it.
 
 ### 6.11 Deploy, order and bumps
@@ -312,12 +360,18 @@ health:
   directory yet; bring down departed tenants by directory name (never removing a volume); then, per tenant: pre-flight,
   env files, rendered files, compose file, pre-pull, `docker compose up --wait`, hash-compare restarts. A tenant's failure
   is recorded and the loop continues; a final task fails the run naming the failed tenants.
-- The edge half is deployed by the edge's `deploy`, from the edge view. Order for a new tenant: `init-secrets`, edge
-  `deploy`, DB host (if it has a database), then the home workflow. Each step is safe to repeat.
+- **Secrets.** The home repo ships a generator with `fill_missing` semantics and a reusable workflow for it. It creates
+  what the home side owns: each manifest's generated secrets, database passwords, the home CA, heartbeat tokens. The
+  platform's `init-secrets` creates what the edge owns, from the edge view's `secrets` list. Each side's secret-key
+  check covers its own files, and `check-instance` runs both.
+- Order for a new tenant: the home generator, the platform's `init-secrets`, edge `deploy`, the DB host (if it has a
+  database), then the home workflow. Each step is safe to repeat.
 - Rollback is a reverted pin and a converge, as on the edge. There is no automatic rollback to a previous image.
-- Bumps: the platform's bump matrix also walks `home_tenants`. It needs only the fields both registries share (`source`,
-  `images`), vendors `home-tenant.yml` from the images' source commit into `home-tenants/<manifest name>/`, and skips an
-  entry with no source (D10). One vendored manifest serves all its instances; each instance has its own pins.
+- **Bumps.** The platform's bump matrix also walks `home_tenants`, keyed by **instance**. It reads only the fields both
+  registries share, under one schema the platform publishes: `name`, `source`, `manifest`, and each image's `pin` and
+  `repository`. It copies `home-tenant.yml` from the images' source commit to `home-tenants/<instance>/manifest.yml`
+  without parsing it, and skips an entry with no `source` (D10). Each instance therefore has its own pins and its own
+  vendored manifest, from one commit, and moves on its own pull request.
 
 ### 6.12 Tests
 
@@ -328,29 +382,46 @@ health:
 - `homelab-node-edge`: the routing, Authelia, Gatus and zone tests run on a fixture edge view, beside the example instance.
 - `check-instance` in the config repo: both schemas, the cross-kind name check, the edge-view version, the policy flows.
 
+### 6.13 lldap over the tailnet (D13)
+
+- lldap's LDAPS listener is published on the edge's **tailnet address only**. Plain LDAP (3890) stays unpublished, as
+  today. Its certificate comes from an edge-owned `tls_set` in the platform's SOPS file; the home model reads the CA
+  certificate from there and mounts it for the tenant.
+- A home tenant with `ldap: true` gets a read-only bind account named after the instance, created by the SSO sync from
+  the edge view's `ldap_binds`, its password generated by the platform. The tenant receives the URL, bind DN, password
+  and CA path by reference.
+- The flow host → edge on the LDAPS port joins the derived policy checks (§ 6.9). The cloud firewall keeps the port off
+  the internet (Rule 2: the public surface does not change).
+- This widens what a home host can reach on the edge, accepted by the owner. A tenant sharing a host shares that reach.
+
 ## 7. Pass conditions
 
 1. Both public repos' CI is green with no secret, with home tenants absent and with the fixture tenants present.
 2. An instance with no `home_tenants` passes `check-instance` and renders the same edge configuration as before.
 3. A fixture tenant on a throwaway host: reachable through its private name behind a login; its probe and heartbeat green;
    a broken neighbour fails the run at its end and leaves the fixture healthy.
-4. The confined host gets 403 on a private name it did not declare and 200 on its heartbeat push.
+4. The confined host's request to a private name it did not declare is dropped, and its heartbeat push gets 200.
 5. Database: the tenant connects through both URLs; a second instance of the same manifest cannot log in to the first's database.
 6. mTLS: a bound caller is accepted; an unbound tenant with a valid leaf is refused by the peer check; a client with no
    certificate cannot complete the handshake.
 7. Backups: an archive lands on the backup host and passes its drill; the edge's pull brings it over; with the cap
    exceeded the pull is skipped and the alert fires.
 8. Two instances of one manifest run on different hosts with separate secrets, routes, groups and databases.
-9. Hermes's H2 and H3 pass conditions hold with Hermes as the first real tenant (Hermes spec § 8).
+9. An edge fixture tenant with a `database` connects to the home Postgres, and `check-instance` refuses it until the
+   policy grants edge → DB.
+10. A home tenant with `ldap: true` binds over LDAPS with its own account; the plain LDAP port does not answer on the tailnet.
+11. With `backup_host` converged, a new home host's account exists with no hand step, and the edge's read-only account
+    cannot write or read outside the home-tenant archives.
+12. Hermes's H2 and H3 pass conditions hold with Hermes as the first real tenant (Hermes spec § 8).
 
 ## 8. What this asks of the other stages
 
 | Stage | Ask |
 |---|---|
 | 3 (config boundary) | The home section has room for `home_hosts`, `home_tenants`, `home_services`; `edge_monitors` accepts entries the edge view adds; tenant SOPS files are named by instance |
-| 4 (platform) | `schemas/edge-view.schema.json` and its consumers; the confined-node rule as data; the public web client shape; `check-instance` computes the view when the home section is present; a rrsync account and quota for the pull of § 6.10 |
-| 5 phase 1 (kit) | The kit's `database` and `rpc` packages read the values of § 6.5 and § 6.7 (URLs, CA and leaf paths, the peer allow-list) |
-| 6 (home repo) | The layout leaves room for the two roles, the model, the schemas and the workflow; the DB host role accepts derived `db_workloads` |
+| 4 (platform) | `schemas/edge-view.schema.json` and its consumers; the confined-node rule as data; the public web client shape; `check-instance` computes the view when the home section is present; the pull of § 6.10 and its cap; the edge manifest's `database` block and the derived workloads output; lldap's LDAPS listener and bind accounts; the shared registry fields' schema |
+| 5 phase 1 (kit) | The kit's `database` and `rpc` packages read the values of § 6.5 and § 6.7 (URLs, CA and leaf paths, the peer allow-list); the kit spec's `ldap: true` row covers home tenants as § 6.13 describes |
+| 6 (home repo) | The layout leaves room for the roles, the model, the schemas, the generator and the workflows; the DB host role's changes of § 6.5 |
 
 ## 9. Docs
 
@@ -375,7 +446,7 @@ the edge view exists); the config template's optional home section.
 | R11 home infrastructure reference | `needs`, `home_services` |
 | R12 volume not backed up; interactive step | `backup.enabled` off; the kind never touches a volume's content |
 | R13 outbound internet | Not restricted, § 6.4 |
-| R14 memory limits, VM size | `mem_limit` is required per service; the VM's size is the owner's, at creation |
+| R14 memory limits, VM size | `mem_limit` is required per service; the host's `memory_mb` is in the registry and checked (§ 6.3) |
 
 Hermes's MCP client for xstockstrat is not Hermes's own (its group and audience are xstockstrat's), so it stays in the
 instance's core client list.

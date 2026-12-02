@@ -258,7 +258,7 @@ All of it is instance data rendered by generic platform code (H18, § 7.2).
 - **The name** `hermes.private.<domain>`: a private-zone site whose upstream is the `hermes` VM's tailnet address on `9119`.
   It is wired in the four EDGE-07 places by the platform, not by hand. No `trusted_proxies` change (EDGE-02): Caddy's
   overwritten XFF is what Hermes trusts. The private zone's logger already drops query strings (OIDC `code`/`state`).
-- **Confinement** (my call; modelled on `deny_staging_vm`): requests from the `hermes` VM's tailnet address get 403 on
+- **Confinement** (my call; modelled on `deny_staging_vm`): requests from the `hermes` VM's tailnet address are dropped on
   every hostname except the one `POST` that pushes its heartbeat to `status.private`. This keeps a compromised agent away
   from lldap, ntfy, the webhooks ingest, commsgun's enqueue and its own dashboard. (commsgun's and happybabytracker's
   dashboards are public names now and are guarded by their logins.)
@@ -269,7 +269,7 @@ All of it is instance data rendered by generic platform code (H18, § 7.2).
 ### 6.7 Monitoring
 Both are entries in the instance's monitor list (`edge_monitors`, split stage 3); with the list empty nothing is rendered.
 - **Probe `hermes-private`:** the dashboard through its private name answers its unauthenticated response (status per HS6).
-- **Pushed endpoint `home_agent-heartbeat`** (EDGE-10: the key is a contract with the pusher): a timer on `hermes` pushes every 5 min with
+- **Pushed endpoint `home_hermes-heartbeat`** (EDGE-10: the key is a contract with the pusher): a timer on `hermes` pushes every 5 min with
   `success=true` only while all three hold:
   - the Hermes container is healthy;
   - `GET http://llm.ts.<domain>:11434/api/version` answers;
