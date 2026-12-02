@@ -54,7 +54,7 @@ class Extraction(unittest.TestCase):
     def test_same_named_registries_in_several_inventory_files_are_united(self):
         d = tree({
             f"{VARS}/main.yml": "reg:\n  - {id: a, key: reg_key_a}\n",
-            f"{INVENTORY}/group_vars/apps/main.yaml": "reg:\n  - {id: b, key: reg_key_b}\n",
+            str(INVENTORY / "group_vars" / "apps" / "main.yaml"): "reg:\n  - {id: b, key: reg_key_b}\n",
             f"{INVENTORY}/group_vars/zz/main.yml": "reg:\n  - {id: c, key: reg_key_c}\n",
             "roles/a/templates/c.j2": "{% for app in reg %}{{ edge_secrets[app.key] }}{% endfor %}",
         })
@@ -102,7 +102,7 @@ class Repository(unittest.TestCase):
         missing = secret_keys.used_keys() - secret_keys.file_keys()
         self.assertEqual(missing, set(),
                          f"edge.sops.yaml lacks {sorted(missing)}: run Actions -> init-secrets with fill_missing "
-                         "(generated credentials) or add the operator value by hand; see the instance's secrets/README.md")
+                         "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
     def test_a_file_without_the_db_token_is_reported(self):
         """The failure this check exists for: the file from before PR #20."""

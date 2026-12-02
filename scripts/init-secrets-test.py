@@ -61,7 +61,7 @@ class FillMissing(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         key = self.tmp / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        (self.tmp / ".sops.yaml").write_text(yaml.safe_dump({"creation_rules": [
+        instance.sops_config(self.tmp).write_text(yaml.safe_dump({"creation_rules": [
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
         # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
         (self.tmp / instance.secrets_dir(Path())).mkdir()

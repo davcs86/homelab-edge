@@ -26,6 +26,10 @@ def secrets_dir(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "secrets"
 
 
+def sops_config(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / ".sops.yaml"
+
+
 def tenants_dir(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "tenants"
 
