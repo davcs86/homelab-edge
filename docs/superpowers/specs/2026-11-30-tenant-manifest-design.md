@@ -193,8 +193,9 @@ manifest, naming the field. Other differences are not translated, so write patte
 reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII);
 `\s` differs in a few code points. Inline flag groups such as `(?i)` (an ECMA syntax error) and `{,n}` (an ECMA literal,
 a Python quantifier) are refused. Every match of a manifest-declared pattern runs in a child process killed after
-`MATCH_SECONDS` (1 s); a timeout or a dead child refuses the value, naming the key or setting path, never the value. That
-time bound is the guarantee against backtracking. As a courtesy the model also refuses a pattern over 256 characters,
+`MATCH_SECONDS` (1 s); a timeout or a dead child refuses the value, naming the key or setting path, never the value, and
+refuses the rest of that build, pre-flight call or render unrun, whose checking stops at `PATTERN_SECONDS_TOTAL` (5 s).
+Each request carries a sequence number its answer must echo. That time bound is the guarantee against backtracking. As a courtesy the model also refuses a pattern over 256 characters,
 a value over 1024 characters, and a repeated group holding an alternation or a variably counted atom (`(a+)+`,
 `(aa?)+`), which refuses common hostname and IPv4 forms too: spell them without a repeated group (the onboarding
 runbook gives both).

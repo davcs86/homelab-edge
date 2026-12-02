@@ -1004,9 +1004,73 @@ class TimeBudget(unittest.TestCase):
         pid = tenant_model._MATCHER.proc.pid
         threading.Timer(0.2, os.kill, (pid, 9)).start()
         start = time.monotonic()
-        self.assertEqual(tenant_model._pattern_problem(pattern, value),
-                         f"could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s")
+        self.assertEqual(tenant_model._pattern_problem(pattern, value), "could not be checked against its pattern: the checker stopped")
         self.assertLess(time.monotonic() - start, tenant_model.MATCH_SECONDS)
+
+    def test_an_interrupted_match_leaves_no_answer_for_the_next(self):
+        """The re-review's reproduction: an exception raised by a signal mid-match left the child's answer unread, and
+        the next match read it as its own (a pass)."""
+        import signal
+
+        class Boom(Exception):
+            pass
+
+        def boom(*_):
+            raise Boom()
+        tenant_model._pattern_problem("^a$", "a")
+        previous = signal.signal(signal.SIGALRM, boom)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.15)
+            with self.assertRaises(Boom):
+                tenant_model._pattern_problem("^(a+)+b|^a{23}", "a" * 23)  # answers "match" after about 0.4 s
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        time.sleep(0.9)
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "does not match its pattern")
+
+    def test_an_answer_out_of_turn_is_a_refusal(self):
+        tenant_model._pattern_problem("^a$", "a")
+        proc = tenant_model._MATCHER.proc
+        proc.stdin.write(b'[999999, "^a$", "a"]\n')  # an answer no request of the model's asked for
+        proc.stdin.flush()
+        time.sleep(0.2)
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "could not be checked against its pattern: the checker answered out of turn")
+        self.assertIsNotNone(proc.poll())  # that child was stopped
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "does not match its pattern")
+
+    def test_each_failure_has_its_own_words(self):
+        self.assertEqual(tenant_model._pattern_problem("(", "a"), "could not be checked: its pattern does not run in Python's re")
+        saved = tenant_model._CHILD
+        tenant_model._MATCHER.stop()
+        tenant_model._CHILD = "import sys; sys.exit(1)"
+        try:
+            self.assertEqual(tenant_model._pattern_problem("^a$", "a"), "could not be checked against its pattern: the checker did not start")
+        finally:
+            tenant_model._CHILD = saved
+        self.assertIsNone(tenant_model._pattern_problem("^a$", "a"))
+
+    def test_a_schema_whose_every_pattern_is_slow_costs_one_budget(self):
+        pattern, value = SLOW[-1]
+
+        def slow_items(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"type": "array", "items": {"type": "string", "pattern": pattern}}
+        files = next(t for t in build_with("ok-files", manifest_edit=slow_items)["tenants"] if t["name"] == "ok-files")
+        files["settings"]["config"] = {"apps": [value] * 20}
+        problems = self.timed(lambda: tenant_model.secret_problems(files, SECRETS, VARS))
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r"^setting config at apps\.\d+ could not be checked")
+
+    def test_one_ceiling_bounds_all_pattern_checking_of_a_call(self):
+        ok = next(t for t in build_with()["tenants"] if t["name"] == "ok")
+        saved = tenant_model.PATTERN_SECONDS_TOTAL
+        tenant_model.PATTERN_SECONDS_TOTAL = 0
+        try:
+            self.assertEqual(tenant_model.secret_problems(ok, SECRETS, VARS),
+                             ["secret ok_admin_login could not be checked: pattern checking took longer than 0 s in all"])
+        finally:
+            tenant_model.PATTERN_SECONDS_TOTAL = saved
+        self.assertEqual(tenant_model.secret_problems(ok, SECRETS, VARS), [])
 
     def test_the_real_registry_and_fixtures_build(self):
         tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),

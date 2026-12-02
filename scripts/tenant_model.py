@@ -3,6 +3,8 @@
 one tenant's env values and secret files. Manifests are data: nothing in them is run or templated."""
 import argparse
 import atexit
+import contextlib
+import functools
 import ipaddress
 import json
 import os
@@ -11,6 +13,8 @@ import re
 import select
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -43,6 +47,7 @@ LINK_CORE_SERVICES = ("authelia",)
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
 # A declared pattern runs in a child killed after MATCH_SECONDS (the guarantee); lengths and shape only refuse early.
 MATCH_SECONDS = 1.0
+PATTERN_SECONDS_TOTAL = 5.0
 MAX_PATTERN_LENGTH = 256
 MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
@@ -122,25 +127,32 @@ def _repeated_group_repeats(pattern: str) -> bool:
     return False
 
 
-# Reads (pattern, value) pairs as JSON lines on stdin and answers 1, 0 or E; it imports nothing of the model or a manifest.
+# Reads [seq, pattern, value] JSON lines on stdin and answers "<seq> 1|0|E"; it imports nothing of the model or a manifest.
 _CHILD = """import json, re, sys
 sys.stdout.write("ready\\n"); sys.stdout.flush()
 for line in iter(sys.stdin.readline, ""):
-    pattern, value = json.loads(line)
+    seq, pattern, value = json.loads(line)
     try:
         answer = "1" if re.search(pattern, value) else "0"
     except Exception:
         answer = "E"
-    sys.stdout.write(answer + "\\n"); sys.stdout.flush()
+    sys.stdout.write(f"{seq} {answer}\\n"); sys.stdout.flush()
 """
+# Why a value could not be checked; none holds the value.
+_UNCHECKED = {"timeout": f"could not be checked against its pattern within {MATCH_SECONDS:g} s",
+              "stopped": "could not be checked against its pattern: the checker stopped",
+              "start": "could not be checked against its pattern: the checker did not start",
+              "stale": "could not be checked against its pattern: the checker answered out of turn",
+              "pattern": "could not be checked: its pattern does not run in Python's re"}
 
 
 class _Matcher:
-    """One child process per model process: a value reaches it on stdin, never argv or the environment, and a match
-    that outlasts MATCH_SECONDS, or a child that dies, is killed, reaped and answered None (refused)."""
+    """One child per process, matches serialised by a lock: a value reaches it on stdin only, and a match that outlasts
+    its time, a dead child or an answer out of turn is killed, reaped and answered with a reason (a refusal)."""
 
     def __init__(self):
-        self.proc, self.owner = None, None
+        self.proc, self.owner, self.seq, self.lock = None, None, 0, threading.Lock()
+        self.depth, self.deadline, self.failure = 0, 0.0, None
 
     def stop(self):
         if self.proc is not None and self.owner == os.getpid():  # a forked copy leaves its parent's child alone
@@ -154,47 +166,90 @@ class _Matcher:
         ready, _, _ = select.select([self.proc.stdout], [], [], seconds)
         return self.proc.stdout.readline().decode().strip() if ready else None
 
-    def search(self, pattern: str, value: str) -> bool | None:
-        if self.proc is None or self.owner != os.getpid() or self.proc.poll() is not None:
-            self.stop() if self.owner == os.getpid() else None
-            self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _CHILD], stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
-            self.owner = os.getpid()
-            if self._answer(10) != "ready":
+    def search(self, pattern: str, value: str, seconds: float) -> bool | str:
+        """True or False, or the key of _UNCHECKED; anything raised meanwhile stops the child before it propagates."""
+        with self.lock:
+            try:
+                if self.proc is None or self.owner != os.getpid() or self.proc.poll() is not None:
+                    self.stop() if self.owner == os.getpid() else None
+                    self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _CHILD], stdin=subprocess.PIPE,
+                                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
+                    self.owner = os.getpid()
+                    if self._answer(10) != "ready":
+                        self.stop()
+                        return "start"
+                self.seq += 1
+                self.proc.stdin.write((json.dumps([self.seq, pattern, value]) + "\n").encode())
+                self.proc.stdin.flush()
+                answer = self._answer(seconds)
+            except OSError:
                 self.stop()
-                return None
-        try:
-            self.proc.stdin.write((json.dumps([pattern, value]) + "\n").encode())
-            self.proc.stdin.flush()
-        except OSError:
-            self.stop()
-            return None
-        answer = self._answer(MATCH_SECONDS)
-        if answer in ("1", "0"):
-            return answer == "1"
-        self.stop()
-        return None
+                return "stopped"
+            except BaseException:
+                self.stop()
+                raise
+            if answer is None or answer == "":
+                self.stop()
+                return "timeout" if answer is None else "stopped"
+            seq, _, result = answer.partition(" ")
+            if seq != str(self.seq) or result not in ("1", "0", "E"):
+                self.stop()
+                return "stale"
+            return "pattern" if result == "E" else result == "1"
 
 
 _MATCHER = _Matcher()
 atexit.register(_MATCHER.stop)
-_SLOW = "a string could not be checked"
+
+
+@contextlib.contextmanager
+def _checking():
+    """One pattern-checking budget (PATTERN_SECONDS_TOTAL) per build, pre-flight or render; after a value could not be
+    checked, the rest of the call's matches are refused at once."""
+    m = _MATCHER
+    if m.depth == 0:
+        m.deadline, m.failure = time.monotonic() + PATTERN_SECONDS_TOTAL, None
+    m.depth += 1
+    try:
+        yield
+    finally:
+        m.depth -= 1
+
+
+def _checked(fn):
+    @functools.wraps(fn)
+    def within_one_budget(*args, **kwargs):
+        with _checking():
+            return fn(*args, **kwargs)
+    return within_one_budget
 
 
 def _pattern_problem(pattern: str, value: str) -> str | None:
-    """Runs a manifest-declared pattern on a value under MATCH_SECONDS; the problem never holds the value."""
+    """Runs a manifest-declared pattern on a value in the matcher child; the problem never holds the value."""
     if len(value) > MAX_CHECKED_LENGTH:
         return f"is longer than {MAX_CHECKED_LENGTH} characters, the most a pattern is checked against"
-    found = _MATCHER.search(python_pattern(pattern), value)
-    if found is None:
-        return f"could not be checked against its pattern within {MATCH_SECONDS:g} s"
-    return None if found else "does not match its pattern"
+    with _checking():
+        m = _MATCHER
+        left = m.deadline - time.monotonic()
+        if m.failure is not None:
+            return "was not checked against its pattern: an earlier check in this run failed"
+        if left <= 0:
+            m.failure = f"could not be checked: pattern checking took longer than {PATTERN_SECONDS_TOTAL:g} s in all"
+            return m.failure
+        found = m.search(python_pattern(pattern), value, min(MATCH_SECONDS, left))
+        if isinstance(found, str):
+            m.failure = _UNCHECKED[found]
+            return m.failure
+        return None if found else "does not match its pattern"
 
 
 def _pattern(validator, pattern, instance, schema):
     """The repo's own schemas' patterns, run in process: they are this repo's, not a manifest's."""
     if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
         yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+_SLOW = ("a string could not be checked", "a string was not checked")
 
 
 def _declared_pattern(validator, pattern, instance, schema):
@@ -757,6 +812,7 @@ def _check_collisions(built: list[dict], links: list[dict], core: dict) -> None:
             _claim(derived.setdefault(what, {}), what, value, b["tenant"]["name"], source)
 
 
+@_checked
 def build(vars: dict, root: Path) -> dict:
     registry = {"edge_tenants": vars.get("edge_tenants") or [], "edge_links": vars.get("edge_links") or []}
     _validate("tenant-registry.schema.json", registry, "registry")
@@ -933,8 +989,7 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 errors = list(DeclaredValidator(decl["schema"]).iter_errors(value)) if isinstance(value, Mapping) else [None]
                 slow = next((e for e in errors if e is not None and e.message.startswith(_SLOW)), None)
                 if slow is not None:
-                    where = ".".join(map(str, slow.absolute_path))
-                    yield f"secret {key} at {where} could not be checked against its pattern within {MATCH_SECONDS:g} s"
+                    yield f"secret {key} at {'.'.join(map(str, slow.absolute_path))} {slow.message[len('a string '):]}"
                 elif errors:
                     yield f"secret {key} does not match its schema"
             elif not isinstance(value, str):
@@ -968,10 +1023,11 @@ def _setting_problems(tenant: dict, r: _Resolver):
         error = slow or best_match(errors)
         if error is not None:
             where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
-            yield (f"setting {sname} at {where} could not be checked against its pattern within {MATCH_SECONDS:g} s" if slow
+            yield (f"setting {sname} at {where} {slow.message[len('a string '):]}" if slow
                    else f"setting {sname} does not match its schema at {where} ({error.validator})")
 
 
+@_checked
 def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
     """What render() would refuse in the secrets and settings, as messages that name keys and setting paths only; empty
     when render() can proceed."""
@@ -995,6 +1051,7 @@ def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
     return problems
 
 
+@_checked
 def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     _check_secrets(tenant, secrets)
     r = _Resolver(tenant, secrets, vars)

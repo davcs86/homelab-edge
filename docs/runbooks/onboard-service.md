@@ -163,7 +163,11 @@ field and, for a clash, both sources; nothing on the edge changes:
   (`null`, `true`, `on` and the like do not).
 - **Patterns.** The guarantee is time: every match of a manifest-declared pattern (a secret's, a setting's, one inside
   a declared schema) runs in a child process killed after 1 s (`MATCH_SECONDS`), and a pattern that has not answered
-  by then is refused for that value, naming the key or setting path, never the value. The rest is a courtesy that
+  by then is refused for that value, naming the key or setting path, never the value; the later checks of that build,
+  pre-flight call or render are then refused unrun, and all of one call's checking stops at 5 s
+  (`PATTERN_SECONDS_TOTAL`). A child that does not start, dies, answers out of turn, or cannot run the pattern is a
+  refusal too, in its own words. The child is per process and its matches are serialised by a lock; a budget assumes
+  one thread runs the model at a time, as each Ansible worker does. The rest is a courtesy that
   refuses earlier and more readably: at most 256 characters; no `{,n}` and no inline flag group such as `(?i)` (ECMA-262
   reads them differently); a value over 1024 characters is not checked; and no repeated group holding an alternation or
   a variably counted atom. That last rule also refuses common hostname and IPv4 forms: write

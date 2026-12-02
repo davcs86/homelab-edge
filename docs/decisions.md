@@ -113,7 +113,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
   or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
   twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). A declared pattern runs in a child process
-  killed after `MATCH_SECONDS` (1 s), and a timeout or a dead child is a refusal: that is the guarantee. Shape checks
+  killed after `MATCH_SECONDS` (1 s), within 5 s in all per build, pre-flight call or render (`PATTERN_SECONDS_TOTAL`),
+  and a timeout, a dead child or an answer out of turn is a refusal: that is the guarantee. Shape checks
   could not converge (each re-review found a new exponential form: `(aa?)+`, Python's `{,n}`, `(?x)` comments, and
   `a*a*a*a*$` at n^k), and neither a signal nor a thread interrupts a backtracking `re` call in Ansible's worker. The
   shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
