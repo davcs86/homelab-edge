@@ -58,7 +58,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - Apps own users and roles; Authelia proves identity and gates which app a person opens (one group per app, `default_policy:
     deny`, `two_factor`). Linking is explicit ("Link SSO" from a signed-in local account, or an invite redeemed by SSO), keyed on
     `(issuer, subject)`; unlinked logins and MCP tokens are refused; no email matching, no group-to-role mapping, no just-in-time
-    provisioning (no app implements it; amended 2026-11-24). webhooks-mcp has no accounts: it authorizes by issuer,
+    provisioning (no app implements it; amended 2026-11-24). The exception, by design, is a tenant whose manifest lists `roles`
+    (the tenant kit): lldap groups `<tenant>-<role>` are its role assignments, its app creates the account at the first login
+    of a person holding one, and its clients may ask for the `groups` claim (owner, tenant kit spec § 6.6 and § 10, 2026-12-02);
+    the tenant's own group still gates the portal. webhooks-mcp has no accounts: it authorizes by issuer,
     audience and the `webhooks-mcp` scope, which only that group's client gets (no Claude Code or client-credentials
     clients: the access logs show none in use, 2026-11-27). xstockstrat keeps a local password for every user (no SSO-only accounts), which keeps
     DigitalOcean supported. Env-seeded admins become a "create if empty" CLI bootstrap plus a one-time import.
@@ -67,8 +70,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     at `lldap.private.<domain>`, where admins add, change and offboard people; SOPS holds no people. Being the passwords' only
     writer is what makes self-service reset possible (Authelia's file backend would rewrite a file rendered from SOPS). The
     cost, accepted: no git audit trail for people, and no rebuild of people without a backup. The repo declares only the group
-    names Authelia's rules use and an `sso-sub` attribute; a deploy ensures they exist and never touches people or
-    memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27). Login requires lldap
+    names Authelia's rules use, the role groups manifests list, and an `sso-sub` attribute; a deploy ensures they exist
+    and never touches people or memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27). Login requires lldap
     group `sso_people`, and offboarding removes it, since lldap cannot disable a user; the filter also keeps lldap's `admin`
     and Authelia's bind account off the portal. lldap's `key_seed` never rotates.
   - Reset links last 1 h, to absorb Resend's rate limiting. Emails come from `auth@<domain>` (commsgun app `authelia`, 5 a

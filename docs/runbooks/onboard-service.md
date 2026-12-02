@@ -236,7 +236,10 @@ The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 t
    use Caddy `forward_auth` instead; our own apps never do.
 2. **Authelia.** An edge tenant declares its client in the manifest's `oidc`: `client: web` (confidential, client id
    `<tenant>`, a `redirect_path` on one of its routes) or `client: mcp` (public PKCE, both Claude.ai callbacks, client id
-   `<tenant>-<name>`, its route as audience, `scopes`, optional `access_token`/`refresh_token` lifespans). The model adds
+   `<tenant>-<name>`, its route as audience, `scopes`, optional `access_token`/`refresh_token` lifespans), and `groups: true`
+   on a client that needs the person's groups (the `groups` claim: `sso.md` § 1). A top-level `roles` list makes one lldap
+   group `<tenant>-<role>` per role, the app's role assignments; a name another group already has (a tenant `a-b` and
+   role `b` of tenant `a`, or a core group) is refused, naming both. The model adds
    the client, the group and authorization policy `<tenant>`, and for a web client the pair `authelia_client_secret_<tenant>`
    (plain and `_pbkdf2`), which **init-secrets** `fill_missing` creates ([Edge tenants](#edge-tenants), step 5). Any other
    app: an `authelia_oidc_clients` entry in `inventories/prod/group_vars/all/main.yml`, `kind: web` (`redirect_uri` and
@@ -251,4 +254,5 @@ The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 t
    URL paths carry tokens (the `*.public` and `*.private` logs already drop every query, `Referer` and `Location`), a Gatus
    probe, and its database in the edge backup if it holds identities (a tenant's `backup`).
 4. **People.** The deploy creates the group in lldap (step 2's group); add each person to it in lldap's
-   UI, and each person links in the app (`sso.md` § 5), with the app in `both` for that window.
+   UI, and each person links in the app (`sso.md` § 5), with the app in `both` for that window. A tenant with `roles`
+   needs no link: add the person to the tenant's group and to a role group (`sso.md` § 1).
