@@ -379,6 +379,9 @@ class Render(FixtureModel):
         missing = {k: v for k, v in SECRETS.items() if k != "authelia_client_secret_ok"}
         with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*authelia_client_secret_ok.*missing"):
             tenant_model.render(tenant("ok"), missing, VARS)
+        for empty in ({**SECRETS, "authelia_client_secret_ok": ""}, {**SECRETS, "authelia_client_secret_ok": 7}):
+            with self.subTest(repr(empty["authelia_client_secret_ok"])):
+                self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), empty, VARS)), "authelia_client_secret_ok.*missing")
 
     def test_secret_problems_name_the_key_never_the_value(self):
         token = "ok_internal_api_token"

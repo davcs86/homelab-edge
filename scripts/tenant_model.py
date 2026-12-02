@@ -530,7 +530,7 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
             elif "pattern" in decl and not re.search(decl["pattern"], value):
                 yield f"secret {key} does not match its pattern"
-    if "oidc.web" in keys and not isinstance(secrets.get(keys["oidc.web"]), str):
+    if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
 
 
