@@ -1780,6 +1780,7 @@ class ModelHelperCli(unittest.TestCase):
             shutil.copytree(root / "inventories/prod/group_vars/all", d / "inventories/prod/group_vars/all")
             shutil.copytree(root / "tenants", d / "tenants")
             shutil.copytree(root / "schemas", d / "schemas")
+            shutil.copytree(root / "roles/stack/templates", d / "roles/stack/templates")
             shutil.copytree(root / "scripts", d / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
             registry = d / "inventories/prod/group_vars/all/tenants.yml"
             registry.write_text(registry.read_text().replace("    source: davcs86/commsgun\n", "", 1))
