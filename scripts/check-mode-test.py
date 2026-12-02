@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Plan mode (`ansible-playbook playbooks/site.yml --check --diff`) is safe. Walking site.yml (its plays, every role and
-task file they reach, every file under those roles' tasks/ and handlers/): every check_mode: false, on any module, is on the
-reviewed read-only list; every command, shell, raw or script task is on it or guarded by `not ansible_check_mode` (two
-listed `creates:` tasks aside); every "Would run: <task>" debug is gated on ansible_check_mode. With a fake docker, the
+task file they reach, every .yml/.yaml under those roles' tasks/ and handlers/): a check_mode false in any spelling is on
+the reviewed read-only list (one task, a unique name), never templated, never on a play, role entry or block or nested in a
+keyword; every command-type task is on that list or guarded by a top-level `and not ansible_check_mode` (two listed
+`creates:` tasks aside); every "Would run: <task>" debug is gated on ansible_check_mode. With a fake docker, the
 tenant role, the retirement of departed tenants and the secrets pre-flight run under --check without a mutating docker call
 or an undefined variable, printing what would run, and the JSON report of a plan after a deploy is empty.
 The fake-docker classes need root (or sudo -n); TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns their skip into a failure."""
@@ -17,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import jinja2
+import jinja2.nodes
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +34,7 @@ def _load(name, path):
 
 
 ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
-COMMAND = re.compile(r"^(ansible\.(builtin|legacy)\.)?(command|shell|raw|script)$")
+COMMAND = re.compile(r"(command|shell|raw|script)$")  # the module name's last part, any collection
 INCLUDE_ROLE = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_role$")
 INCLUDE_TASKS = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_tasks$")
 R = "roles/{}/tasks/main.yml".format
@@ -105,10 +108,18 @@ def walk(tasks):
                 yield from walk(t.get(key))
 
 
+def yaml_files(d):
+    return sorted(f for pattern in ("*.yml", "*.yaml") for f in d.rglob(pattern))
+
+
+TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
+
+
 def site_tasks(root):
     """[(file relative to root, task)] for every task site.yml can run: its plays' task lists, and every file under tasks/
-    and handlers/ (any depth) of each role it reaches through roles:, include_role/import_role and role dependencies, plus
-    task files included by path; with the problems found on the way (a role or task file that does not exist)."""
+    and handlers/ (any depth, .yml or .yaml) of each role it reaches through roles:, include_role/import_role and role
+    dependencies, plus task files included by path; with the problems found on the way: a role or task file that does not
+    exist, and check mode switched off (or ansible_check_mode set) anywhere but on a single task."""
     site = root / "playbooks/site.yml"
     out, problems, roles, seen, queue = [], [], set(), set(), []
 
@@ -120,15 +131,28 @@ def site_tasks(root):
             problems.append(f"role {name} not found")
             return
         for sub in ("tasks", "handlers"):
-            queue.extend(sorted((root / "roles" / name / sub).rglob("*.yml")))
+            queue.extend(yaml_files(root / "roles" / name / sub))
+        for sub in ("defaults", "vars"):
+            for f in yaml_files(root / "roles" / name / sub):
+                if has_key(yaml.safe_load(f.read_text()), "ansible_check_mode"):
+                    problems.append(f"ansible_check_mode set in {f.relative_to(root)}")
         meta = root / "roles" / name / "meta/main.yml"
         for dep in ((yaml.safe_load(meta.read_text()) or {}).get("dependencies") or []) if meta.exists() else []:
             add_role(dep if isinstance(dep, str) else dep.get("role", dep.get("name")))
 
     def scan(f, tasks):
+        rel = str(f.relative_to(root))
         for t in walk(tasks):
-            out.append((str(f.relative_to(root)), t))
+            out.append((rel, t))
+            if "check_mode" in t and any(k in t for k in ("block", "rescue", "always")):
+                problems.append(f"check_mode on a block in {rel}: {t.get('name')}")
             for key, value in t.items():
+                if key in ("block", "rescue", "always", "check_mode"):
+                    continue
+                if has_key(value, "check_mode"):
+                    problems.append(f"check_mode inside {key} in {rel}: {t.get('name')}")
+                if has_key(value, "ansible_check_mode"):
+                    problems.append(f"ansible_check_mode set in {key} in {rel}: {t.get('name')}")
                 if INCLUDE_ROLE.match(key):
                     add_role(value if isinstance(value, str) else value["name"])
                 elif INCLUDE_TASKS.match(key):
@@ -136,12 +160,23 @@ def site_tasks(root):
                     if path.exists():
                         queue.append(path)
                     else:
-                        problems.append(f"{f.relative_to(root)}: included task file {path.name} not found")
+                        problems.append(f"{rel}: included task file {path.name} not found")
 
     for play in yaml.safe_load(site.read_text()):
+        for key, value in play.items():
+            if key in TASK_LISTS:
+                continue
+            if key == "check_mode" or has_key(value, "check_mode"):
+                problems.append(f"check_mode on the play or in its {key}")
+            if has_key(value, "ansible_check_mode"):
+                problems.append(f"ansible_check_mode set in the play's {key}")
+        for vars_file in play.get("vars_files") or []:
+            path = site.parent / vars_file
+            if path.exists() and has_key(yaml.safe_load(path.read_text()), "ansible_check_mode"):
+                problems.append(f"ansible_check_mode set in {vars_file}")
         for role in play.get("roles") or []:
             add_role(role if isinstance(role, str) else role.get("role", role.get("name")))
-        scan(site, sum((play.get(k) or [] for k in ("pre_tasks", "tasks", "post_tasks", "handlers")), []))
+        scan(site, sum((play.get(k) or [] for k in TASK_LISTS), []))
     while queue:
         f = queue.pop(0).resolve()
         if f not in seen:
@@ -150,8 +185,43 @@ def site_tasks(root):
     return out, problems
 
 
+def has_key(value, key):
+    if isinstance(value, dict):
+        return key in value or any(has_key(v, key) for v in value.values())
+    if isinstance(value, list):
+        return any(has_key(v, key) for v in value)
+    return False
+
+
+def module_names(t):
+    names = list(t)
+    for key in ("action", "local_action"):
+        v = t.get(key)
+        if isinstance(v, str) and v.split():
+            names.append(v.split()[0])
+        elif isinstance(v, dict) and "module" in v:
+            names.append(str(v["module"]))
+    return [n for n in names if n not in ("action", "local_action")]
+
+
 def command_of(t):
-    return next((k for k in t if COMMAND.match(k)), None)
+    return next((n for n in module_names(t) if COMMAND.search(n.rsplit(".", 1)[-1])), None)
+
+
+def check_mode_of(t):
+    """"real" (runs for real under --check), "check", "template" (cannot be judged statically) or "unknown"."""
+    v = t["check_mode"]
+    if isinstance(v, (bool, int, float)):
+        return "check" if v else "real"
+    if isinstance(v, str):
+        if "{{" in v or "{%" in v:
+            return "template"
+        word = v.strip().lower()
+        if word in ("false", "no", "off", "n", "f", "0"):
+            return "real"
+        if word in ("true", "yes", "on", "y", "t", "1"):
+            return "check"
+    return "unknown"
 
 
 def whens(t):
@@ -159,37 +229,65 @@ def whens(t):
     return w if isinstance(w, list) else [w]
 
 
+def condition(w):
+    try:
+        return jinja2.Environment().parse("{{ (" + str(w) + ") }}").body[0].nodes[0]
+    except jinja2.TemplateSyntaxError:
+        return None
+
+
+def is_check_mode(node):
+    return isinstance(node, jinja2.nodes.Name) and node.name == "ansible_check_mode"
+
+
+def implies(node, test):
+    """The condition is true only if `test` holds for one of its top-level `and` operands."""
+    if isinstance(node, jinja2.nodes.And):
+        return implies(node.left, test) or implies(node.right, test)
+    return node is not None and test(node)
+
+
 def skipped_in_check_mode(t):
-    return any(re.search(r"(^|\band )not ansible_check_mode$", str(w)) for w in whens(t))
+    return any(implies(condition(w), lambda n: isinstance(n, jinja2.nodes.Not) and is_check_mode(n.node)) for w in whens(t))
 
 
 def gated_on_check_mode(t):
-    return any(re.search(r"(^|\band )ansible_check_mode$", str(w)) and not re.search(r"\bnot ansible_check_mode$", str(w))
-               for w in whens(t))
+    return any(implies(condition(w), is_check_mode) for w in whens(t))
 
 
 def problems(root):
-    """What keeps a plan from being safe: an unreviewed check_mode: false, a command that would run in check mode, a
-    "Would run" debug that a deploy would run."""
+    """What keeps a plan from being safe: an unreviewed or unjudgeable check_mode, check mode switched off for more than one
+    task, a duplicate name that a reviewed entry could cover, a command that would run in check mode, a "Would run" debug
+    that a deploy would run."""
     tasks, found = site_tasks(root)
-    real = set()
+    real, names = set(), {}
+    for f, t in tasks:
+        names.setdefault(f, []).append(t.get("name"))
     for f, t in tasks:
         key = (f, t.get("name"))
-        if t.get("check_mode") is False:
-            real.add(key)
-            if key not in READ_ONLY:
-                found.append(f"unreviewed check_mode: false: {key}")
+        if (key in READ_ONLY or key in CREATES or "check_mode" in t) and names[f].count(key[1]) > 1:
+            found.append(f"duplicate task name in {f}: {key[1]}")
+        if "check_mode" in t and not any(k in t for k in ("block", "rescue", "always")):
+            mode = check_mode_of(t)
+            if mode == "template":
+                found.append(f"templated check_mode cannot be judged statically: {key}")
+            elif mode == "unknown":
+                found.append(f"unrecognised check_mode value: {key}")
+            elif mode == "real":
+                real.add(key)
+                if key not in READ_ONLY:
+                    found.append(f"unreviewed check_mode: false: {key}")
         if command_of(t) and key not in READ_ONLY and not skipped_in_check_mode(t) and not (
                 key in CREATES and "creates" in (t.get("args") or {})):
             found.append(f"command runs in check mode: {key}")
         if str(t.get("name", "")).startswith("Would run: ") and not gated_on_check_mode(t):
             found.append(f"not gated on ansible_check_mode: {key}")
     found += [f"reviewed read-only task missing or without check_mode: false: {key}" for key in READ_ONLY if key not in real]
-    return found
+    return list(dict.fromkeys(found))
 
 
 def text(t):
-    body = t[command_of(t)]
+    body = t.get(command_of(t), t.get("action", t.get("local_action")))
     return body if isinstance(body, str) else json.dumps(body)
 
 
@@ -300,6 +398,93 @@ class ClassificationBites(unittest.TestCase):
         path.write_text(path.read_text().replace("  check_mode: false\n", "", 1))
         self.assertTrue([p for p in problems(self.root) if p.startswith("reviewed read-only task missing")], problems(self.root))
 
+
+    def append_text(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((path.read_text() if path.exists() else "---\n") + text)
+
+    def site(self, edit):
+        path = self.root / "playbooks/site.yml"
+        plays = yaml.safe_load(path.read_text())
+        edit(plays[0])
+        path.write_text(yaml.safe_dump(plays, sort_keys=False))
+
+    def assertProblem(self, pattern):
+        found = problems(self.root)
+        self.assertTrue([p for p in found if re.search(pattern, p)], found)
+
+    def test_a_duplicate_of_a_reviewed_task_name(self):
+        self.append(R("backup"), [{"name": "Restore-test public key", "ansible.builtin.command": "rm -rf /x", "check_mode": False,
+                                   "changed_when": False}])
+        self.assertProblem(r"^duplicate task name in roles/backup/tasks/main\.yml: Restore-test public key$")
+
+    def test_every_spelling_of_false_and_any_template(self):
+        for value, pattern in (("no", "unreviewed check_mode"), ("off", "unreviewed check_mode"), ("'false'", "unreviewed check_mode"),
+                               ('"no"', "unreviewed check_mode"), ("'off'", "unreviewed check_mode"), ("0", "unreviewed check_mode"),
+                               ("'{{ false }}'", "templated check_mode"), ("'{{ x | bool }}'", "templated check_mode"),
+                               ("'{{ true }}'", "templated check_mode")):
+            with self.subTest(value):
+                self.setUp()
+                self.append_text(R("base"), f"\n- name: Post\n  ansible.builtin.uri:\n    url: http://x\n  check_mode: {value}\n")
+                self.assertProblem(pattern)
+
+    def test_check_mode_on_a_play_a_role_entry_a_block_or_in_defaults(self):
+        cases = {
+            "play": lambda: self.site(lambda play: play.update(check_mode=False)),
+            "role entry": lambda: self.site(lambda play: play["roles"].__setitem__(0, {"role": "base", "check_mode": False})),
+            "block named like a reviewed task": lambda: self.append(R("base"), [{"name": "Swap on", "check_mode": False, "block": [
+                {"name": "Post", "ansible.builtin.uri": {"url": "http://x"}}]}]),
+            "module_defaults": lambda: self.append(R("base"), [{"name": "Post", "ansible.builtin.uri": {"url": "http://x"},
+                                                                "module_defaults": {"ansible.builtin.uri": {"check_mode": False}}}]),
+            "include_role apply": lambda: self.append(R("base"), [{"name": "Again", "ansible.builtin.include_role": {
+                "name": "docker", "apply": {"check_mode": False}}}]),
+            "play vars": lambda: self.site(lambda play: play.update(vars={"ansible_check_mode": False})),
+            "task vars": lambda: self.append(R("base"), [{"name": "Touch", "ansible.builtin.command": "touch /x",
+                                                          "when": "not ansible_check_mode", "vars": {"ansible_check_mode": False}}]),
+            "role defaults": lambda: self.append_text("roles/base/defaults/main.yml", "ansible_check_mode: false\n"),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"check_mode")
+
+    def test_other_ways_to_run_a_command(self):
+        for label, text in (("local_action string", "  local_action: command touch /x\n"),
+                            ("action dict", "  action:\n    module: ansible.builtin.shell\n    cmd: touch /x\n"),
+                            ("another collection", "  community.general.shell: touch /x\n"),
+                            ("windows", "  ansible.windows.win_shell: touch /x\n"),
+                            ("any name ending in command", "  my.ns.remote_command: touch /x\n")):
+            with self.subTest(label):
+                self.setUp()
+                self.append_text(R("base"), f"\n- name: Touch\n{text}")
+                self.assertProblem(r"^command runs in check mode: .*'Touch'")
+
+    def test_a_yaml_extension(self):
+        self.append_text("roles/base/tasks/extra.yaml", "- name: Touch\n  ansible.builtin.command: touch /x\n")
+        self.assertProblem(r"^command runs in check mode: \('roles/base/tasks/extra\.yaml', 'Touch'\)")
+
+    def test_a_guard_under_or_does_not_guard(self):
+        for when in ("x or not ansible_check_mode", "x or y and not ansible_check_mode", "(x or y) and not ansible_check_mode or z",
+                     "not (ansible_check_mode and x)"):
+            with self.subTest(when):
+                self.setUp()
+                self.append(R("base"), [{"name": "Touch", "ansible.builtin.command": "touch /x", "when": when}])
+                self.assertProblem(r"^command runs in check mode: .*'Touch'")
+        for when in ("x or ansible_check_mode", "not ansible_check_mode"):
+            with self.subTest(debug=when):
+                self.setUp()
+                self.append(R("base"), [{"name": "Would run: x", "ansible.builtin.debug": {"msg": "would run: x"}, "when": when}])
+                self.assertProblem(r"^not gated on ansible_check_mode")
+
+    def test_exact_guards_count(self):
+        for when in ("not ansible_check_mode", "x and not ansible_check_mode", "not ansible_check_mode and (x or y)",
+                     ["x", "not ansible_check_mode"]):
+            with self.subTest(when):
+                self.setUp()
+                self.append(R("base"), [{"name": "Touch", "ansible.builtin.command": "touch /x", "when": when}])
+                self.assertEqual(problems(self.root), [])
 
 # ---------- the tenant role, retirement and pre-flight under --check, with a fake docker ----------
 

@@ -507,7 +507,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
 - **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core 2.22):
   a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken edge.
-  `scripts/check-mode-test.py` walks `site.yml` (its plays, every role and task file they reach, every file under those roles'
-  `tasks/` and `handlers/`) and fails on: a `check_mode: false` on any module that is not on its reviewed read-only list; a
-  `command`, `shell`, `raw` or `script` task (any prefix) neither on that list nor guarded by `not ansible_check_mode`, except
-  its two listed `creates:` tasks; a `Would run: <task>` debug not gated on `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).
+  `scripts/check-mode-test.py` walks `site.yml` (its plays, every role and task file they reach, every `.yml`/`.yaml` under
+  those roles' `tasks/` and `handlers/`) and fails on: a task's `check_mode` that is false in any spelling and not on its
+  reviewed read-only list, or templated; `check_mode` on a play, role entry or block or nested in any task keyword
+  (`module_defaults`, `apply`, ...), or `ansible_check_mode` set in the play, its `vars_files`, a task keyword or a
+  reached role's `defaults`/`vars`; a duplicate task name in a file where a
+  reviewed or `check_mode` task has that name; a command-type task (any module whose name ends in `command`, `shell`, `raw`
+  or `script`, also through `action`/`local_action`) neither on the list nor guarded by `not ansible_check_mode` as a
+  top-level `and` operand, except its two listed `creates:` tasks; a `Would run: <task>` debug not gated the same way on
+  `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).
