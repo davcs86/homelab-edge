@@ -29,6 +29,7 @@ FAKE_DOCKER = """#!/bin/bash
 # compose -f F config --services | compose -f F ps --status running --services | ps -q --filter label=...project=P ...
 key() { echo "$1" | tr '/.' '__'; }
 if [ "$1" = compose ]; then
+  if [ -e "$STATE/$(key "$3").fail" ]; then echo "Error: docker raw failure" >&2; exit 1; fi
   case "$4" in
     config) cat "$STATE/$(key "$3").expected";;
     ps) cat "$STATE/$(key "$3").running";;
@@ -36,6 +37,7 @@ if [ "$1" = compose ]; then
   esac
 elif [ "$1" = ps ]; then
   p="${4#label=com.docker.compose.project=}"
+  if [ -e "$STATE/ps.fail.$p" ]; then echo "Error: docker raw failure" >&2; exit 1; fi
   cat "$STATE/unhealthy.$p" 2>/dev/null || true
 else
   exit 1
@@ -110,7 +112,9 @@ class DiagBoot(unittest.TestCase):
                     self.assertNotIn("tenants/", text)
 
     def test_its_tenant_names_are_the_models(self):  # diag-boot reads the registry: it never builds the model, never fails
-        self.assertEqual([e["name"] for e in V["edge_tenants"]], [t["name"] for t in V["edge_tenant_model"]["tenants"]])
+        names = [e["name"] for e in FV["edge_tenants"]]
+        self.assertEqual(names, ["ok", "ok-mcp", "ok-files"])
+        self.assertEqual(names, [t["name"] for t in FV["edge_tenant_model"]["tenants"]])
 
 
 class Behaviour(unittest.TestCase):
@@ -127,11 +131,11 @@ class Behaviour(unittest.TestCase):
             (self.bin / name).chmod(stat.S_IRWXU)
         (self.state / "notify.env").write_text("HC_PING_URL=https://hc.example/ping\n")
 
-    def run_deadman(self, vars, services, running=None, unhealthy=None, absent=()):
+    def run_deadman(self, vars, services, running=None, unhealthy=None, absent=(), failing=(), ps_failing=()):
         vars = {**vars, "edge_root": str(self.edge)}
         key = lambda f: f.replace("/", "_").replace(".", "_")  # noqa: E731
         shutil.rmtree(self.edge)
-        for old in self.state.glob("unhealthy.*"):
+        for old in [*self.state.glob("unhealthy.*"), *self.state.glob("*.fail"), *self.state.glob("ps.fail.*")]:
             old.unlink()
         for project, f in projects(vars):
             if project in absent:
@@ -140,6 +144,10 @@ class Behaviour(unittest.TestCase):
             Path(f).write_text("")
             (self.state / f"{key(f)}.expected").write_text("".join(s + "\n" for s in services[project]))
             (self.state / f"{key(f)}.running").write_text("".join(s + "\n" for s in (running or services)[project]))
+            if project in failing:
+                (self.state / f"{key(f)}.fail").write_text("")
+            if project in ps_failing:
+                (self.state / f"ps.fail.{project}").write_text("")
         for project, ids in (unhealthy or {}).items():
             (self.state / f"unhealthy.{project}").write_text("".join(i + "\n" for i in ids))
         script = self.d / "edge-deadman"
@@ -170,6 +178,14 @@ class Behaviour(unittest.TestCase):
                          (1, "not running: ok-files-api; unhealthy: none", False))
         self.assertEqual(self.run_deadman(FV, services, absent=("ok-mcp",)),
                          (1, "not running: ok-mcp (no compose file); unhealthy: none", False))
+
+
+    def test_a_tenant_whose_docker_calls_fail_is_reported_in_the_scripts_own_words(self):
+        services = {"edge": ["caddy"], "ok": ["ok-api", "ok-ui"], "ok-mcp": ["ok-mcp-app"], "ok-files": ["ok-files-api"]}
+        self.assertEqual(self.run_deadman(FV, services, failing=("ok-mcp",)),
+                         (1, "not running: ok-mcp (docker compose failed); unhealthy: none", False))
+        self.assertEqual(self.run_deadman(FV, services, ps_failing=("ok",)),
+                         (1, "not running: ok (docker ps failed); unhealthy: none", False))
 
 
 if __name__ == "__main__":
