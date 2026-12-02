@@ -1,27 +1,43 @@
 ---
 # Runs before the core starts: a departed tenant's containers still hold their loopback ports. Volumes are kept (no -v);
-# the directory goes, since its env files hold secrets.
+# the directory goes, since its env files hold secrets. A directory is departed when its name is not a model tenant's.
+- name: Check the edge root
+  ansible.builtin.import_tasks: edge_root.yml
+
+- name: Tenants directory on the edge
+  ansible.builtin.stat:
+    path: "{{ edge_root }}/tenants"
+  register: _tenants_dir
+
 - name: Tenant directories on the edge
   ansible.builtin.find:
     paths: "{{ edge_root }}/tenants"
     file_type: directory
   register: _tenant_dirs
+  when: _tenants_dir.stat.isdir | default(false)
 
-- name: Bring down tenants that left the registry
-  ansible.builtin.command:
-    cmd: docker compose -f {{ item }}/compose.yml down
-    removes: "{{ item }}/compose.yml"
+- name: Compose files of tenants that left the registry
+  ansible.builtin.stat:
+    path: "{{ edge_root }}/tenants/{{ item }}/compose.yml"
   loop: "{{ _departed }}"
+  register: _departed_compose
   vars:
     _departed: &departed >-
-      {{ _tenant_dirs.files | map(attribute='path')
-         | reject('in', edge_tenant_model.tenants | map(attribute='name') | map('regex_replace', '^', edge_root ~ '/tenants/') | list)
-         | list }}
+      {{ (_tenant_dirs.files | default([])) | map(attribute='path') | map('basename')
+         | reject('in', edge_tenant_model.tenants | map(attribute='name') | list) | list }}
+
+# Without its compose file the project still goes down, by name: its containers must not outlive its directory.
+- name: Bring down tenants that left the registry
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'compose'] + (['-f', item.stat.path] if item.stat.exists else ['-p', item.item]) + ['down'] }}"
+  loop: "{{ _departed_compose.results }}"
+  loop_control:
+    label: "{{ item.item }}"
   changed_when: true
 
 - name: Remove the directories of tenants that left the registry
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ edge_root }}/tenants/{{ item }}"
     state: absent
   loop: "{{ _departed }}"
   vars:

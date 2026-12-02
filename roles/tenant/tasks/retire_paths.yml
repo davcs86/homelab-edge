@@ -1,0 +1,33 @@
+---
+# Every path must resolve strictly inside the edge root on the edge itself (a symlink anywhere in it is followed);
+# all are checked before any is removed. Removal shows each path, never its content.
+- name: Check the edge root
+  ansible.builtin.import_tasks: edge_root.yml
+
+- name: The edge root, resolved
+  ansible.builtin.command:
+    argv: [realpath, -m, --, "{{ edge_root }}"]
+  register: _edge_real
+  changed_when: false
+
+- name: Paths the tenant retires, resolved
+  ansible.builtin.command:
+    argv: [realpath, -m, --, "{{ edge_root }}/{{ item }}"]
+  loop: "{{ tenant.retire_paths }}"
+  register: _retire_real
+  changed_when: false
+
+- name: Every retired path resolves inside the edge root
+  ansible.builtin.assert:
+    that: item.stdout.startswith(_edge_real.stdout ~ '/')
+    fail_msg: "retire_paths: {{ item.item }} resolves outside {{ edge_root }}"
+    quiet: true
+  loop: "{{ _retire_real.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Remove the retired paths
+  ansible.builtin.file:
+    path: "{{ edge_root }}/{{ item }}"
+    state: absent
+  loop: "{{ tenant.retire_paths }}"
