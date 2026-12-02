@@ -17,6 +17,12 @@
   register: _retire_real
   changed_when: false
 
+- name: Locations no retired path may reach, resolved
+  ansible.builtin.command:
+    argv: "{{ ['realpath', '-m', '--'] + (edge_tenant_model.retire_forbidden | map('regex_replace', '^', edge_root ~ '/') | list) }}"
+  register: _forbidden_real
+  changed_when: false
+
 - name: Every retired path resolves inside the edge root
   ansible.builtin.assert:
     that: item.stdout.startswith(_edge_real.stdout ~ '/')
@@ -25,6 +31,21 @@
   loop: "{{ _retire_real.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+# The model refuses these names literally; this refuses what a symlink inside the edge root would reach.
+- name: No retired path resolves into a core or tenant location
+  ansible.builtin.assert:
+    that: (_hits | from_json) | length == 0
+    fail_msg: "retire_paths: {{ item.item }} resolves into {{ (_hits | from_json) | join(', ') }}, which the core or the tenants own"
+    quiet: true
+  loop: "{{ _retire_real.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  vars:
+    _hits: >-
+      {% set ns = namespace(hits=[]) %}{% for name, real in edge_tenant_model.retire_forbidden | zip(_forbidden_real.stdout_lines) %}
+      {%- if item.stdout == real or item.stdout.startswith(real ~ '/') %}{% set ns.hits = ns.hits + [name] %}{% endif %}
+      {%- endfor %}{{ ns.hits | to_json }}
 
 - name: Remove the retired paths
   ansible.builtin.file:

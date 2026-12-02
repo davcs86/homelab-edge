@@ -511,7 +511,8 @@ class RetireOrder(unittest.TestCase):
     def test_down_is_an_exact_argument_vector_and_never_removes_volumes(self):
         tasks = yaml.safe_load((ROOT / "roles/tenant/tasks/retire.yml").read_text())
         down = next(t for t in tasks if t.get("name") == "Bring down tenants that left the registry")["ansible.builtin.command"]
-        self.assertEqual(set(down), {"argv"})
+        self.assertEqual(set(down), {"argv", "chdir"})
+        self.assertIn("'-p', item.item", down["argv"])  # the directory names the project, whatever the file says
         self.assertIn("'down'", down["argv"])
         self.assertNotRegex(down["argv"], r"['\"](-v|--volumes)['\"]")
 
@@ -523,7 +524,7 @@ class RetireOrder(unittest.TestCase):
 
 @unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
 class RetireDeparted(unittest.TestCase):
-    """A fake docker logs its calls; `compose ... down` succeeds, except for a project named `stuck`."""
+    """A fake docker logs its calls and their working directory; `... down` succeeds, except for a project named `stuck`."""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -532,14 +533,19 @@ class RetireDeparted(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / "docker").write_text(f'''#!/bin/bash
 echo "$*" >> {self.log}
+pwd >> {self.log}.cwd
 case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
-[ "$1 $4" = "compose down" ]
+[ "$1" = compose ] && [ "${{@: -1}}" = down ]
 ''')
         (self.bin / "docker").chmod(0o755)
         self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}"}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def cwds(self):
+        cwd = Path(f"{self.log}.cwd")
+        return cwd.read_text().splitlines() if cwd.exists() else []
 
     def tenant_dir(self, name, compose=True):
         d = self.edge / "tenants" / name
@@ -553,7 +559,8 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
         gone, kept = self.tenant_dir("gone"), self.tenant_dir("ok")
         rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.calls(), [f"compose -f {gone}/compose.yml down"])
+        self.assertEqual(self.calls(), [f"compose -p gone -f {gone}/compose.yml down"])
+        self.assertEqual(self.cwds(), [str(gone)])
         self.assertFalse(root_exists(gone))
         self.assertEqual(sorted(p.name for p in kept.iterdir()), ["compose.yml", "ok-api.env"])
 
@@ -562,10 +569,12 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
             with self.subTest(spelling):
                 remove_tree(self.edge)
                 self.log.unlink(missing_ok=True)
+                Path(f"{self.log}.cwd").unlink(missing_ok=True)
                 gone, kept = self.tenant_dir("gone"), self.tenant_dir("ok")
                 rc, out = run_retire(self.dir / "work", spelling, ["ok"], self.env)
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(len(self.calls()), 1, self.calls())
+                self.assertTrue(self.calls()[0].startswith("compose -p gone -f "), self.calls())
                 self.assertTrue(self.calls()[0].endswith("/tenants/gone/compose.yml down"), self.calls())
                 self.assertFalse(root_exists(gone))
                 self.assertTrue((kept / "compose.yml").exists())
@@ -573,8 +582,18 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
     def test_without_its_compose_file_a_departed_project_goes_down_by_name(self):
         partial = self.tenant_dir("partial", compose=False)
         rc, out = run_retire(self.dir / "work", self.edge, [], self.env)
-        self.assertEqual((rc, self.calls()), (0, ["compose -p partial down"]), out)
+        self.assertEqual((rc, self.calls(), self.cwds()), (0, ["compose -p partial down"], ["/"]), out)
         self.assertFalse(root_exists(partial))
+
+    def test_the_project_is_named_by_the_directory_never_by_the_file(self):
+        """A hand-made copy (ok.bak) whose compose file says `name: ok` must never bring down the live tenant ok."""
+        live, copy = self.tenant_dir("ok"), self.tenant_dir("ok.bak")
+        (copy / "compose.yml").write_text("name: ok\n")
+        rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.calls(), [f"compose -p ok.bak -f {copy}/compose.yml down"])
+        self.assertFalse([c for c in self.calls() if c.split()[:3] == ["compose", "-p", "ok"] or "-p" not in c.split()])
+        self.assertTrue((live / "compose.yml").exists())
 
     def test_a_failed_down_keeps_the_directory(self):
         stuck = self.tenant_dir("stuck", compose=False)
@@ -621,10 +640,16 @@ class RetirePaths(unittest.TestCase):
         self.outside.mkdir()
         (self.outside / "secret.env").write_text("keep\n")
         (self.edge / "link").symlink_to(self.outside)
+        for core in ("authelia/config", "tenants/other"):
+            (self.edge / core).mkdir(parents=True)
+            (self.edge / core / "keep.env").write_text("keep\n")
+        (self.edge / "inlink").symlink_to(self.edge / "authelia")
+        (self.edge / "tlink").symlink_to(self.edge / "tenants/other")
 
     def retire(self, paths, edge_root=None):
+        model = {"tenants": [{"name": "ok"}], "retire_forbidden": list(tenant_model.retire_forbidden())}
         return run_retire(self.dir / "work", edge_root or self.edge, ["ok"], tasks_from="retire_paths",
-                          extra={"tenant": {"name": "ok", "retire_paths": paths}})
+                          extra={"tenant": {"name": "ok", "retire_paths": paths}, "edge_tenant_model": model})
 
     def test_paths_inside_the_edge_root_are_removed_and_a_missing_one_is_no_error(self):
         rc, out = self.retire(["ok-old", "ok-gone"])
@@ -639,6 +664,16 @@ class RetirePaths(unittest.TestCase):
                 self.assertIn(f"retire_paths: {paths[-1]} resolves outside", out)
                 self.assertTrue((self.outside / "secret.env").exists())
                 self.assertTrue((self.edge / "ok-old/api.env").exists())
+
+    def test_a_symlink_inside_the_edge_root_cannot_reach_a_core_or_tenant_path(self):
+        for paths, target in ((["inlink/config"], "authelia"), (["inlink"], "authelia"), (["tlink"], "tenants"),
+                              (["tlink/keep.env"], "tenants"), (["ok-old", "inlink/config/keep.env"], "authelia")):
+            with self.subTest(paths):
+                rc, out = self.retire(paths)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(f"retire_paths: {paths[-1]} resolves into {target}", out)
+                for kept in ("authelia/config/keep.env", "tenants/other/keep.env", "ok-old/api.env"):
+                    self.assertTrue((self.edge / kept).exists(), kept)
 
     def test_an_edge_root_spelled_with_slashes_still_works(self):
         rc, out = self.retire(["ok-old"], edge_root=f"{self.edge}//")

@@ -190,6 +190,7 @@ class Model(FixtureModel):
         core = {d["path"].removeprefix("{{ edge_root }}/") for d in dirs if d["path"].startswith("{{ edge_root }}/")}
         forbidden = tenant_model.retire_forbidden()
         self.assertEqual(set(forbidden), core | {"compose.yml", "tenants"})
+        self.assertEqual(M["retire_forbidden"], list(forbidden))  # the role checks resolved paths against this same list
         self.assertLessEqual({"headscale", "caddy", "authelia", "lldap"}, set(forbidden))
         self.assertFalse([p for p in forbidden if p.startswith("/") or ".." in p.split("/")])  # none reaches outside edge_root
         for path in forbidden:
@@ -440,7 +441,7 @@ class Inventory(unittest.TestCase):
         v = tenant_model.load_vars(root / "inventories/prod/group_vars/all")
         self.assertEqual((v.get("edge_tenants"), v.get("edge_links")), ([], []))
         m = tenant_model.build(v, root)
-        self.assertEqual({k: x for k, x in m.items() if x}, {})
+        self.assertEqual({k: x for k, x in m.items() if x and k != "retire_forbidden"}, {})
 
 
 class LoadVars(unittest.TestCase):

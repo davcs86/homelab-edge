@@ -26,10 +26,12 @@
       {{ (_tenant_dirs.files | default([])) | map(attribute='path') | map('basename')
          | reject('in', edge_tenant_model.tenants | map(attribute='name') | list) | list }}
 
-# Without its compose file the project still goes down, by name: its containers must not outlive its directory.
+# The directory's name is always the project (never the file's own `name:`), from a fixed working directory; without
+# its compose file the project still goes down by name, so its containers never outlive the directory.
 - name: Bring down tenants that left the registry
   ansible.builtin.command:
-    argv: "{{ ['docker', 'compose'] + (['-f', item.stat.path] if item.stat.exists else ['-p', item.item]) + ['down'] }}"
+    argv: "{{ ['docker', 'compose', '-p', item.item] + (['-f', item.stat.path] if item.stat.exists else []) + ['down'] }}"
+    chdir: "{{ (edge_root ~ '/tenants/' ~ item.item) if item.stat.exists else '/' }}"
   loop: "{{ _departed_compose.results }}"
   loop_control:
     label: "{{ item.item }}"

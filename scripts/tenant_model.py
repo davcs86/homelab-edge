@@ -451,6 +451,7 @@ def build(vars: dict, root: Path) -> dict:
         "generated_secrets": [g for b in built for g in b["generated"]],
         "owner_secrets": [k for b in built for k in b["owner"]],
         "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
+        "retire_forbidden": list(retire_forbidden()),
     }
 
 
