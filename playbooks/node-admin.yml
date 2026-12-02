@@ -129,7 +129,7 @@
               'set-tags': 'Tagged ' ~ _name ~ ': ' ~ _tags | join(' '),
               'force-reauth': _name ~ ' must log in again',
               'remove-device': 'Removed ' ~ _name,
-              'mint-ci-key': 'New tag:ci key committed to the instance\'s secrets/ci-authkey.sops.yaml (valid ' ~ (ci_key_hours | default(24)) ~ ' h)'}[action] }}
+              'mint-ci-key': 'New tag:ci key committed to the instance (ci-authkey.sops.yaml, valid ' ~ (ci_key_hours | default(24)) ~ ' h)'}[action] }}
 
     - name: Show the summary
       ansible.builtin.debug:
