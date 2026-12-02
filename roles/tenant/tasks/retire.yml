@@ -1,0 +1,28 @@
+---
+# Runs before the core starts: a departed tenant's containers still hold their loopback ports. Volumes are kept (no -v);
+# the directory goes, since its env files hold secrets.
+- name: Tenant directories on the edge
+  ansible.builtin.find:
+    paths: "{{ edge_root }}/tenants"
+    file_type: directory
+  register: _tenant_dirs
+
+- name: Bring down tenants that left the registry
+  ansible.builtin.command:
+    cmd: docker compose -f {{ item }}/compose.yml down
+    removes: "{{ item }}/compose.yml"
+  loop: "{{ _departed }}"
+  vars:
+    _departed: &departed >-
+      {{ _tenant_dirs.files | map(attribute='path')
+         | reject('in', edge_tenant_model.tenants | map(attribute='name') | map('regex_replace', '^', edge_root ~ '/tenants/') | list)
+         | list }}
+  changed_when: true
+
+- name: Remove the directories of tenants that left the registry
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _departed }}"
+  vars:
+    _departed: *departed

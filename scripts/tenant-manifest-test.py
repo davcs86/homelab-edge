@@ -171,6 +171,32 @@ class Model(FixtureModel):
                 build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_networks=bad))
 
 
+    def test_retire_paths(self):
+        self.assertEqual(tenant("ok")["retire_paths"], [])
+        m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "old/ok.env", "ok-data.d"]))
+        self.assertEqual(m["tenants"][0]["retire_paths"], ["ok", "old/ok.env", "ok-data.d"])
+        for bad in ("", "/opt/edge/ok", "/ok", "../ok", "ok/../authelia", "./ok", "ok/.", "ok/", "ok//x", "a b",
+                    "tenants", "tenants/ok", "tenants/ok/ok-api.env", "compose.yml", "authelia", "authelia/config/certs",
+                    "authelia/db", "commsgun/smtp-tls", "headscale"):
+            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^(ok|registry): .*retire_paths"):  # model or schema
+                build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_paths=[bad]))
+        with self.assertRaisesRegex(tenant_model.TenantError, "retire_paths"):
+            build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "ok"]))
+
+    def test_the_paths_a_tenant_may_never_retire_are_the_cores(self):
+        """One list, the stack role's "Stack directories" under edge_root, plus the core compose file and the tenants' tree."""
+        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+        dirs = next(t for t in tasks if t.get("name") == "Stack directories")["loop"]
+        core = {d["path"].removeprefix("{{ edge_root }}/") for d in dirs if d["path"].startswith("{{ edge_root }}/")}
+        forbidden = tenant_model.retire_forbidden()
+        self.assertEqual(set(forbidden), core | {"compose.yml", "tenants"})
+        self.assertLessEqual({"headscale", "caddy", "authelia", "lldap"}, set(forbidden))
+        self.assertFalse([p for p in forbidden if p.startswith("/") or ".." in p.split("/")])  # none reaches outside edge_root
+        for path in forbidden:
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, f"^ok: retire_paths: {re.escape(path)} is "):
+                build_with(registry_edit=lambda v, path=path: v["edge_tenants"][0].update(retire_paths=[path]))
+
+
 class Refusals(unittest.TestCase):
     def test_forbidden_fields_are_refused(self):
         for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),

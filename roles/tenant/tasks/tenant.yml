@@ -128,6 +128,14 @@
         label: "{{ item.item.name }}"
       when: item.stdout_lines[0] != item.stdout_lines[1]
 
+    # Last, once the project is up and healthy: what the tenant replaced, such as a hand-wired service's env files.
+    # Removal shows each path, never its content.
+    - name: Remove what the tenant replaces
+      ansible.builtin.file:
+        path: "{{ edge_root }}/{{ item }}"
+        state: absent
+      loop: "{{ tenant.retire_paths }}"
+
   rescue:
     - name: Record the failed tenant
       ansible.builtin.set_fact:

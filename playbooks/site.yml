@@ -23,6 +23,10 @@
                         'gatus_port': gatus_port, 'authelia_port': authelia_port, 'lldap_ui_port': lldap_ui_port,
                         'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}
       no_log: false
+    - name: Stop tenants that left the registry
+      ansible.builtin.include_role:
+        name: tenant
+        tasks_from: retire
   roles:
     - base
     - docker

@@ -314,6 +314,14 @@ class RoleTasks(unittest.TestCase):
         up = task("Start the tenant")["community.docker.docker_compose_v2"]
         self.assertEqual((up["project_src"], up["remove_orphans"], up["wait"]), ("{{ _dir }}", True, True))
 
+    def test_retired_paths_go_only_once_the_project_is_up_and_healthy(self):
+        names = [t.get("name") for t in role_tasks()]
+        retire = task("Remove what the tenant replaces")
+        self.assertEqual((retire["ansible.builtin.file"], retire["loop"]),
+                         ({"path": "{{ edge_root }}/{{ item }}", "state": "absent"}, "{{ tenant.retire_paths }}"))
+        for before in ("Start the tenant", "The restarted service is up and healthy", "Record the applied secret files"):
+            self.assertLess(names.index(before), names.index("Remove what the tenant replaces"), before)
+
     def test_file_hash_command(self):
         t = task("Secret files, on disk and as applied")
         d = Path(tempfile.mkdtemp())
@@ -357,6 +365,15 @@ class RoleWithoutDaemon(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn(AFTER_TENANT, out)
         self.assertLess(out.index(AFTER_TENANT), out.index("TASK [Every tenant is deployed]"), out)
+
+    def test_a_failed_tenant_keeps_what_it_would_retire(self):
+        model = standin_fixtures(self.dir / "fixtures", registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok-old"]))
+        (self.dir / "edge/ok-old").mkdir(parents=True)
+        (self.dir / "edge/ok-old/api.env").write_text("TOKEN='x'\n")
+        rc, out = run_role(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES,
+                           env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
+        self.assertEqual(rc, 2, out)
+        self.assertTrue((self.dir / "edge/ok-old/api.env").exists())
 
     def test_an_unusable_secret_names_the_key_and_writes_no_env_file(self):
         model = standin_fixtures(self.dir / "fixtures")
@@ -425,6 +442,92 @@ exit 1
             self.assertEqual(run(*cmd, env=env, check=True).stdout, f["content"], path)
 
 
+def run_retire(work: Path, edge_root: Path, names, env=None):
+    """roles/tenant/tasks/retire.yml as site.yml's pre_tasks call it, for a model of tenants named `names`."""
+    work.mkdir(parents=True, exist_ok=True)
+    vars_json = work / "retire-vars.json"
+    vars_json.write_text(json.dumps({"edge_root": str(edge_root), "edge_tenant_model": {"tenants": [{"name": n} for n in names]},
+                                     "ansible_python_interpreter": sys.executable}))
+    play = [{"name": "Retire", "hosts": "localhost", "gather_facts": False, "tasks": [
+        {"name": "Stop tenants that left the registry", "ansible.builtin.include_role": {"name": "tenant", "tasks_from": "retire"}}]}]
+    (work / "retire.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+    env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
+           "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1",
+           "ANSIBLE_LOCALHOST_WARNING": "false", **(env or {})}
+    cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "retire.yml"),
+                             "-e", f"@{vars_json}"], env)
+    r = run(*cmd, env=full_env, cwd=ROOT, timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+
+class RetireOrder(unittest.TestCase):
+    def test_site_retires_departed_tenants_after_the_model_and_before_the_core_starts(self):
+        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        names = [t.get("name") for t in site["pre_tasks"]]
+        at = names.index("Stop tenants that left the registry")
+        self.assertLess(names.index("Tenant model"), at)
+        self.assertEqual(site["pre_tasks"][at]["ansible.builtin.include_role"], {"name": "tenant", "tasks_from": "retire"})
+        self.assertLess(site["roles"].index("base"), site["roles"].index("stack"))  # pre_tasks precede every role
+
+    def test_down_never_removes_volumes(self):
+        text = (ROOT / "roles/tenant/tasks/retire.yml").read_text()
+        self.assertIn("compose.yml down", text)
+        self.assertNotRegex(text, r"down\s+(-v|--volumes)")
+
+
+@unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
+class RetireDeparted(unittest.TestCase):
+    """A fake docker logs its calls; `compose ... down` succeeds."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(remove_tree, self.dir)
+        self.bin, self.log, self.edge = self.dir / "bin", self.dir / "docker.log", self.dir / "edge"
+        self.bin.mkdir()
+        (self.bin / "docker").write_text(f'#!/bin/bash\necho "$*" >> {self.log}\n[ "$1 $4" = "compose down" ]\n')
+        (self.bin / "docker").chmod(0o755)
+        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}"}
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def tenant_dir(self, name, compose=True):
+        d = self.edge / "tenants" / name
+        d.mkdir(parents=True)
+        (d / f"{name}-api.env").write_text("TOKEN='x'\n")
+        if compose:
+            (d / "compose.yml").write_text("name: x\n")
+        return d
+
+    def test_a_departed_tenant_is_brought_down_and_its_directory_removed(self):
+        gone, kept = self.tenant_dir("gone"), self.tenant_dir("ok")
+        rc, out = run_retire(self.dir / "work", self.edge, ["ok"], self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.calls(), [f"compose -f {gone}/compose.yml down"])
+        self.assertFalse(root_exists(gone))
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ["compose.yml", "ok-api.env"])
+
+    def test_a_departed_directory_without_a_compose_file_is_removed_without_docker(self):
+        partial = self.tenant_dir("partial", compose=False)
+        rc, out = run_retire(self.dir / "work", self.edge, [], self.env)
+        self.assertEqual((rc, self.calls()), (0, []), out)
+        self.assertFalse(root_exists(partial))
+
+    def test_tenants_in_the_model_are_untouched(self):
+        dirs = [self.tenant_dir(n) for n in ("ok", "ok-mcp")]
+        rc, out = run_retire(self.dir / "work", self.edge, ["ok", "ok-mcp"], self.env)
+        self.assertEqual((rc, self.calls()), (0, []), out)
+        for d in dirs:
+            self.assertTrue((d / "compose.yml").exists())
+
+    def test_no_tenants_directory_passes(self):
+        for edge in (self.edge, self.dir / "no-edge-root"):
+            with self.subTest(edge.name):
+                edge.mkdir(exist_ok=True) if edge == self.edge else None
+                rc, out = run_retire(self.dir / "work", edge, ["ok"], self.env)
+                self.assertEqual((rc, self.calls()), (0, []), out)
+
+
 # ---------- with a daemon ----------
 
 RETIRED, ABSENT = "tenant-stack-test-retired", "tenant-stack-test-absent"
@@ -451,13 +554,18 @@ class Stack(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = Path(tempfile.mkdtemp())
         cls.edge = cls.dir / "edge"
-        cls.model = standin_fixtures(cls.dir / "fixtures", broken=("ok-mcp",), registry_edit=lambda v: v["edge_tenants"][0].update(
-            retire_networks=[RETIRED, ABSENT]))
+        def registry(v):
+            v["edge_tenants"][0].update(retire_networks=[RETIRED, ABSENT], retire_paths=["ok-old", "ok-gone"])
+            v["edge_tenants"][1].update(retire_paths=["ok-mcp-old"])
+        cls.model = standin_fixtures(cls.dir / "fixtures", broken=("ok-mcp",), registry_edit=registry)
         cls.fixture_values = dict(FIXTURE_VALUES)
         cls.clean()
         run("docker", "volume", "create", ADOPTED, check=True)
         run("docker", "network", "create", "--subnet", LINK[1], "--ip-range", LINK[2], LINK[0], check=True)
         run("docker", "network", "create", RETIRED, check=True)
+        for old in ("ok-old", "ok-mcp-old"):
+            (cls.edge / old).mkdir(parents=True)
+            (cls.edge / old / "api.env").write_text("TOKEN='x'\n")
         for t in cls.model["tenants"]:
             d = cls.edge / "tenants" / t["name"]
             d.mkdir(parents=True)
@@ -500,6 +608,10 @@ class Stack(unittest.TestCase):
         self.assertIsNone(container("ok-mcp", "ok-mcp-app"))
         for value in FIXTURE_LONG_VALUES:
             self.assertNotIn(value, out)
+
+    def test_listed_paths_go_once_healthy_and_a_missing_one_is_not_an_error(self):
+        self.assertFalse(root_exists(self.edge / "ok-old"))
+        self.assertTrue(root_exists(self.edge / "ok-mcp-old"))  # its tenant never came up
 
     def test_listed_networks_are_retired_and_a_missing_one_is_not_an_error(self):
         self.assertNotEqual(run("docker", "network", "inspect", RETIRED).returncode, 0)
