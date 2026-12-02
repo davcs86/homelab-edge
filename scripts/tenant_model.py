@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
 """Validates tenant manifests and the registry (edge_tenants, edge_links) and builds the tenant model; render() resolves
 one tenant's env values and secret files. Manifests are data: nothing in them is run or templated."""
+import argparse
+import atexit
+import contextlib
+import functools
 import ipaddress
 import json
+import os
 import posixpath
 import re
+import select
+import subprocess
+import sys
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import jinja2
 import yaml
+
+import core_secret_keys
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError, best_match
 from referencing import Registry
@@ -17,6 +29,7 @@ from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
+CORE_TEMPLATES = Path(__file__).resolve().parent.parent / "roles/stack/templates"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
 SUBNET_PREFIX = 28
 CERTIFICATE_HOURS = 336
@@ -32,6 +45,11 @@ CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 LINK_CORE_SERVICES = ("authelia",)
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+# A declared pattern runs in a child killed after MATCH_SECONDS (the guarantee); lengths and shape only refuse early.
+MATCH_SECONDS = 1.0
+PATTERN_SECONDS_TOTAL = 5.0
+MAX_PATTERN_LENGTH = 256
+MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
 LLDAP_GROUP_NAME_MAX = 255
 
@@ -63,14 +81,221 @@ def python_pattern(pattern: str) -> str:
     return "".join(out)
 
 
+def _quantifier_at(pattern: str, i: int) -> tuple[bool, bool]:
+    """(repeats, varies) for a quantifier at pattern[i]: can it match more than once; is its count not fixed (`?`, `*`,
+    `+`, `{n,}`, `{n,m}` with m > n)."""
+    if pattern[i:i + 1] in ("*", "+"):
+        return True, True
+    if pattern[i:i + 1] == "?":
+        return False, True
+    m = re.match(r"\{(\d+)(,(\d*))?\}", pattern[i:])
+    if not m:
+        return False, False
+    low = int(m.group(1))
+    high = low if m.group(2) is None else None if m.group(3) == "" else int(m.group(3))
+    return high is None or high > 1, high is None or high > low
+
+
+def _repeated_group_repeats(pattern: str) -> bool:
+    """Whether a repeated group holds an alternation or a variably counted atom (`(a+)+`, `(aa?)+`, `(a|aa)*`): an early,
+    readable refusal of exponential shapes; MATCH_SECONDS bounds every shape, these and the rest."""
+    stack, i, in_class = [False], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = not pattern.startswith("[]", i)  # ECMA-262's empty class ends at once
+            i += 1 if in_class else 2
+            continue
+        elif c == "(":
+            stack.append(False)
+            if pattern.startswith("(?", i):  # a group modifier (?: (?= (?! (?<= (?<!), not a quantifier
+                i += 2
+        elif c == ")" and len(stack) > 1:
+            inner = stack.pop()
+            repeats, varies = _quantifier_at(pattern, i + 1)
+            if inner and repeats:
+                return True
+            stack[-1] = stack[-1] or inner or varies
+        elif c == "|" or _quantifier_at(pattern, i)[1]:
+            stack[-1] = True
+        i += 1
+    return False
+
+
+# Reads [seq, pattern, value] JSON lines on stdin and answers "<seq> 1|0|E"; it imports nothing of the model or a manifest.
+_CHILD = """import json, re, sys
+sys.stdout.write("ready\\n"); sys.stdout.flush()
+for line in iter(sys.stdin.readline, ""):
+    seq, pattern, value = json.loads(line)
+    try:
+        answer = "1" if re.search(pattern, value) else "0"
+    except Exception:
+        answer = "E"
+    sys.stdout.write(f"{seq} {answer}\\n"); sys.stdout.flush()
+"""
+# Why a value could not be checked; none holds the value.
+_UNCHECKED = {"timeout": f"could not be checked against its pattern within {MATCH_SECONDS:g} s",
+              "stopped": "could not be checked against its pattern: the checker stopped",
+              "start": "could not be checked against its pattern: the checker did not start",
+              "stale": "could not be checked against its pattern: the checker answered out of turn",
+              "pattern": "could not be checked: its pattern does not run in Python's re"}
+
+
+class _Matcher:
+    """One child per process, matches serialised by a lock: a value reaches it on stdin only, and a match that outlasts
+    its time, a dead child or an answer out of turn is killed, reaped and answered with a reason (a refusal)."""
+
+    def __init__(self):
+        self.proc, self.owner, self.seq, self.lock = None, None, 0, threading.Lock()
+        self.depth, self.deadline, self.failure = 0, 0.0, None
+
+    def stop(self):
+        if self.proc is not None and self.owner == os.getpid():  # a forked copy leaves its parent's child alone
+            self.proc.kill()
+            self.proc.wait()
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+        self.proc = None
+
+    def _answer(self, seconds):
+        ready, _, _ = select.select([self.proc.stdout], [], [], seconds)
+        return self.proc.stdout.readline().decode().strip() if ready else None
+
+    def search(self, pattern: str, value: str, seconds: float) -> bool | str:
+        """True or False, or the key of _UNCHECKED; anything raised meanwhile stops the child before it propagates."""
+        with self.lock:
+            try:
+                if self.proc is None or self.owner != os.getpid() or self.proc.poll() is not None:
+                    self.stop() if self.owner == os.getpid() else None
+                    self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _CHILD], stdin=subprocess.PIPE,
+                                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
+                    self.owner = os.getpid()
+                    if self._answer(10) != "ready":
+                        self.stop()
+                        return "start"
+                self.seq += 1
+                self.proc.stdin.write((json.dumps([self.seq, pattern, value]) + "\n").encode())
+                self.proc.stdin.flush()
+                answer = self._answer(seconds)
+            except OSError:
+                self.stop()
+                return "stopped"
+            except BaseException:
+                self.stop()
+                raise
+            if answer is None or answer == "":
+                self.stop()
+                return "timeout" if answer is None else "stopped"
+            seq, _, result = answer.partition(" ")
+            if seq != str(self.seq) or result not in ("1", "0", "E"):
+                self.stop()
+                return "stale"
+            return "pattern" if result == "E" else result == "1"
+
+
+_MATCHER = _Matcher()
+atexit.register(_MATCHER.stop)
+
+
+@contextlib.contextmanager
+def _checking():
+    """One pattern-checking budget (PATTERN_SECONDS_TOTAL) per build, pre-flight or render; after a value could not be
+    checked, the rest of the call's matches are refused at once."""
+    m = _MATCHER
+    if m.depth == 0:
+        m.deadline, m.failure = time.monotonic() + PATTERN_SECONDS_TOTAL, None
+    m.depth += 1
+    try:
+        yield
+    finally:
+        m.depth -= 1
+
+
+def _checked(fn):
+    @functools.wraps(fn)
+    def within_one_budget(*args, **kwargs):
+        with _checking():
+            return fn(*args, **kwargs)
+    return within_one_budget
+
+
+def _pattern_problem(pattern: str, value: str) -> str | None:
+    """Runs a manifest-declared pattern on a value in the matcher child; the problem never holds the value."""
+    if len(value) > MAX_CHECKED_LENGTH:
+        return f"is longer than {MAX_CHECKED_LENGTH} characters, the most a pattern is checked against"
+    with _checking():
+        m = _MATCHER
+        left = m.deadline - time.monotonic()
+        if m.failure is not None:
+            return "was not checked against its pattern: an earlier check in this run failed"
+        if left <= 0:
+            m.failure = f"could not be checked: pattern checking took longer than {PATTERN_SECONDS_TOTAL:g} s in all"
+            return m.failure
+        found = m.search(python_pattern(pattern), value, min(MATCH_SECONDS, left))
+        if isinstance(found, str):
+            m.failure = _UNCHECKED[found]
+            return m.failure
+        return None if found else "does not match its pattern"
+
+
 def _pattern(validator, pattern, instance, schema):
+    """The repo's own schemas' patterns, run in process: they are this repo's, not a manifest's."""
     if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
         yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+_SLOW = ("a string could not be checked", "a string was not checked")
+
+
+def _declared_pattern(validator, pattern, instance, schema):
+    if validator.is_type(instance, "string"):
+        problem = _pattern_problem(pattern, instance)
+        if problem:
+            yield ValidationError(f"a string {problem}")
 
 
 # Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
 # is not translated, so the manifest schema refuses it in a declared schema.
 Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
+DeclaredValidator = validators.extend(Draft202012Validator, {"pattern": _declared_pattern})
+
+
+def _core_compose() -> dict:
+    """The core project's name and its service, network and volume keys, as roles/stack/templates/compose.yml.j2 writes
+    them (Jinja lines, the links among them, are skipped); `default` is the network Compose adds."""
+    core, section = {"project": None, "services": [], "networks": ["default"], "volumes": []}, None
+    for line in (CORE_TEMPLATES / "compose.yml.j2").read_text().splitlines():
+        top = re.fullmatch(r"([a-z][a-z0-9_-]*):( .*)?", line)
+        if top:
+            section = top.group(1)
+            core["project"] = top.group(2).strip() if section == "name" else core["project"]
+            continue
+        key = re.fullmatch(r"  ([a-z][a-z0-9_-]*):.*", line)
+        if key and section in ("services", "networks", "volumes"):
+            core[section].append(key.group(1))
+    return core
+
+
+def _core_caddy() -> dict:
+    """From roles/stack/templates/Caddyfile.j2: the inventory variables naming a host the core serves (a site address or a
+    `host` matcher), its literal rate-limit zones, and the zone suffixes every edge site gets (`{args[1]}_<suffix>`)."""
+    text = (CORE_TEMPLATES / "Caddyfile.j2").read_text()
+    hosts = set(re.findall(r"^\{\{ ([a-z_]+) \}\} \{$", text, re.M)) | set(re.findall(r"\bhost \{\{ ([a-z_]+) \}\}$", text, re.M))
+    return {"hostname_vars": tuple(sorted(hosts)), "zones": re.findall(r"\bzone ([a-z0-9_]+) \{", text),
+            "site_zone_suffixes": re.findall(r"\bzone \{args\[1\]\}(_[a-z0-9_]+) \{", text)}
+
+
+# What the core owns, read from the files that define it; a tenant or link takes none of it.
+CORE_COMPOSE = _core_compose()
+CORE_CADDY = _core_caddy()
+CORE_GATUS_ENDPOINTS = re.findall(r"^  - name: ([a-z0-9][a-z0-9-]*)$", (CORE_TEMPLATES / "gatus-config.yaml.j2").read_text(), re.M)
+# The inventory variables the model reads to compare tenants with the core; site.yml's "Tenant model" passes each.
+CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "authelia_oidc_clients", "sso_groups")
 
 
 class TenantError(Exception):
@@ -132,6 +357,17 @@ def _unresolved_refs(schema):
         pending.extend((sub, resolver.in_subresource(sub)) for sub in resource.subresources())
 
 
+def _bare_yaml_problem(what: str, text: str) -> str | None:
+    """A name written bare into a YAML file (Compose's project, network, volume and profile names, Authelia's policy
+    names) must read back as that string; YAML 1.1 (PyYAML, Ansible) reads more words as non-strings than 1.2 does."""
+    try:
+        if yaml.safe_load(text) == text:
+            return None
+    except yaml.YAMLError:
+        pass
+    return f"{what} {text} is not a string to YAML, where it is written bare"
+
+
 def _sops_key(tenant: str, name: str) -> str:
     return f"{tenant}_{name}".replace("-", "_")
 
@@ -181,6 +417,12 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     manifest = yaml.safe_load((root / entry["manifest"]).read_text())
     _validate("tenant-manifest.schema.json", manifest, name)
     for where, pattern in _patterns(manifest, ""):
+        if len(pattern) > MAX_PATTERN_LENGTH:
+            raise fail(f"{where}: a pattern of {len(pattern)} characters is longer than {MAX_PATTERN_LENGTH}")
+        if "{," in pattern or re.search(r"\(\?[aiLmsux-]+[:)]", pattern):
+            raise fail(f"{where}: {pattern!r}: `{{,` and inline flags read differently in ECMA-262 and Python's re")
+        if _repeated_group_repeats(pattern):
+            raise fail(f"{where}: {pattern!r}: a repeated group holds an alternation or a variably counted atom (exponential backtracking)")
         try:
             re.compile(python_pattern(pattern))
         except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
@@ -253,8 +495,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         if decl["type"] == "string" and not REF.search(value):
             if "enum" in decl and value not in decl["enum"]:
                 raise fail(f"setting {sname} is not one of {decl['enum']}")
-            if "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
-                raise fail(f"setting {sname} does not match its pattern")
+            problem = _pattern_problem(decl["pattern"], value) if "pattern" in decl else None
+            if problem:
+                raise fail(f"setting {sname} {problem}")
         settings[sname] = value
 
     services_decl = manifest["services"]
@@ -301,6 +544,11 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
 
     adopt = entry.get("adopt_volumes", {})
     volume_keys = list(dict.fromkeys(k for s in services_decl.values() for k in s.get("volumes", {})))
+    for problem in [_bare_yaml_problem("volume", k) for k in volume_keys] + [
+            _bare_yaml_problem("adopted volume", v) for v in adopt.values()] + [
+            _bare_yaml_problem("profile", s["profile"]) for s in services_decl.values() if "profile" in s]:
+        if problem:
+            raise fail(problem)
     for vkey in sorted(set(adopt) - set(volume_keys)):
         raise fail(f"adopt_volumes names {vkey}, which no service mounts")
     volumes = [{"key": k, "name": adopt.get(k, f"{name}_{k}"), "external": k in adopt} for k in volume_keys]
@@ -321,6 +569,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         for f in s.get("files", []):
             if f["secret"] not in secret_keys or declared[f["secret"].split(".")[0]].get("type") == "object":
                 raise fail(f"{where}: file {f['path']} reads {f['secret']}, which is not a declared string secret")
+            if {".", ".."} & set(f["path"].split("/")):
+                raise fail(f"{where}: file {f['path']} has a . or .. component")
             files.append({"path": f["path"], "source": f"files/{skey}/{posixpath.basename(f['path'])}",
                           "secret": f["secret"], "uid": f["uid"], "mode": f["mode"]})
         if len({f["source"] for f in files}) != len(files):
@@ -409,9 +659,21 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for b in manifest.get("backup", []):
         if b["volume"] not in volume_names:
             raise fail(f"backup: volume {b['volume']} is not mounted by any service")
+        if b["sqlite"] in (".", ".."):
+            raise fail(f"backup: sqlite file {b['sqlite']} is not a file name")
         if any(x["file"] == b["sqlite"] for x in backups):
             raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
+
+    # Names other tenants' (and, for some, the core's) can meet, each in the form it is finally used.
+    of = f"of tenant {name}"
+    claims = ([("OIDC client id", c["id"], f"the web client {of}" if c["kind"] == "web" else f"client {c['id'][len(name) + 1:]} {of}")
+               for c in oidc_clients]
+              + [("Gatus endpoint", p["name"].replace("_", "-"), f"probe {p['name'][len(name) + 1:]} {of}") for p in probes]
+              + [("Caddy matcher", f"tenant_{name}_{r['name']}".replace("-", "_"), f"route {r['name']} {of}") for r in routes]
+              + [("Compose service", s["name"], f"service {s['key']} {of}") for s in services]
+              + [("Compose container", f"{name}-{s['name']}-1", f"service {s['key']} {of}") for s in services]
+              + [("volume", v["name"], f"volume {v['key']} {of}") for v in volumes])
 
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
@@ -423,7 +685,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for r in routes:
         del r["service"], r["container_port"]
     return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
-            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups}
+            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups,
+            "claims": claims}
 
 
 def _check_reference(tenant: dict, ref: str) -> bool:
@@ -456,11 +719,42 @@ def _check_references(tenant: dict, setting_decl: dict) -> None:
                     raise TenantError(tenant["name"], f"services.{s['key']}.env.{var}: when names {v['when']}, not a boolean setting")
 
 
-def _core_ports(vars: dict) -> dict:
-    missing = [n for n in CORE_PORT_VARS if n not in vars]
+def _core(vars: dict) -> dict:
+    """What the core owns, by class, each with the source a refusal names (never a value but a name)."""
+    missing = [n for n in CORE_INPUT_VARS if n not in vars]
     if missing:
-        raise TenantError("registry", f"core port variables missing: {', '.join(missing)}")
-    return {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}
+        raise TenantError("registry", f"core variables missing: {', '.join(missing)}")
+    sites, project = vars["edge_sites"], CORE_COMPOSE["project"]
+    hostnames = {vars[v].lower(): f"the core ({v})" for v in CORE_CADDY["hostname_vars"]}
+    hostnames |= {s["hostname"].lower(): f"the core (edge site {s['name']})" for s in sites}
+    zones = {z: "the core (Caddyfile.j2)" for z in CORE_CADDY["zones"]}
+    zones |= {f"{s['name']}{x}": f"the core (edge site {s['name']})" for s in sites for x in CORE_CADDY["site_zone_suffixes"]}
+    return {
+        "ports": {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}, "hostnames": hostnames, "zones": zones,
+        "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()},
+        "derived": {
+            "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
+            "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS},
+            "Compose container": {f"{project}-{s}-1": f"core service {s}" for s in CORE_COMPOSE["services"]},
+            "volume": {f"{project}_{v}": f"core volume {v}" for v in CORE_COMPOSE["volumes"]}},
+    }
+
+
+def _check_names(registry: dict) -> None:
+    """Tenant and link names: each written bare into YAML reads back as itself, none is the core's (its Compose project,
+    a service or a network of it), and a link's (a network key in the core's and its tenant's Compose files) is unique."""
+    reserved = {CORE_COMPOSE["project"]: "the core Compose project (roles/stack/templates/compose.yml.j2)",
+                **{n: f"core network {n}" for n in CORE_COMPOSE["networks"]}, **{s: f"core service {s}" for s in CORE_COMPOSE["services"]}}
+    tenants, links = dict(reserved), dict(reserved)
+    for label, name, table in [(n["name"], n["name"], tenants) for n in registry["edge_tenants"]] + [
+            (f"link {lk['name']}", lk["name"], links) for lk in registry["edge_links"]]:
+        problem = _bare_yaml_problem("name", name)
+        if problem:
+            raise TenantError(label, problem)
+        _claim(table, "name" if table is tenants else "network name", name, label, f"tenant {name}" if table is tenants else label)
+    for lk in registry["edge_links"]:
+        if lk["name"] == lk["tenant"]:
+            raise TenantError(f"link {lk['name']}", f"network name {lk['name']} is link {lk['name']} and the network of tenant {lk['tenant']}")
 
 
 def _check_groups(built: list[dict], core_groups: list) -> None:
@@ -476,7 +770,15 @@ def _check_groups(built: list[dict], core_groups: list) -> None:
             sources[group.lower()] = source
 
 
-def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
+def _claim(table: dict, what: str, value: str, label: str, source: str) -> None:
+    if value in table:
+        raise TenantError(label, f"{what} {value} is {source} and {table[value]}")
+    table[value] = source
+
+
+def _check_collisions(built: list[dict], links: list[dict], core: dict) -> None:
+    """One owner, the core included, per subnet, host port, hostname, rate-limit zone, SOPS key and derived name (Caddy
+    matcher, Gatus endpoint, OIDC client id, Compose service and container, volume)."""
     networks = []
     for label, subnet in [(b["tenant"]["name"], b["tenant"]["subnet"]) for b in built] + [(f"link {lk['name']}", lk["subnet"]) for lk in links]:
         net = ipaddress.ip_network(subnet)
@@ -484,7 +786,7 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
             if net.overlaps(other):
                 raise TenantError(label, f"subnet {net} overlaps the subnet of {other_label} ({other})")
         networks.append((label, net))
-    ports, hostnames, zones, keys = {}, {}, {}, {}
+    ports, hostnames, zones, keys = {}, dict(core["hostnames"]), dict(core["zones"]), dict(core["keys"])
     for b in built:
         name = b["tenant"]["name"]
         claimed = list(b["tenant"]["secret_keys"].values()) + [f"{k}_pbkdf2" for k in b["oidc_pairs"]]
@@ -497,23 +799,29 @@ def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) ->
                 raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
             zones[zone] = name
         for r in b["routes"]:
-            if r["host_port"] in core_ports:
-                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core_ports[r['host_port']]})")
+            if r["host_port"] in core["ports"]:
+                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core['ports'][r['host_port']]})")
             if r["host_port"] in ports:
                 raise TenantError(name, f"host port {r['host_port']} is already used by {ports[r['host_port']]}")
             ports[r["host_port"]] = name
-            if r["hostname"] in hostnames:
-                raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname']]}")
-            hostnames[r["hostname"]] = name
+            if r["hostname"].lower() in hostnames:
+                raise TenantError(name, f"hostname {r['hostname']} is already used by {hostnames[r['hostname'].lower()]}")
+            hostnames[r["hostname"].lower()] = name
+    derived = {what: dict(table) for what, table in core["derived"].items()}
+    for b in built:
+        for what, value, source in b["claims"]:
+            _claim(derived.setdefault(what, {}), what, value, b["tenant"]["name"], source)
 
 
+@_checked
 def build(vars: dict, root: Path) -> dict:
     registry = {"edge_tenants": vars.get("edge_tenants") or [], "edge_links": vars.get("edge_links") or []}
     _validate("tenant-registry.schema.json", registry, "registry")
     names = [e["name"] for e in registry["edge_tenants"]]
     if len(set(names)) != len(names):
         raise TenantError("registry", "a tenant name repeats")
-    core_ports = _core_ports(vars) if registry["edge_tenants"] else {}
+    _check_names(registry)
+    core = _core(vars) if registry["edge_tenants"] else None
 
     links_by_tenant = {}
     for lk in registry["edge_links"]:
@@ -529,7 +837,8 @@ def build(vars: dict, root: Path) -> dict:
         links_by_tenant[lk["tenant"]][lk["provides"]] = lk
 
     built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
-    _check_collisions(built, registry["edge_links"], core_ports)
+    if built:  # no tenant, no link: nothing to compare with the core
+        _check_collisions(built, registry["edge_links"], core)
     _check_groups(built, vars.get("sso_groups") or [])
 
     model_links = []
@@ -563,6 +872,40 @@ def secret_keys(root: Path, vars: dict) -> set[str]:
     model = build(vars, root)
     keys = {k for t in model["tenants"] for k in t["secret_keys"].values()}
     return keys | {f"{k}_pbkdf2" for k in model["oidc_pairs"]}
+
+
+def bump_matrix(vars: dict, root: Path) -> list[dict]:
+    """The bump workflow's matrix: each tenant's source repository and, in manifest order, its images' pin variables and
+    repositories. A tenant with none of them is not bumped; these values reach a shell and the GitHub API."""
+    defs = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]
+    shapes = {"source": "<owner>/<repo> on GitHub", "image_repository": "<registry host>/<path>, without tag or digest"}
+    skipped = set()
+    for e in vars.get("edge_tenants") or []:
+        if not isinstance(e, Mapping) or not isinstance(e.get("name"), str) or not isinstance(e.get("images"), Mapping):
+            continue  # build() refuses the entry
+        fields = [("source", e.get("source"), "source")] + [
+            (f"images.{k}.repository", i.get("repository"), "image_repository") for k, i in e["images"].items() if isinstance(i, Mapping)]
+        if all(value is None for _, value, _ in fields):
+            skipped.add(e["name"])
+            continue
+        for field, value, shape in fields:
+            if value is None:
+                raise TenantError(e["name"], f"{field} is missing")
+            if not isinstance(value, str) or not re.search(python_pattern(defs[shape]["pattern"]), value):
+                raise TenantError(e["name"], f"{field} {value!r} is not {shapes[shape]}")
+    build(vars, root)
+    matrix = []
+    for e in vars["edge_tenants"]:
+        if e["name"] in skipped:
+            continue
+        images = []
+        for key, image in yaml.safe_load((Path(root) / e["manifest"]).read_text())["images"].items():
+            repository = e["images"][key]["repository"]
+            if repository != image["repository"]:
+                raise TenantError(e["name"], f"images.{key}.repository {repository} is not the manifest's {image['repository']}")
+            images.append({"name": key, "pin": e["images"][key]["pin"], "repository": repository})
+        matrix.append({"tenant": e["name"], "source": e["source"], "images": images})
+    return matrix
 
 
 def _tojson(value) -> str:
@@ -644,7 +987,11 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 continue
             value = secrets[key]
             if decl.get("type") == "object":
-                if not isinstance(value, Mapping) or next(Validator(decl["schema"]).iter_errors(value), None):
+                errors = list(DeclaredValidator(decl["schema"]).iter_errors(value)) if isinstance(value, Mapping) else [None]
+                slow = next((e for e in errors if e is not None and e.message.startswith(_SLOW)), None)
+                if slow is not None:
+                    yield f"secret {key} at {'.'.join(map(str, slow.absolute_path))} {slow.message[len('a string '):]}"
+                elif errors:
                     yield f"secret {key} does not match its schema"
             elif not isinstance(value, str):
                 yield f"secret {key} is not a string"
@@ -652,8 +999,8 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 yield f"secret {key} is not a PEM"
             elif len(value) < decl.get("min_length", 0):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
-            elif "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
-                yield f"secret {key} does not match its pattern"
+            elif "pattern" in decl and (problem := _pattern_problem(decl["pattern"], value)):
+                yield f"secret {key} {problem}"
     if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
 
@@ -664,12 +1011,32 @@ def _check_secrets(tenant: dict, secrets: Mapping) -> None:
         raise TenantError(tenant["name"], problem)
 
 
+def _setting_problems(tenant: dict, r: _Resolver):
+    """Each object setting that, resolved, fails its declared schema: by setting, path and rule, never a value (one may
+    hold a secret's)."""
+    for sname, schema in tenant["setting_schemas"].items():
+        try:
+            errors = list(DeclaredValidator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
+        except TenantError as e:
+            yield e.message
+            continue
+        slow = next((e for e in errors if e.message.startswith(_SLOW)), None)
+        error = slow or best_match(errors)
+        if error is not None:
+            where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
+            yield (f"setting {sname} at {where} {slow.message[len('a string '):]}" if slow
+                   else f"setting {sname} does not match its schema at {where} ({error.validator})")
+
+
+@_checked
 def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
-    """What render() would refuse in the secrets, as messages that name keys only; empty when render() can proceed."""
+    """What render() would refuse in the secrets and settings, as messages that name keys and setting paths only; empty
+    when render() can proceed."""
     problems = list(_shape_problems(tenant, secrets))
     if problems:
         return problems
     r = _Resolver(tenant, secrets, vars)
+    problems.extend(p for p in _setting_problems(tenant, r) if p not in problems)
     for s in tenant["services"]:
         for v in s["env"].values():
             if isinstance(v, Mapping) and "when" in v and tenant["settings"][v["when"].split(".", 1)[1]] is not True:
@@ -685,14 +1052,13 @@ def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
     return problems
 
 
+@_checked
 def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     _check_secrets(tenant, secrets)
     r = _Resolver(tenant, secrets, vars)
-    for sname, schema in tenant["setting_schemas"].items():
-        error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
-        if error is not None:
-            where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
-            raise r.fail(f"setting {sname} does not match its schema at {where} ({error.validator})")
+    problem = next(_setting_problems(tenant, r), None)
+    if problem:
+        raise r.fail(problem)
     env = {}
     for s in tenant["services"]:
         out = env[s["name"]] = {}
@@ -712,3 +1078,14 @@ def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     files = [{"path": f["source"], "content": secrets[tenant["secret_keys"][f["secret"]]], "uid": f["uid"], "mode": f["mode"],
               "service": s["name"]} for s in tenant["services"] for f in s["files"]]
     return {"env": env, "files": files}
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="bump-matrix: print the bump workflow's matrix for the instance's registry as one line of JSON")
+    ap.add_argument("command", choices=["bump-matrix"])
+    ap.parse_args()
+    import instance
+    try:
+        print(json.dumps(bump_matrix(load_vars(*instance.edge_vars_files()), instance.instance_dir()), separators=(",", ":")))
+    except TenantError as e:
+        sys.exit(str(e))

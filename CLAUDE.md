@@ -69,7 +69,7 @@ Read only the row that matches the task.
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `docs/runbooks/db-host.md`, `playbooks/db.yml` |
 | Add a workload (tag, grants, shared Postgres, staging route) | `docs/runbooks/onboard-service.md` |
 | Add, change, retire or roll back an edge tenant (manifest, registry entry, the model and its tests) | `docs/runbooks/onboard-service.md` § Edge tenants, then `scripts/tenant_model.py` and `schemas/`; test with `scripts/tenant-manifest-test.py` and `scripts/tenant-stack-test.py` |
-| Bumping or adding a pin, including the bot-opened webhooks-mcp, commsgun and happybabytracker digest bumps | `docs/versions.md`; a tenant image's: `instance/docs/tenant-versions.md` |
+| Bumping or adding a pin, including the tenant image digest bumps the `bump-tenants` workflow opens | `docs/versions.md`; a tenant image's rationale: `instance/docs/tenant-versions.md` |
 | Changing a webhooks-mcp port, body cap, `X-Forwarded-For` handling or hostname (cross-repo contracts C1–C9) | `davcs86/webhooks-mcp` `docs/contracts.md`, then `instance/tenants/webhooks-mcp/manifest.yml` and its registry entry, then `docs/decisions.md` § Known traps |
 | Deploy, configure or operate commsgun (email/SMS hub) | `docs/runbooks/commsgun.md`, `instance/tenants/commsgun/manifest.yml` and its registry entry |
 | Deploy, configure or operate happybabytracker (family tracker): admin and parents, secret rotation, restore | `docs/runbooks/happybabytracker.md`, `instance/tenants/happybabytracker/manifest.yml` and its registry entry |

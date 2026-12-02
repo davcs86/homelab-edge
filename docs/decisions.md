@@ -21,12 +21,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   healthchecks.io is the dead-man for the edge itself, independent of ntfy and the tailnet.
 - **Daily verify runs unattended.** Its external job has no `production` gate; its only secret is the
   `firewall:read` repo secret `DIGITALOCEAN_READ_TOKEN`. The tailnet job stays gated and manual-only.
-- **The webhooks-mcp, commsgun and happybabytracker bump PRs are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and
+- **The tenant bump PRs (webhooks-mcp, commsgun, happybabytracker) are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and
   Contents-only, so the daily schedule could not run unattended with it. PRs opened by `GITHUB_TOKEN` do not start `pull_request`
-  workflows, so `bump-webhooks-mcp` (and `bump-commsgun` and `bump-happybabytracker`, which do the same for their two images) dispatches `ci` on the branch instead. Merging still deploys nothing. The repo setting that allows this also lets a workflow with
+  workflows, so `bump-tenants` dispatches `ci` on each tenant's branch instead. Merging still deploys nothing. The repo setting that allows this also lets a workflow with
   `pull-requests: write` approve PRs, and the dispatched `ci` run tests the branch head, not the merge with `main`.
   The webhooks-mcp, commsgun and happybabytracker pins sit on adjacent lines, so merging one bump PR leaves the others unmergeable; the next run rebuilds
-  them (mechanism: `.github/workflows/bump-webhooks-mcp.yml`).
+  them (mechanism: `scripts/bump-tenant.sh`).
 - **TODO(verify): MCP source-range allowlist**, once Anthropic publishes stable connector egress ranges. Sketch for
   the `xstockstrat` site in the Caddyfile:
   ```
@@ -124,6 +124,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
   Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+- **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
+  fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated
+  as hostile: a URL path is an allow-list (`'` and `,` had put a foreign redirect URI and a second audience into
+  Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
+  itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
+  or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). A declared pattern runs in a child process
+  killed after `MATCH_SECONDS` (1 s), within 5 s in all per build, pre-flight call or render (`PATTERN_SECONDS_TOTAL`),
+  and a timeout, a dead child or an answer out of turn is a refusal: that is the guarantee. Shape checks
+  could not converge (each re-review found a new exponential form: `(aa?)+`, Python's `{,n}`, `(?x)` comments, and
+  `a*a*a*a*$` at n^k), and neither a signal nor a thread interrupts a backtracking `re` call in Ansible's worker. The
+  shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
+  droplet's, an owner decision the registry review makes.
 
 ## Known traps
 
@@ -193,7 +206,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - The container is `read_only` and runs as uid 10001, so `/data` must be a named volume (`edge_commsgun-data`, adopted by the tenant). A bind mount would be root-owned and
     the container would exit at start. The store (SQLite, `/data/commsgun.db`) is in the twice-daily edge backup (SSO spec decision 17); queued
     messages still expire within 24 hours.
-  - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-commsgun` proposes a pair only when both
+  - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-tenants` proposes a pair only when both
     images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (the route `enqueue`'s `body_limit`,
     262144 bytes) must equal the API's own cap.
   - `resend_api_key` must be a full-access Resend key: bounce tracking reads email status, and a sending-only key makes every status poll fail.
@@ -253,7 +266,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     pattern covers every host in the zone, since per-host loggers match exact names only. Before P6, `private.access.log` and the Docker log kept the
     path; the owner accepted that, and those lines age out (720 h). No log shipper exists on the edge; any future one must scrub `/invite/*` and
     `/reset/*`, since the app's rule is that those tokens never reach OTEL.
-  - The two image pins move together: `bump-happybabytracker` proposes a pair only when both images carry the same revision label.
+  - The two image pins move together: `bump-tenants` proposes a pair only when both images carry the same revision label.
 - **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28
     reads no other name, and without it every template stays literal and `validate-config` fails. So `configuration.yml` holds

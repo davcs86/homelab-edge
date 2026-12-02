@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pins the newest published image digest in the instance's tenant-versions.yml and its docs row; the bump-webhooks-mcp, bump-commsgun and bump-happybabytracker workflows run it."""
+"""Pins the newest published image digest in the instance's tenant-versions.yml and its docs row; scripts/bump-tenant.sh runs it for the bump-tenants workflow."""
 import argparse
 import datetime
 import http.client

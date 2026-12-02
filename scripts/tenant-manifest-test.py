@@ -10,14 +10,18 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
+import jinja2
 import yaml
 from jsonschema import Draft202012Validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
+from child_env import child_env  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
@@ -29,6 +33,12 @@ PLATFORM = {
     "public_zone": "public.example.com",
     "private_zone": "private.example.com",
     "authelia_public_hostname": "auth.public.example.com",
+    # What else the model compares tenants with (tenant_model.CORE_INPUT_VARS), in the inventory's shape.
+    "headscale_hostname": "hs.example.com", "status_private_hostname": "status.private.example.com",
+    "ntfy_private_hostname": "ntfy.private.example.com", "lldap_ui_private_hostname": "lldap.private.example.com",
+    "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
+    "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_portal_web"}],
+    "sso_groups": ["sso_people", "portal"],
     "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
                   "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
 }
@@ -50,8 +60,8 @@ def route(t, name):
     return next(r for r in M["routes"] if r["tenant"] == t and r["name"] == name)
 
 
-def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None):
-    """Builds from a temporary copy of the fixtures after editing one manifest and/or the registry."""
+def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None, model=tenant_model.build):
+    """Builds (or runs `model`) from a temporary copy of the fixtures after editing one manifest and/or the registry."""
     d = Path(tempfile.mkdtemp())
     try:
         shutil.copytree(FIXTURES, d, dirs_exist_ok=True)
@@ -65,7 +75,7 @@ def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registr
         v = copy.deepcopy(VARS)
         if registry_edit:
             registry_edit(v)
-        return tenant_model.build(v, d)
+        return model(v, d)
     finally:
         shutil.rmtree(d)
 
@@ -352,6 +362,71 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: setting config does not match its schema at apps \(minItems\)"):
             tenant_model.render(ok_files, SECRETS, VARS)
 
+    def test_a_setting_that_fails_its_schema_is_a_named_problem_before_render(self):
+        """secret_problems (the pre-flight and "Secrets are usable") names the tenant's setting, path and rule, never a
+        value: an object setting may hold a secret's."""
+        def local(m):
+            m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": "^x$"}}}
+        for edit, problem in ((local, "setting config does not match its schema at apps (minItems)"),
+                              (key_pattern, "setting config does not match its schema at apps.0.key (pattern)")):
+            with self.subTest(problem):
+                ok_files = next(t for t in build_with("ok-files", manifest_edit=edit)["tenants"] if t["name"] == "ok-files")
+                self.assertEqual(tenant_model.secret_problems(ok_files, SECRETS, VARS), [problem])
+                self.assertNotIn(SECRETS["ok_files_app_key_a"], problem)
+
+    def test_a_pattern_is_bounded_and_has_no_repeated_group_that_repeats(self):
+        """Python's re backtracks: a repeated group holding a repeat or an alternation grows exponentially with the
+        value, so such a pattern is refused, as is one longer than the cap."""
+        def setting(p):
+            return lambda m: m["settings"].update(mode={"type": "string", "pattern": p})
+
+        def secret(p):
+            return lambda m: m["secrets"]["admin_username"].update(pattern=p)
+
+        def declared(p):
+            return lambda m: m["settings"]["config"]["schema"]["properties"]["apps"].update(items={"type": "string", "pattern": p})
+        nested = ("^(a+)+$", "(a|aa)*b", "^(a*)*$", "^(\\w+\\s?)+$", "(a{2,})+", "(?:a+){2,}", "((ab)*c)+", "(a|b){2,5}x", "([a-z]+-?)*$",
+                  # a repeated group of optional or variably counted atoms (re-review, measured at 16 s to past 120 s)
+                  "^(aa?)+$", "^(a?a?)+$", "^([A-Za-z0-9_]?[A-Za-z0-9_]?)+$", "^(a{0,3})+$", "^(a{1,2}b)*$", "^((a)?b?)+$")
+        for p in nested:
+            for name, edit, where in (("ok", setting, "settings.mode"), ("ok", secret, "secrets.admin_username"),
+                                      ("ok-files", declared, "settings.config.schema.properties.apps.items")):
+                with self.subTest(p=p, where=where), self.assertRaisesRegex(
+                        tenant_model.TenantError, rf"^{name}: {re.escape(where)}\.pattern: .*a repeated group holds an alternation or a variably counted atom"):
+                    build_with(name, manifest_edit=edit(p))
+        for p in ("^(ab)+$", "^a+(b|c)$", "^(a|b)?$", "^(a+)?$", "^(a+){1}$", "^[(]a+[)]+$", "^\\(a+\\)+$", "^(a)(b+)$",
+                  "^([^<>@\\s]+@[^<>@\\s]+|[^\\r\\n]*<[^<>@\\s]+@[^<>@\\s]+>)$", "^[A-Za-z0-9_-]{43}$",
+                  "^(?:ab)+$", "^(?=a)(ab)+$", "^(a{2})+$", "^(ab)?c?$"):
+            with self.subTest(accepted=p):
+                build_with(manifest_edit=secret(p))  # an owner secret's pattern: no value is needed to build
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: settings\.mode\.pattern: .*longer than {tenant_model.MAX_PATTERN_LENGTH}"):
+            build_with(manifest_edit=setting("a" * (tenant_model.MAX_PATTERN_LENGTH + 1)))
+        build_with(manifest_edit=secret("a" * tenant_model.MAX_PATTERN_LENGTH))
+
+    def test_a_value_longer_than_the_cap_is_not_run_against_a_pattern(self):
+        cap = tenant_model.MAX_CHECKED_LENGTH
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "a" * (cap + 1)}, VARS),
+                         [f"secret ok_admin_login is longer than {cap} characters, the most a pattern is checked against"])
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "a" * 32}, VARS), [])
+
+        def mode(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^a+$"}
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: setting mode is longer than {cap} characters"):
+            build_with(manifest_edit=mode, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="a" * (cap + 1)))
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": "^.+$"}}}
+        ok_files = next(t for t in build_with("ok-files", manifest_edit=key_pattern)["tenants"] if t["name"] == "ok-files")
+        self.assertEqual(tenant_model.secret_problems(ok_files, {**SECRETS, "ok_files_app_key_a": "k" * (cap + 1)}, VARS),
+                         ["setting config does not match its schema at apps.0.key (pattern)"])
+        self.assertEqual(tenant_model.secret_problems(ok_files, SECRETS, VARS), [])
+
     def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
         def edit(m):
             m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}
@@ -493,6 +568,20 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok: .*zone ok_general .* ok\b"):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "general"}))
 
+    def test_a_dot_or_dot_dot_component_is_refused_in_a_file_path_or_backup_file(self):
+        """files/<service>/.. would mount the tenant's whole files directory; a backup of `..` names a directory."""
+        for path in ("/etc/..", "/..", "/a/../b", "/.", "/a/./b"):
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok-files: service api: file {re.escape(path)} has a \. or \.\. component$"):
+                build_with("ok-files", manifest_edit=set_path(("services", "api", "files", 0, "path"), path))
+        for name in (".", ".."):
+            with self.subTest(name), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok: backup: sqlite file {re.escape(name)} is not a file name$"):
+                build_with(manifest_edit=set_path(("backup", 0, "sqlite"), name))
+        m = build_with("ok-files", manifest_edit=set_path(("services", "api", "files", 0, "path"), "/a/..b/.c"))
+        api = next(s for t in m["tenants"] if t["name"] == "ok-files" for s in t["services"] if s["key"] == "api")
+        self.assertEqual(api["files"][0]["source"], "files/api/.c")  # a dot inside a name is a name
+
     def test_one_tenant_backs_up_a_file_name_once(self):
         def twice(m):
             m["backup"].append({"volume": "data", "sqlite": "ok.db", "uid": 10001})
@@ -542,6 +631,452 @@ class Refusals(unittest.TestCase):
             build_with(registry_edit=lambda v: v["edge_tenants"][0].update(routes={}))
         with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*ratelimit"):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
+
+
+def rename_ok_files(to):
+    """Registry and manifest edits that rename tenant ok-files (and its link's tenant) to `to`."""
+    def registry(v):
+        v["edge_tenants"][2]["name"] = to
+        v["edge_links"][0]["tenant"] = to
+    return registry, lambda m: m.update(name=to)
+
+
+class DerivedNames(unittest.TestCase):
+    """Names built as <tenant><separator><inner> meet across tenants; each is compared as it is finally used."""
+
+    def refused(self, message, manifests=None, registry=None):
+        with self.assertRaisesRegex(tenant_model.TenantError, message):
+            tenant_test_vars.with_edited_fixtures(VARS, manifests, registry)
+
+    def test_an_oidc_client_id_has_one_source(self):
+        def ok(m):
+            m["oidc"].append({"client": "mcp", "name": "mcp-claude", "route": "ui", "scopes": ["x"]})
+        self.refused(r"^ok-mcp: OIDC client id ok-mcp-claude is client claude of tenant ok-mcp and client mcp-claude of tenant ok$", {"ok": ok})
+        reg, files = rename_ok_files("ok-mcp-claude-roles")
+        self.refused(r"^ok-mcp-claude-roles: OIDC client id ok-mcp-claude-roles is the web client of tenant ok-mcp-claude-roles "
+                     r"and client claude-roles of tenant ok-mcp$",
+                     {"ok-files": lambda m: (files(m), m.setdefault("oidc", []).append(
+                         {"client": "web", "route": "enqueue", "redirect_path": "/cb"}))}, reg)
+
+    def test_a_gatus_endpoint_name_has_one_source_as_gatus_keys_it(self):
+        for probe in ("mcp-ingest-private", "mcp_ingest-private", "mcp-ingest_private"):  # Gatus folds _ to -
+            with self.subTest(probe):
+                self.refused(rf"^ok-mcp: Gatus endpoint ok-mcp-ingest-private is probe ingest-private of tenant ok-mcp and probe {probe} of tenant ok$",
+                             {"ok": lambda m, p=probe: m["probes"].append({"name": p, "route": "ui", "path": "/x", "status": 200})})
+
+    def test_a_caddy_matcher_has_one_source_as_caddy_names_it(self):
+        def ok(m):
+            m["routes"]["mcp_mcp"] = {"service": "ui", "port": 9213}
+
+        def reg(v):
+            v["edge_tenants"][0]["routes"]["mcp_mcp"] = {"zone": "public", "label": "okx", "host_port": 9399}
+        self.refused(r"^ok-mcp: Caddy matcher tenant_ok_mcp_mcp is route mcp of tenant ok-mcp and route mcp_mcp of tenant ok$", {"ok": ok}, reg)
+
+    def test_a_compose_service_and_container_name_have_one_source(self):
+        def service(key):
+            return lambda m: m["services"].update({key: {"image": "api", "mem_limit": "32m"}})
+        self.refused(r"^ok-mcp: Compose service ok-mcp-app is service app of tenant ok-mcp and service mcp-app of tenant ok$",
+                     {"ok": service("mcp-app")})
+        reg, files = rename_ok_files("ok-ok")  # services ok-ok-ok-b and ok-ok-b differ; their containers do not
+        self.refused(r"^ok-ok: Compose container ok-ok-ok-ok-b-1 is service b of tenant ok-ok and service ok-ok-b of tenant ok$",
+                     {"ok": service("ok-ok-b"), "ok-files": lambda m: (files(m), service("b")(m))}, reg)
+
+    def test_a_volume_name_has_one_source(self):
+        self.refused(r"^ok-mcp: volume ok-mcp_data is volume data of tenant ok-mcp and volume data of tenant ok$", None,
+                     lambda v: v["edge_tenants"][0].update(adopt_volumes={"data": "ok-mcp_data"}))
+        self.refused(r"^ok-files: volume edge_ok-data is volume data of tenant ok-files and volume data of tenant ok$", None,
+                     lambda v: v["edge_tenants"][2].update(adopt_volumes={"data": "edge_ok-data"}))
+
+    def test_a_link_name_has_one_source(self):
+        def twice(v):
+            v["edge_links"].append({**v["edge_links"][0], "subnet": "172.16.201.64/28", "address": "172.16.201.74", "provides": "smtp2"})
+        self.refused(r"^link core-smtp: network name core-smtp is link core-smtp and link core-smtp$",
+                     {"ok-files": lambda m: m["provides"].update(smtp2={"service": "api", "port": 9204})}, twice)
+        # The tenant's Compose file holds its own network and its links' under one key each.
+        self.refused(r"^link ok-files: network name ok-files is link ok-files and the network of tenant ok-files$", None,
+                     lambda v: v["edge_links"][0].update(name="ok-files"))
+
+    def test_the_real_registry_and_the_fixtures_beside_it_pass(self):
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(*instance.edge_vars_files()),
+                                                   tenant_test_vars.FIXTURE_REGISTRY)
+
+
+def renamed_ok(to, manifest_edit=None):
+    """with_edited_fixtures arguments renaming tenant ok to `to` (and applying `manifest_edit` to its manifest)."""
+    def manifest(m):
+        m["name"] = to
+        if manifest_edit:
+            manifest_edit(m)
+    return {"ok": manifest}, lambda v: v["edge_tenants"][0].update(name=to)
+
+
+class CoreNames(unittest.TestCase):
+    """The core's names, read from the code that defines them, are no tenant's and no link's."""
+
+    def refused(self, message, manifests=None, registry=None, vars=None):
+        with self.assertRaisesRegex(tenant_model.TenantError, message):
+            tenant_test_vars.with_edited_fixtures(vars or VARS, manifests, registry)
+
+    def test_a_tenant_takes_no_core_compose_name(self):
+        """`edge` would let remove_orphans and the retire tasks act on the core's project; a service's name is its
+        backup directory and the prefix of its SOPS keys."""
+        self.assertEqual(tenant_model.CORE_COMPOSE["project"], "edge")
+        for name, source in ([("edge", r"the core Compose project \(roles/stack/templates/compose\.yml\.j2\)")]
+                             + [(s, f"core service {s}") for s in tenant_model.CORE_COMPOSE["services"]] + [("default", "core network default")]):
+            with self.subTest(name):
+                reg, files = rename_ok_files(name)
+                self.refused(rf"^{name}: name {name} is tenant {name} and {source}$", {"ok-files": files}, reg)
+
+    def test_a_link_takes_no_core_network_or_service_name(self):
+        for name, source in (("default", "core network default"), ("authelia", "core service authelia"), ("lldap", "core service lldap"),
+                             ("edge", r"the core Compose project .*")):
+            with self.subTest(name):
+                self.refused(rf"^link {name}: network name {name} is link {name} and {source}$", None,
+                             lambda v, n=name: v["edge_links"][0].update(name=n))
+
+    def test_a_tenant_key_is_no_core_key(self):
+        for key, keyset in tenant_model.core_secret_keys.core_keys().items():
+            with self.subTest(key):
+                self.refused(rf"^ok: SOPS key {key} is already claimed by the core \({keyset}, scripts/core_secret_keys\.py\)$", None,
+                             lambda v, k=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=k))
+        reg, files = rename_ok_files("lldap-jwt")  # tenant lldap-jwt's secret `secret` is lldap_jwt_secret
+        self.refused(r"^lldap-jwt: SOPS key lldap_jwt_secret is already claimed by the core \(CORE_GENERATED, ",
+                     {"ok-files": lambda m: (files(m), m["secrets"].update(secret={"source": "generated", "kind": "token", "length": 32}))}, reg)
+        self.refused(r"^xstockstrat-web: SOPS key authelia_client_secret_xstockstrat_web is already claimed by the core \(CORE_OIDC_CLIENT_KEYS, ",
+                     *renamed_ok("xstockstrat-web"))
+
+    def test_a_route_takes_no_core_hostname(self):
+        for zone, label, source in (("public", "auth", "authelia_public_hostname"), ("public", "app", "edge site portal"),
+                                    ("private", "status", "status_private_hostname"), ("private", "ntfy", "ntfy_private_hostname"),
+                                    ("private", "lldap", "lldap_ui_private_hostname")):
+            with self.subTest(label):
+                self.refused(rf"^ok: hostname {label}\.{zone}\.example\.com is already used by the core \({source}\)$", None,
+                             lambda v, z=zone, x=label: v["edge_tenants"][0]["routes"]["ui"].update(zone=z, label=x))
+
+        def default_label(v):
+            del v["edge_tenants"][0]["routes"]["ui"]["label"]
+        self.refused(r"^ok: hostname auth\.public\.example\.com is already used by the core \(authelia_public_hostname\)$",
+                     {"ok": set_path(("routes", "ui", "default_label"), "auth")}, default_label)
+
+    def test_a_rate_limit_zone_is_no_core_zone(self):  # an edge site's public_routes zones are <site>_<suffix>
+        self.assertEqual(tenant_model.CORE_CADDY["site_zone_suffixes"], ["_general", "_mcp", "_oauth", "_register", "_login", "_login_hourly"])
+        self.refused(r"^portal: rate-limit zone portal_general is already used by the core \(edge site portal\)$", *renamed_ok("portal"))
+        manifests, rename = renamed_ok("portal")
+
+        def private(v):  # no general zone: the first is the route's own rate limit
+            rename(v)
+            v["edge_tenants"][0]["routes"]["ui"]["zone"] = "private"
+        self.refused(r"^portal: rate-limit zone portal_login is already used by the core \(edge site portal\)$", manifests, private)
+
+    def test_an_oidc_client_gatus_endpoint_and_volume_are_no_cores(self):
+        self.refused(r"^portal-web: OIDC client id portal-web is the web client of tenant portal-web and core client portal-web "
+                     r"\(authelia_oidc_clients\)$", *renamed_ok("portal-web"))
+        self.refused(r"^proxmox: Gatus endpoint proxmox-host is probe host of tenant proxmox and core endpoint proxmox-host "
+                     r"\(gatus-config\.yaml\.j2\)$",
+                     *renamed_ok("proxmox", lambda m: m["probes"].append({"name": "host", "route": "ui", "path": "/", "status": 200})))
+        self.refused(r"^ok: volume edge_caddy-data is volume data of tenant ok and core volume caddy-data$", None,
+                     lambda v: v["edge_tenants"][0].update(adopt_volumes={"data": "edge_caddy-data"}))
+
+    def test_each_core_input_is_required(self):
+        for var in tenant_model.CORE_INPUT_VARS:
+            with self.subTest(var), self.assertRaisesRegex(tenant_model.TenantError, rf"^registry: core variables missing: {var}$"):
+                build_with(registry_edit=lambda v, x=var: v.pop(x))
+
+    def test_the_parsed_compose_names_are_the_rendered_files(self):
+        """A service, network or volume added to the core's compose file is reserved without a list to keep."""
+        env = jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True)
+        rendered = yaml.safe_load(env.from_string((ROOT / "roles/stack/templates/compose.yml.j2").read_text()).render(
+            edge_tenant_model={"links": []}))
+        core = tenant_model.CORE_COMPOSE
+        self.assertEqual((core["project"], core["services"], core["networks"], core["volumes"]),
+                         (rendered["name"], list(rendered["services"]), ["default", *rendered["networks"]], list(rendered["volumes"])))
+
+    def test_the_parsed_caddy_names_cover_every_core_host_and_zone(self):
+        text = (ROOT / "roles/stack/templates/Caddyfile.j2").read_text()
+        hosts = re.findall(r"\bhost \{\{ ([\w.]+) \}\}", text) + re.findall(r"^\{\{ ([\w.]+) \}\}.*\{$", text, re.M)
+        self.assertEqual(set(hosts) - set(tenant_model.CORE_CADDY["hostname_vars"]), {"site.hostname", "r.hostname"})
+        self.assertFalse(re.findall(r"^[^\t#({\n*%][^\n]*\{$", text, re.M))  # every other site block is a wildcard zone
+        zones = re.findall(r"\bzone (\{\{ [\w.]+ \}\}|\S+) \{", text)
+        self.assertEqual([z for z in zones if z not in tenant_model.CORE_CADDY["zones"]
+                          and z[len("{args[1]}"):] not in tenant_model.CORE_CADDY["site_zone_suffixes"]],
+                         ["{{ r.general_zone }}", "{{ z.zone }}"])
+
+    def test_the_parsed_gatus_names_cover_every_core_endpoint(self):
+        text = (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()
+        names = re.findall(r"^\s*- name: (.+)$", text, re.M)
+        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ p.name }}"])
+
+    def test_site_passes_every_core_input_and_the_real_registry_builds_from_them(self):
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
+        task = next(t for t in site["pre_tasks"] if t.get("name") == "Tenant model")
+        passed = dict(re.findall(r"'(\w+)': (\w+)", task["vars"]["_tenant_inputs"]))
+        self.assertEqual({k: v for k, v in passed.items() if k != v}, {})
+        self.assertLessEqual(set(tenant_model.CORE_INPUT_VARS), set(passed))
+        real = tenant_model.load_vars(*instance.edge_vars_files())
+        pins = {e["images"][k]["pin"] for e in real["edge_tenants"] for k in e["images"]}
+        tenant_model.build({k: real[k] for k in set(passed) | pins}, instance.instance_dir())
+
+
+def set_path(path, value):
+    """A manifest edit setting the value at `path` (keys and list indexes) to `value`."""
+    def edit(m):
+        target = m
+        for seg in path[:-1]:
+            target = target[seg]
+        target[path[-1]] = value
+    return edit
+
+
+# Each class of character that means something in a file a manifest value reaches: quotes and commas (Authelia's flow
+# lists), line breaks, braces and `$` (Jinja, Caddy placeholders, Compose interpolation), backticks and spaces (Caddyfile
+# tokens), `#` (comments), and the rest of YAML's and the Caddyfile's indicators.
+METACHARACTERS = ("'", '"', ",", "\n", "\r", "\t", "{", "}", "$", "`", " ", "#", ":", "[", "]", "&", "!", "|", ">", "<",
+                  "%", "@", "?", "\\", ";", "(", ")", "=", "+", "^")
+URL_PATHS = (("ok", ("oidc", 0, "redirect_path")), ("ok-mcp", ("routes", "mcp", "path")), ("ok", ("probes", 0, "path")),
+             ("ok", ("services", "ui", "healthcheck", "http", "path")), ("ok", ("routes", "ui", "rate_limits", 0, "paths", 0)))
+
+
+def where(path):
+    """The refusal's field; a web client's oneOf names the client (the mcp branch's `client`), not the field."""
+    return r"oidc\.0\.(client|redirect_path)" if path[0] == "oidc" else re.escape(".".join(map(str, path)))
+
+
+class ValuesStayData(unittest.TestCase):
+    """A manifest or registry string reaches Caddy's, Gatus's, Authelia's and Compose's files only in a form that file
+    reads as one value: its schema rule makes it inert there, or the template serialises it (authelia-config-test.py)."""
+
+    def test_the_reviews_probes_are_refused(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: {where(('oidc',))}: "):
+            build_with(manifest_edit=set_path(("oidc", 0, "redirect_path"), "/cb','https://evil.example/cb"))
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: routes\.mcp\.path: "):
+            build_with("ok-mcp", manifest_edit=set_path(("routes", "mcp", "path"), "/mcp','https://happybaby.public.example/victim"))
+
+    def test_a_url_path_holds_only_url_path_characters(self):
+        for name, path in URL_PATHS:
+            for c in METACHARACTERS:
+                with self.subTest(path=path, c=c), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: {where(path)}: "):
+                    build_with(name, manifest_edit=set_path(path, f"/a{c}b"))
+
+    def test_a_wildcard_is_only_a_rate_limit_matchers(self):
+        m = build_with(manifest_edit=set_path(URL_PATHS[-1][1], "/invite/*"))
+        self.assertEqual(next(r for r in m["routes"] if r["tenant"] == "ok")["rate_limits"][0]["paths"][0], "/invite/*")
+        for name, path in URL_PATHS[:-1]:
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: {where(path)}: "):
+                build_with(name, manifest_edit=set_path(path, "/a/*"))
+
+    def test_other_rendered_strings_refuse_every_metacharacter(self):
+        """Names, labels, sizes and paths that land in a rendered file other than as a URL path."""
+        def registry(fn):
+            return lambda c: {"registry_edit": lambda v: fn(v, c)}
+
+        def manifest(path):
+            return lambda c: {"manifest_edit": set_path(path, (path[-1] == "path" or path[-2] == "volumes") * "/" + f"a{c}b")}
+        fields = (("ok", "route label", registry(lambda v, c: v["edge_tenants"][0]["routes"]["ui"].update(label=f"a{c}b"))),
+                  ("ok", "adopted volume", registry(lambda v, c: v["edge_tenants"][0].update(adopt_volumes={"data": f"a{c}b"}))),
+                  ("ok", "link name", registry(lambda v, c: v["edge_links"][0].update(name=f"a{c}b"))),
+                  ("ok", "default label", manifest(("routes", "ui", "default_label"))),
+                  ("ok", "probe name", manifest(("probes", 0, "name"))),
+                  ("ok-mcp", "mcp client name", manifest(("oidc", 0, "name"))),
+                  ("ok-mcp", "mcp scope", manifest(("oidc", 0, "scopes", 0))),
+                  ("ok", "rate-limit name", manifest(("routes", "ui", "rate_limits", 0, "name"))),
+                  ("ok", "role", manifest(("roles", 0))),
+                  ("ok", "volume key", lambda c: {"manifest_edit": lambda m: m["services"]["api"]["volumes"].update({f"a{c}b": "/x"})}),
+                  ("ok", "volume target", manifest(("services", "api", "volumes", "data"))),
+                  ("ok-files", "file path", manifest(("services", "api", "files", 0, "path"))),
+                  ("ok", "backup file", manifest(("backup", 0, "sqlite"))),
+                  ("ok", "image repository", manifest(("images", "api", "repository"))),
+                  ("ok-files", "TLS server name", manifest(("secrets", "smtp_tls", "server_name"))),
+                  ("ok-files", "profile", manifest(("services", "admin", "profile"))),
+                  ("ok", "env name", lambda c: {"manifest_edit": lambda m: m["services"]["api"]["env"].update({f"A{c}B": "x"})}),
+                  ("ok", "body limit", lambda c: {"manifest_edit": set_path(("routes", "ui", "body_limit"), f"1{c}MB")}),
+                  ("ok", "stop grace period", lambda c: {"manifest_edit": set_path(("services", "api", "stop_grace_period"), f"3{c}0s")}),
+                  ("ok", "mem limit", lambda c: {"manifest_edit": set_path(("services", "api", "mem_limit"), f"9{c}6m")}),
+                  ("ok-mcp", "token lifespan", lambda c: {"manifest_edit": set_path(("oidc", 0, "access_token"), f"5{c}m")}))
+        for name, label, edits in fields:
+            for c in METACHARACTERS:
+                if (label, c) == ("mcp scope", ":"):  # scopes such as repo:read; Authelia's template serialises them
+                    continue
+                with self.subTest(field=label, c=c), self.assertRaisesRegex(tenant_model.TenantError, rf"^({name}|registry|link .*): "):
+                    build_with(name, **edits(c))
+
+    def test_a_name_yaml_reads_as_no_string_is_refused(self):
+        """These land bare in YAML: Compose's project, network, volume and profile names, Authelia's policy names."""
+        for word in ("null", "true", "false", "yes", "no", "on", "off"):
+            cases = (("ok", {"manifest_edit": lambda m, w=word: m["services"]["api"]["volumes"].update({w: "/x"})}, rf"^ok: volume {word} "),
+                     ("ok-files", {"manifest_edit": set_path(("services", "admin", "profile"), word)}, rf"^ok-files: profile {word} "),
+                     ("ok", {"registry_edit": lambda v, w=word: v["edge_links"][0].update(name=w)}, rf"^link {word}: "),
+                     ("ok", {"manifest_edit": lambda m, w=word: m.update(name=w),
+                             "registry_edit": lambda v, w=word: v["edge_tenants"][0].update(name=w)}, rf"^{word}: "))
+            for name, edits, message in cases:
+                with self.subTest(word=word, message=message), self.assertRaisesRegex(tenant_model.TenantError, message + ".*YAML"):
+                    build_with(name, **edits)
+        for adopted in ("123", "1_0", "Yes", "NULL", "0x1f", "1.5", "True"):
+            with self.subTest(adopted=adopted), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: adopted volume {adopted} .*YAML"):
+                build_with(registry_edit=lambda v, a=adopted: v["edge_tenants"][0].update(adopt_volumes={"data": a}))
+
+
+# Patterns the shape check let through (re-review), each with a value it backtracks on for far longer than the budget.
+SLOW = (("^(a{,5})+$", "a" * 31 + "!"), ("(?x)^(a+) +$", "a" * 30 + "!"), ("(?x)^(a+# )\n)+$", "a" * 30 + "!"),
+        ("^a*a*a*a*a*$", "a" * 1000 + "!"))
+
+
+def children():
+    """This process's live child pids."""
+    return {int(p) for f in Path("/proc/self/task").glob("*/children") for p in f.read_text().split()}
+
+
+class TimeBudget(unittest.TestCase):
+    """A declared pattern runs in a child process killed at MATCH_SECONDS: the bound is the match itself, whatever its
+    shape; the shape check only answers early."""
+    MARGIN = 1.5  # starting, killing and reaping the child
+
+    def refusal(self, label):
+        return f"{label} could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s"
+
+    def timed(self, fn):
+        start = time.monotonic()
+        result = fn()
+        self.assertLess(time.monotonic() - start, tenant_model.MATCH_SECONDS + self.MARGIN)
+        return result
+
+    def test_a_slow_match_is_refused_within_the_budget(self):
+        for pattern, value in SLOW:
+            with self.subTest(pattern):
+                self.assertFalse(tenant_model._repeated_group_repeats(pattern))  # the shape check lets each through
+                problem = self.timed(lambda: tenant_model._pattern_problem(pattern, value))
+                self.assertEqual(problem, f"could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s")
+
+    def test_the_dialect_gaps_are_refused_by_shape(self):
+        """`{,n}` is a literal in ECMA-262 and a quantifier in Python; an inline flag group is no ECMA-262 syntax."""
+        for pattern in ("^(a{,5})+$", "^a{,3}$", "(?x)^(a+) +$", "(?i)^a$", "^(?s:a.)$", "^(?-i:a)$", "^(?aiLmsux)a$"):
+            with self.subTest(pattern), self.assertRaisesRegex(tenant_model.TenantError, r"^ok: secrets\.admin_username\.pattern: "):
+                build_with(manifest_edit=lambda m, p=pattern: m["secrets"]["admin_username"].update(pattern=p))
+        for pattern in ("^(?:ab)+$", "^(?=a)a$", "^(?!b)a$", "^a{0,3}$", "^a{2,}$"):
+            with self.subTest(accepted=pattern):
+                build_with(manifest_edit=lambda m, p=pattern: m["secrets"]["admin_username"].update(pattern=p))
+
+    def test_each_place_a_declared_pattern_runs_is_bounded_and_names_no_value(self):
+        pattern, value = SLOW[-1]
+        secret = next(t for t in build_with(manifest_edit=lambda m: m["secrets"]["admin_username"].update(pattern=pattern))["tenants"]
+                      if t["name"] == "ok")
+        problems = self.timed(lambda: tenant_model.secret_problems(secret, {**SECRETS, "ok_admin_login": value}, VARS))
+        self.assertEqual(problems, [self.refusal("secret ok_admin_login")])
+
+        def mode(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": pattern}
+        with self.assertRaises(tenant_model.TenantError) as e:
+            self.timed(lambda: build_with(manifest_edit=mode, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode=value)))
+        self.assertEqual(str(e.exception), "ok: " + self.refusal("setting mode"))
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": pattern}}}
+        files = next(t for t in build_with("ok-files", manifest_edit=key_pattern)["tenants"] if t["name"] == "ok-files")
+        problems = self.timed(lambda: tenant_model.secret_problems(files, {**SECRETS, "ok_files_app_key_a": value}, VARS))
+        self.assertEqual(problems, [self.refusal("setting config at apps.0.key")])
+        with self.assertRaisesRegex(tenant_model.TenantError, re.escape(self.refusal("setting config at apps.0.key"))):
+            tenant_model.render(files, {**SECRETS, "ok_files_app_key_a": value}, VARS)
+        for text in [*problems, str(e.exception)]:
+            self.assertNotIn("a" * 20, text)
+
+    def test_the_value_reaches_the_child_on_stdin_only_and_no_child_outlives_a_timeout(self):
+        pattern, value = SLOW[0]
+        secret = "s3cr3t-" + value
+        tenant_model._pattern_problem("^a$", "a")  # the child is running
+        pid = tenant_model._MATCHER.proc.pid
+        seen = {}
+
+        def look():
+            time.sleep(0.3)
+            seen["cmdline"] = Path(f"/proc/{pid}/cmdline").read_bytes()
+            seen["environ"] = Path(f"/proc/{pid}/environ").read_bytes()
+        watcher = threading.Thread(target=look)
+        watcher.start()
+        tenant_model._pattern_problem("^s3cr3t-" + pattern[1:], secret)
+        watcher.join()
+        for name, text in seen.items():
+            self.assertNotIn(b"s3cr3t", text, name)
+        self.assertFalse(Path(f"/proc/{pid}").exists())  # killed and reaped: no zombie, no orphan
+        self.assertNotIn(pid, children())
+        self.assertEqual(tenant_model._pattern_problem("^a$", "a"), None)  # a fresh child answers the next one
+
+    def test_a_child_that_dies_mid_match_is_a_refusal(self):
+        pattern, value = SLOW[0]
+        tenant_model._pattern_problem("^a$", "a")
+        pid = tenant_model._MATCHER.proc.pid
+        threading.Timer(0.2, os.kill, (pid, 9)).start()
+        start = time.monotonic()
+        self.assertEqual(tenant_model._pattern_problem(pattern, value), "could not be checked against its pattern: the checker stopped")
+        self.assertLess(time.monotonic() - start, tenant_model.MATCH_SECONDS)
+
+    def test_an_interrupted_match_leaves_no_answer_for_the_next(self):
+        """The re-review's reproduction: an exception raised by a signal mid-match left the child's answer unread, and
+        the next match read it as its own (a pass)."""
+        import signal
+
+        class Boom(Exception):
+            pass
+
+        def boom(*_):
+            raise Boom()
+        tenant_model._pattern_problem("^a$", "a")
+        previous = signal.signal(signal.SIGALRM, boom)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.15)
+            with self.assertRaises(Boom):
+                tenant_model._pattern_problem("^(a+)+b|^a{23}", "a" * 23)  # answers "match" after about 0.4 s
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        time.sleep(0.9)
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "does not match its pattern")
+
+    def test_an_answer_out_of_turn_is_a_refusal(self):
+        tenant_model._pattern_problem("^a$", "a")
+        proc = tenant_model._MATCHER.proc
+        proc.stdin.write(b'[999999, "^a$", "a"]\n')  # an answer no request of the model's asked for
+        proc.stdin.flush()
+        time.sleep(0.2)
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "could not be checked against its pattern: the checker answered out of turn")
+        self.assertIsNotNone(proc.poll())  # that child was stopped
+        self.assertEqual(tenant_model._pattern_problem("^b$", "a"), "does not match its pattern")
+
+    def test_each_failure_has_its_own_words(self):
+        self.assertEqual(tenant_model._pattern_problem("(", "a"), "could not be checked: its pattern does not run in Python's re")
+        saved = tenant_model._CHILD
+        tenant_model._MATCHER.stop()
+        tenant_model._CHILD = "import sys; sys.exit(1)"
+        try:
+            self.assertEqual(tenant_model._pattern_problem("^a$", "a"), "could not be checked against its pattern: the checker did not start")
+        finally:
+            tenant_model._CHILD = saved
+        self.assertIsNone(tenant_model._pattern_problem("^a$", "a"))
+
+    def test_a_schema_whose_every_pattern_is_slow_costs_one_budget(self):
+        pattern, value = SLOW[-1]
+
+        def slow_items(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"type": "array", "items": {"type": "string", "pattern": pattern}}
+        files = next(t for t in build_with("ok-files", manifest_edit=slow_items)["tenants"] if t["name"] == "ok-files")
+        files["settings"]["config"] = {"apps": [value] * 20}
+        problems = self.timed(lambda: tenant_model.secret_problems(files, SECRETS, VARS))
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r"^setting config at apps\.\d+ could not be checked")
+
+    def test_one_ceiling_bounds_all_pattern_checking_of_a_call(self):
+        ok = next(t for t in build_with()["tenants"] if t["name"] == "ok")
+        saved = tenant_model.PATTERN_SECONDS_TOTAL
+        tenant_model.PATTERN_SECONDS_TOTAL = 0
+        try:
+            self.assertEqual(tenant_model.secret_problems(ok, SECRETS, VARS),
+                             ["secret ok_admin_login could not be checked: pattern checking took longer than 0 s in all"])
+        finally:
+            tenant_model.PATTERN_SECONDS_TOTAL = saved
+        self.assertEqual(tenant_model.secret_problems(ok, SECRETS, VARS), [])
+
+    def test_the_real_registry_and_fixtures_build(self):
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(*instance.edge_vars_files()),
+                                                   tenant_test_vars.FIXTURE_REGISTRY)
 
 
 class Render(FixtureModel):
@@ -690,6 +1225,82 @@ class ExtraSecrets(FixtureModel):
                 self.build(["app_key_b"], decl=decl)
 
 
+class BumpMatrix(FixtureModel):
+    def test_bump_matrix_lists_every_tenant_with_its_images(self):
+        self.assertEqual(tenant_model.bump_matrix(VARS, FIXTURES), [
+            {"tenant": "ok", "source": "example/ok", "images": [
+                {"name": "api", "pin": "ok_api_image", "repository": "ghcr.io/example/ok-api"},
+                {"name": "ui", "pin": "ok_ui_image", "repository": "ghcr.io/example/ok-ui"}]},
+            {"tenant": "ok-mcp", "source": "example/ok-mcp", "images": [
+                {"name": "app", "pin": "ok_mcp_image", "repository": "ghcr.io/example/ok-mcp"}]},
+            {"tenant": "ok-files", "source": "example/ok-files", "images": [
+                {"name": "api", "pin": "ok_files_image", "repository": "ghcr.io/example/ok-files"}]},
+        ])
+
+    def test_bump_matrix_follows_the_manifests_image_order(self):
+        def reorder(v):
+            v["edge_tenants"][0]["images"] = dict(reversed(v["edge_tenants"][0]["images"].items()))
+        m = build_with(registry_edit=reorder, model=tenant_model.bump_matrix)
+        self.assertEqual([i["name"] for i in m[0]["images"]], ["api", "ui"])
+
+    def test_bump_matrix_skips_a_tenant_with_neither_source_nor_repository(self):
+        def opt_out(v):
+            del v["edge_tenants"][1]["source"], v["edge_tenants"][1]["images"]["app"]["repository"]
+        m = build_with(registry_edit=opt_out, model=tenant_model.bump_matrix)
+        self.assertEqual([t["tenant"] for t in m], ["ok", "ok-files"])
+
+    def test_bump_matrix_refuses_a_tenant_without_source_or_repository(self):
+        def drop(index, *path):
+            def edit(v):
+                d = v["edge_tenants"][index]
+                for p in path[:-1]:
+                    d = d[p]
+                del d[path[-1]]
+            return edit
+        for index, path, message in ((1, ("source",), "^ok-mcp: source is missing"),
+                                     (0, ("images", "ui", "repository"), "^ok: images.ui.repository is missing"),
+                                     (0, ("source",), "^ok: source is missing")):
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(registry_edit=drop(index, *path), model=tenant_model.bump_matrix)
+        build_with(registry_edit=drop(1, "source"))  # the deploy does not read them
+
+    def test_bump_matrix_refuses_a_source_or_repository_of_another_shape(self):
+        sources = ("example/ok x", "example/..", "example/.", "../ok", "example", "example/ok/more", "-example/ok",
+                   "https://github.com/example/ok", "github.com/example/ok", "example/ok;id", "example/$(id)",
+                   "example/ok`id`", "example/ok\n", "example/ok@v1", "", "example/ok.git", "example/ok.GIT",
+                   "exa--mple/ok", "example-/ok", "e" * 40 + "/ok", "example/" + "o" * 101, "exa_mple/ok")
+        repositories = ("ghcr.io/example/ok-ui:1.0", "ghcr.io/example/ok-ui@sha256:" + "2" * 64, "https://ghcr.io/example/ok-ui",
+                        "ghcr.io/example/ok ui", "ghcr.io/example/../ok-ui", "ghcr.io/example/..", "ghcr.io/Example/ok-ui",
+                        "ghcr.io/example/ok-ui;id", "ghcr.io/example/$(id)", "ghcr.io/example/ok-ui\n", "GHCR.io/example/ok-ui",
+                        "ghcr.io", "ghcr.io/", "example/ok-ui", "ok-ui", "ghcr.io:443/example/ok-ui", "-ghcr.io/example/ok-ui",
+                        "ghcr..io/example/ok-ui", "ghcr.io//ok-ui", "ghcr.io/example/ok-ui/", "ghcr.io/example/ok_-ui", "")
+        cases = [("source", s, lambda v, s=s: v["edge_tenants"][1].update(source=s), "ok-mcp") for s in sources]
+        cases += [("images.ui.repository", r, lambda v, r=r: v["edge_tenants"][0]["images"]["ui"].update(repository=r), "ok")
+                  for r in repositories]
+        for field, value, edit, name in cases:
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(tenant_model.TenantError, f"^{re.escape(name)}: {re.escape(field)} "):
+                    build_with(registry_edit=edit, model=tenant_model.bump_matrix)
+                with self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.[01]\\.{re.escape(field)}: "):
+                    build_with(registry_edit=edit)
+
+    def test_bump_matrix_accepts_any_registry_host_the_manifest_does(self):
+        repository = "registry.example.com/team/sub/ok-ui"
+        def elsewhere(v):
+            v["edge_tenants"][0]["images"]["ui"]["repository"] = repository
+            v["ok_ui_image"] = f"{repository}@sha256:" + "2" * 64
+        m = build_with(manifest_edit=lambda m: m["images"]["ui"].update(repository=repository), registry_edit=elsewhere,
+                       model=tenant_model.bump_matrix)
+        self.assertEqual(m[0]["images"][1], {"name": "ui", "pin": "ok_ui_image", "repository": repository})
+
+    def test_bump_matrix_refuses_a_repository_that_is_not_the_manifests(self):
+        def other(v):
+            v["edge_tenants"][0]["images"]["ui"]["repository"] = "ghcr.io/example/ok-api"
+        with self.assertRaisesRegex(tenant_model.TenantError,
+                                    "^ok: images.ui.repository ghcr.io/example/ok-api is not the manifest's ghcr.io/example/ok-ui"):
+            build_with(registry_edit=other, model=tenant_model.bump_matrix)
+
+
 class RealModel(unittest.TestCase):
     """The real registry and manifests."""
 
@@ -705,6 +1316,18 @@ class Inventory(RealModel):
         self.assertEqual([lk["name"] for lk in self.m["links"]], ["authelia-smtp"])
         self.assertEqual(self.m["role_groups"], [])  # no real tenant declares roles yet
         self.assertEqual([c["id"] for c in self.m["oidc_clients"] if c["groups"]], [])
+
+    def test_the_bump_matrix_is_what_the_three_bump_workflows_hard_code(self):
+        self.assertEqual(tenant_model.bump_matrix(self.v, instance.instance_dir()), [
+            {"tenant": "happybabytracker", "source": "davcs86/happybabytracker", "images": [
+                {"name": "api", "pin": "happybabytracker_api_image", "repository": "ghcr.io/davcs86/happybabytracker-api"},
+                {"name": "ui", "pin": "happybabytracker_ui_image", "repository": "ghcr.io/davcs86/happybabytracker-ui"}]},
+            {"tenant": "webhooks-mcp", "source": "davcs86/webhooks-mcp", "images": [
+                {"name": "app", "pin": "webhooks_mcp_image", "repository": "ghcr.io/davcs86/webhooks-mcp"}]},
+            {"tenant": "commsgun", "source": "davcs86/commsgun", "images": [
+                {"name": "api", "pin": "commsgun_api_image", "repository": "ghcr.io/davcs86/commsgun-api"},
+                {"name": "ui", "pin": "commsgun_ui_image", "repository": "ghcr.io/davcs86/commsgun-ui"}]},
+        ])
 
 
 class WebhooksMcp(RealModel):
@@ -1141,6 +1764,33 @@ class ModelHelperCli(unittest.TestCase):
             real = tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())
             self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
             self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_bump_matrix_prints_the_real_matrix_as_one_line_of_json(self):
+        root = Path(__file__).resolve().parent.parent
+        r = subprocess.run([sys.executable, str(root / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True,
+                           text=True, cwd=tempfile.gettempdir(), env=child_env())
+        self.assertEqual((r.returncode, r.stderr, r.stdout.count("\n")), (0, "", 1))
+        self.assertEqual(json.loads(r.stdout),
+                         tenant_model.bump_matrix(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir()))
+
+    def test_bump_matrix_names_the_tenant_and_shows_no_traceback(self):
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            inst = d / instance.DEFAULT  # the copy's scripts resolve their default instance under d
+            shutil.copytree(instance.inventory_dir(), instance.inventory_dir(inst))
+            shutil.copytree(instance.tenants_dir(), instance.tenants_dir(inst))
+            shutil.copy(instance.core_versions(), d / instance.core_versions().relative_to(instance.ROOT))
+            shutil.copytree(root / "schemas", d / "schemas")
+            shutil.copytree(root / "roles/stack/templates", d / "roles/stack/templates")
+            shutil.copytree(root / "scripts", d / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+            registry = instance.registry_file(inst)
+            registry.write_text(registry.read_text().replace("    source: davcs86/commsgun\n", "", 1))
+            r = subprocess.run([sys.executable, str(d / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True, text=True,
+                               env=child_env())
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "commsgun: source is missing\n"))
         finally:
             shutil.rmtree(d)
 

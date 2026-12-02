@@ -6,8 +6,8 @@
 ruleset's bypass list, so they push with a fine-grained personal access token of the repository owner, who can. The error without
 it is `GH013: Changes must be made through a pull request`.
 
-Three more workflows, `bump-webhooks-mcp`, `bump-commsgun` and `bump-happybabytracker`, do not commit to `main`: each
-force-pushes its own branch (`bump/webhooks-mcp`, `bump/commsgun`, `bump/happybabytracker`) with the workflow token.
+One more workflow, `bump-tenants`, does not commit to `main`: for each tenant it force-pushes that tenant's own branch
+(`bump/<tenant>`, such as `bump/commsgun`) with the workflow token.
 
 ## One-time setup (repository owner)
 

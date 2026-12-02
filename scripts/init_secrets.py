@@ -25,6 +25,8 @@ import yaml
 
 import instance
 import tenant_model
+from core_secret_keys import (CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, OPERATOR_KEYS,  # noqa: F401
+                              PGBACKREST_DB_KEYS, PKI_KEYS)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_DAVID_PASSWORD"]
 
@@ -65,7 +67,8 @@ def rsa_private_key_pem() -> str:
     return run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048").decode()
 
 
-# Plain credentials that can be added to an existing file without touching anything else.
+# Plain credentials that can be added to an existing file without touching anything else; one per name in
+# core_secret_keys.CORE_GENERATED_KEYS, which the tenant model reads.
 CORE_GENERATED = {
     "ntfy_alerts_password_bcrypt": lambda: bcrypt_hash(secrets.token_urlsafe(32)),
     "ntfy_alerts_token": ntfy_token,
@@ -82,16 +85,6 @@ CORE_GENERATED = {
         "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password")},
     "authelia_oidc_jwks_key": rsa_private_key_pem,
 }
-# Each is created whole with its `<key>_pbkdf2` hash (Authelia's copy); fill-missing refuses half a pair.
-CORE_OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_client_secret_xstockstrat_staging_web"]
-OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_david_password_bcrypt"]
-PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
-# Values the owner adds with `sops set` (gate public keys, and the tenants' owner secrets); neither mode writes them,
-# fill-missing does not require them, and overwrite drops them (add them again).
-CORE_HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging", "production")]
-# Sets that are created whole, never completed: the TLS CA of the database host, and the certs the pull direction adds.
-DB_TLS_KEYS = [f"db_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
-PGBACKREST_DB_KEYS = ["pgbackrest_db_server_crt", "pgbackrest_db_server_key", "pgbackrest_edge_client_crt", "pgbackrest_edge_client_key"]
 
 
 def token(length: int) -> str:

@@ -811,8 +811,8 @@ class TenantModel(unittest.TestCase):
         before = ("      - client_id: 'ok-mcp-claude'\n        authorization_policy: 'ok-mcp'\n        consent_mode: explicit\n"
                   "        require_pkce: true\n        pkce_challenge_method: S256\n        public: true\n"
                   "        token_endpoint_auth_method: none\n        redirect_uris: ['https://claude.ai/api/mcp/auth_callback', "
-                  "'https://claude.com/api/mcp/auth_callback']\n        scopes: [ok-mcp, offline_access]\n"
-                  f"        audience: ['https://ok-mcp.{zone}/mcp']\n        requested_audience_mode: implicit\n"
+                  "'https://claude.com/api/mcp/auth_callback']\n        scopes: [\"ok-mcp\", \"offline_access\"]\n"
+                  f"        audience: [\"https://ok-mcp.{zone}/mcp\"]\n        requested_audience_mode: implicit\n"
                   "        access_token_signed_response_alg: RS256\n        grant_types: [authorization_code, refresh_token]\n"
                   "        response_types: [code]   # offline_access without it is deprecated in 4.39.28 (a future error)\n"
                   "        lifespan: 'ok-mcp-claude'\n")
@@ -828,6 +828,22 @@ class TenantModel(unittest.TestCase):
     def test_groups_on_an_inventory_client_is_ignored(self):  # the claim is a tenant manifest feature only
         asking = {**V, "authelia_oidc_clients": [{**c, "groups": True} for c in V["authelia_oidc_clients"]]}
         self.assertEqual(render(vars=asking), TEXT)
+
+    def test_a_clients_uris_and_scopes_are_data_whatever_they_hold(self):
+        """The template alone keeps each value one list item, past the schema (which refuses these characters)."""
+        hostile = ["/cb','https://evil.example/cb", '/cb", "https://evil.example/cb', "/cb]\n        audience: [x", "/a#b c: d",
+                   '/{{ env "EDGE_SESSION_SECRET" }}']  # Authelia's text/template pass would expand it
+        model = json.loads(json.dumps(FV["edge_tenant_model"]))
+        web = next(c for c in model["oidc_clients"] if c["id"] == "ok")
+        mcp = next(c for c in model["oidc_clients"] if c["id"] == "ok-mcp-claude")
+        for value in hostile:
+            with self.subTest(repr(value)):
+                web["redirect_uri"], mcp["audience"] = f"https://ok.example{value}", f"https://ok-mcp.example{value}"
+                mcp["scopes"] = ["a:", "null", "on", "1_0", "~", value]
+                clients = {c["client_id"]: c for c in parse(render(FAKE_OK, {**FV, "edge_tenant_model": model}))["identity_providers"]["oidc"]["clients"]}
+                self.assertEqual(clients["ok"]["redirect_uris"], [web["redirect_uri"]])
+                self.assertEqual(clients["ok-mcp-claude"]["audience"], [mcp["audience"]])
+                self.assertEqual(clients["ok-mcp-claude"]["scopes"], mcp["scopes"])
 
     def test_no_tenant_lifespan_renders_no_custom_key(self):  # Authelia's `custom` is an optional map, never null
         empty = tenant_test_vars.with_model({**load_vars(), "edge_tenants": [], "edge_links": []})

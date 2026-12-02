@@ -38,7 +38,9 @@ FORBIDDEN = {
                          r"|[\"'](?:inventories|secrets|policy)[\"']\s*\)?\s*/\s*[\"'][\w.-]+[\"']"
                          r"|(?:join|Path)\([^)]*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']\s*,"
                          r"|joinpath\(\s*[\"'](?:instance|inventories|secrets|policy|tenants)[\"']"
-                         r"|[\"']tenants[\"']\s*\)?\s*[/,][^\n]*[\"'](?:manifest|registry)\.yml[\"']",
+                         r"|[\"']tenants[\"']\s*\)?\s*[/,][^\n]*[\"'](?:manifest|registry)\.yml[\"']"
+                         # the repository's own tenants/, secrets/ or policy/ joined to its root (an edge path joins edge_root)
+                         r"|\b(?:ROOT|root|repo_root)\s*/\s*[\"'](?:tenants|secrets|policy)[\"']",
 }
 # Markdown is prose; only its commands are checked: fenced code blocks, and inline code that starts with a command.
 COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|test|awk|grep|cat)\b")
@@ -180,7 +182,8 @@ class Paths(unittest.TestCase):
                      "inventory/known_hosts", "instance/secrets/edge.sops.yaml", "../tenants/x",
                      '"$GITHUB_WORKSPACE/secrets/edge.sops.yaml"', "$ROOT/policy/policy.hujson",
                      'ROOT / "secrets" / "edge.sops.yaml"', 'os.path.join("instance", "tenants")', 'root / "tenants" / "registry.yml"',
-                     'ROOT / "instance" / name', 'Path("tenants") / name / "manifest.yml"', 'root.joinpath("secrets", name)'):
+                     'ROOT / "instance" / name', 'Path("tenants") / name / "manifest.yml"', 'root.joinpath("secrets", name)',
+                     'shutil.copytree(root / "tenants", d / "tenants")'):
             with self.subTest(text):
                 self.assertTrue(forbidden(text))
         for text in ("{{ edge_root }}/tenants/{{ t.name }}/compose.yml", "/opt/edge/tenants/ok/compose.yml", 'f"tenants/{name}"',
@@ -250,7 +253,8 @@ class ChildEnvironment(unittest.TestCase):
     CANARIES = {"DIGITALOCEAN_TOKEN": "canary-do", "GH_TOKEN": "canary-gh", "GITHUB_TOKEN": "canary-github"}
     # Suites that start ansible-playbook, a workflow step or a script against a copied tree.
     SUITES = ("scripts/instance-paths-test.py", "scripts/scratch_checkout.py", "scripts/sops-call-sites-test.py",
-              "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py")
+              "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py",
+              "scripts/bump-image-pin-test.py", "scripts/tenant-manifest-test.py")
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -286,7 +290,7 @@ class ChildEnvironment(unittest.TestCase):
         self.assert_clean(self.seen())
 
     def test_every_suite_takes_child_environments_from_the_allow_list(self):
-        inherit = re.compile(r"\*\*os\.environ\b|os\.environ\.items\(\)|dict\(os\.environ\)|os\.environ\.copy\(\)")
+        inherit = re.compile(r"\*\*os\.environ\b|os\.environ\.items\(\)|(?<![\w.])dict\(os\.environ\)|os\.environ\.copy\(\)")
         self.assertEqual([f"{rel}: {m.group(0)}" for rel in self.SUITES for m in inherit.finditer((ROOT / rel).read_text())], [])
 
 

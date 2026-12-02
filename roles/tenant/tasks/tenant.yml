@@ -9,7 +9,7 @@
         _tenant_secret_problems: "{{ tenant | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
       no_log: true
 
-    # The list names keys only, so it is shown.
+    # The list names keys and setting paths only, so it is shown.
     - name: Secrets are usable
       ansible.builtin.fail:
         msg: "{{ _tenant_secret_problems | join(', ') }}"
@@ -87,12 +87,13 @@
         wait: true
         wait_timeout: 300
 
-    # A first deploy (no applied hash) only records: the container was just created with these files.
+    # No applied hash (a first deploy, or an empty or malformed record) only records: the container has these files.
     - name: Secret files, on disk and as applied
       ansible.builtin.shell: |
         set -o pipefail
         cat {{ item.files | map(attribute='source') | join(' ') }} | sha256sum | cut -d' ' -f1
-        cat {{ item.name }}.files.applied.sha256 2>/dev/null || echo none
+        applied="$(cat {{ item.name }}.files.applied.sha256 2>/dev/null || true)"
+        if [[ "$applied" =~ ^[0-9a-f]{64}$ ]]; then echo "$applied"; else echo none; fi
       args:
         executable: /bin/bash
         chdir: "{{ _dir }}"

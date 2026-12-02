@@ -25,7 +25,10 @@
         _tenant_inputs: >-
           {{ dict(_pins | zip(query('ansible.builtin.vars', *_pins)))
              | combine({'public_zone': public_zone, 'private_zone': private_zone, 'ratelimit': ratelimit,
-                        'authelia_public_hostname': authelia_public_hostname,
+                        'authelia_public_hostname': authelia_public_hostname, 'headscale_hostname': headscale_hostname,
+                        'status_private_hostname': status_private_hostname, 'ntfy_private_hostname': ntfy_private_hostname,
+                        'lldap_ui_private_hostname': lldap_ui_private_hostname, 'edge_sites': edge_sites,
+                        'authelia_oidc_clients': authelia_oidc_clients, 'sso_groups': sso_groups,
                         'gatus_port': gatus_port, 'authelia_port': authelia_port, 'lldap_ui_port': lldap_ui_port,
                         'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}
       no_log: false
@@ -48,7 +51,7 @@
     - pgbackrest_repo
     - deploy_key
   post_tasks:
-    # Each entry is a tenant name, or a name and the keys of its unusable secrets: never a value.
+    # Each entry is a tenant name, or a name and its problems by secret key or setting path: never a value.
     - name: Every tenant is deployed
       ansible.builtin.fail:
         msg: "Tenants that failed to deploy: {{ _tenant_failures | join('; ') }}"

@@ -19,6 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/init_secrets.py"
 sys.path.insert(0, str(ROOT / "scripts"))
+import core_secret_keys  # noqa: E402
 import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import scratch_checkout  # noqa: E402
@@ -292,6 +293,15 @@ class Registry(unittest.TestCase):
         self.assertEqual(len(OIDC_PAIR_KEYS), 8)
         self.assertEqual(set(OIDC_PAIR_KEYS) & (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)), set())
         self.assertIn("**oidc_client_pairs()", src)
+
+    def test_the_core_keys_the_tenant_model_refuses_are_the_ones_init_secrets_owns(self):
+        self.assertEqual(set(init_secrets.CORE_GENERATED), set(core_secret_keys.CORE_GENERATED_KEYS))
+        core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
+                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS)
+                | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")})
+        self.assertEqual(set(core_secret_keys.core_keys()), core)
+        tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
+        self.assertEqual(set(core_secret_keys.core_keys()) & tenant, set())
 
     def test_the_webhooks_mcp_key_is_no_longer_generated(self):
         self.assertNotIn("webhooks_mcp_auth_key", init_secrets.GENERATED)

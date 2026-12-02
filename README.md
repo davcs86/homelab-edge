@@ -110,7 +110,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`, `deploy`, `verify`, `init-secrets`, `node-admin`, `app-host`, `db-host`, `bump-webhooks-mcp`, `bump-commsgun`, `bump-happybabytracker` |
+| `.github/workflows/` | `ci`, `deploy`, `verify`, `init-secrets`, `node-admin`, `app-host`, `db-host`, `bump-tenants` |
 
 ## Rebuild from scratch
 
@@ -126,7 +126,7 @@ the VPS waits for approval on the `production` environment.
    **Settings → Secrets and variables → Actions → Repository secrets**: `DIGITALOCEAN_READ_TOKEN`, a second DO token
    with the single custom scope `firewall:read`. The daily **verify** schedule uses it without the `production` gate.
    **Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests"**:
-   tick it once; the daily **bump-webhooks-mcp**, **bump-commsgun** and **bump-happybabytracker** workflows open their PRs with the workflow token. Without it the PR step fails with a clear GitHub error.
+   tick it once; the daily **bump-tenants** workflow opens its PRs with the workflow token. Without it the PR step fails with a clear GitHub error.
 3. **Actions → deploy → `provision`**. Creates the droplet and reserved IPv4 and commits `generated.yml`.
 4. **DNS and tokens** (needs the reserved IP from `generated.yml`):
    - Cloudflare (`natanddavehouse.com`, all **DNS-only / grey cloud**):
