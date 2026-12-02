@@ -44,7 +44,6 @@ Fixed on branch `claude/fix-constitution-findings`; checks run locally on 2026-1
 
 | What the docs say / issue | Evidence (was) | Resolved | How confirmed |
 |---|---|---|---|
-| `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers (branch `sdd/stage1-docs`): every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
 | verify asserted `GET /trader/api/health` → 404 on prod; Caddy routes it to the UI (200) | `.github/workflows/verify.yml` (`for p in … /trader/api/health …`) | 2026-11-15 | verify now expects 200 for that path only; `/`, `/anything-else`, `/agent/api/tools`, `/trader`, `/api/health` stay 404. Run 46 (2026-11-14) failed on exactly this step (`GET /trader/api/health -> 502`, app offline); #45 failed earlier on the STUN timeout and #41 on the nmap `apt` install; #38–40 and #42–44 were not inspected. Not re-run live (out of scope) |
 | The `bearer_mcp` rate-limit zone was the bare `{{ site.limits }}` | `roles/stack/templates/Caddyfile.j2` (`zone {{ site.limits }}`) | 2026-11-15 | Now `{{ site.name }}_{{ site.limits }}` (renders `webhooks-mcp_webhooks_mcp`). New `caddy-routing-test.sh` check adapts the Caddyfile plus a twin `bearer_mcp` site and fails on a shared zone: FAIL (`webhooks_mcp`) with the old line, PASS (14 zones) with the fix; full run 97 PASS / 0 FAIL |
 | Tailnet Gatus probes omitted `[CERTIFICATE_EXPIRATION]`; staging ingest `:8443` had no probe | `roles/stack/templates/gatus-config.yaml.j2` (`x-tailnet`) | 2026-11-15 | `webhooks-ingest` (on the `*.ts` wildcard) asserts `[CERTIFICATE_EXPIRATION] > 336h`; new `webhooks-ingest-staging` probes `https://webhooks.<ts>:8443/healthz`. `gatus-config-test.py` covers both (16 tests OK) |
@@ -60,6 +59,12 @@ Fixed on branch `claude/fix-constitution-findings`; checks run locally on 2026-1
 | `policy.hujson` comment "tailnet-only staging route" | `policy/policy.hujson` | 2026-11-15 | Comment now says the public staging route on 443; `policy-test.sh` passes |
 | `versions.yml` header omitted the owner-image exemption | `inventories/prod/group_vars/all/versions.yml` header | 2026-11-15 | Header names the webhooks-mcp and commsgun exemption, as `docs/versions.md` does; no pin line touched (EDGE-01), yamllint OK |
 | recovery.md: "the re-run reloads it" (Caddyfile) | `docs/runbooks/recovery.md#After a deploy that failed part-way` | 2026-11-15 | Reasoned from `roles/stack/tasks/main.yml`: on the re-run the template is unchanged (no `Reload caddy` notify), compose does not recreate Caddy for a bind-mounted file, and the hash check passes because the mounted directory already shows the new file, so nothing reloads it. Runbook now gives the `caddy reload` command; play unchanged. Not reproduced on a real failed run |
+
+Fixed on branch `sdd/stage1-docs` (stage 1 clean-up); checks run locally on 2026-12-02.
+
+| What the docs say / issue | Evidence (was) | Resolved | How confirmed |
+|---|---|---|---|
+| `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers: every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
 
 ---
 _Surfaced by [context-forge](https://github.com/davcs86/agent-plugins). Open items above are defects to

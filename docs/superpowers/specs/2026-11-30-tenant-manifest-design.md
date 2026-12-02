@@ -1,6 +1,7 @@
 # Tenant manifest and per-tenant Compose projects (platform split, stage 1)
 
-Status: implemented in stage 1 (2026-12-02), refined during implementation (section 11). Drafted 2026-11-30.
+Status: stage 1 is in place for its three tenants (happybabytracker, webhooks-mcp, commsgun), with the refinements of
+section 11; removing the migrations' `retire_networks` entries is pending. Drafted 2026-11-30.
 
 ## 1. Intent
 
@@ -181,9 +182,13 @@ Not expressible, by design: host ports, host networking, host or bind mounts oth
 `privileged`, `cap_add`, `devices`, `pid`/`ipc` modes, a `user` of 0, a network outside the tenant's own and declared
 links, and any name not under `*.private` / `*.public`.
 
-Patterns (a secret's, a string setting's, `extra_secrets`', and those inside a declared JSON Schema) are ECMA-262, as JSON
-Schema defines them: `$` is the end of the string, `[]` matches nothing and `[^]` any character. A pattern Python cannot
-check that way refuses the manifest, naming the field, and a declared schema may not use `patternProperties`.
+Patterns (a secret's, a string setting's, `extra_secrets`', and those inside a declared JSON Schema) are meant as ECMA-262,
+as JSON Schema defines them, and are checked with Python's `re` after a translation: `$` becomes the end of the string,
+`[]` matches nothing and `[^]` any character. A pattern Python cannot compile refuses the manifest, naming the field, and
+a declared schema may not use `patternProperties` (jsonschema matches it untranslated). Other differences are not
+translated, so write patterns that read alike in both: Python honours inline flags such as `(?i)` (an ECMA syntax error),
+reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII);
+`\s` differs in a few code points.
 
 ### 6.4 Interpolation
 
@@ -386,8 +391,8 @@ stage 5 makes the template produce that layout.
 
 ## 11. Refined during implementation (2026-12-02)
 
-Each item is applied in place above; the plan (`docs/superpowers/plans/2026-12-02-stage1-tenant-manifest.md`) and its
-ledger hold the reasoning.
+Each item is applied in place above. The reasoning is in the plan (`docs/superpowers/plans/2026-12-02-stage1-tenant-manifest.md`),
+the migration pull requests, and `docs/decisions.md`.
 
 - Compose service names are `<tenant>-<service key>`; env files and the app contracts keep their names (6.3, 6.4, 7, 8a).
 - A link is a network of the core project named `edge_<link>`, external to the tenant; the SMTP CA file is named after
@@ -401,7 +406,8 @@ ledger hold the reasoning.
 - An adopted volume is created when missing and never removed (6.5, 6.9).
 - "Every tenant is deployed" is a `post_tasks` check, so the core and the later roles converge first; the dead-man and
   `diag-boot` cover tenant projects; `tls-check` lists tenant public names (6.8).
-- Patterns are ECMA-262 (`$` is the end of the string); `patternProperties` is refused in a declared schema (6.3).
+- Patterns: `$` is the end of the string, `[]`/`[^]` keep their ECMA meaning, an uncompilable pattern is refused, and
+  `patternProperties` is refused in a declared schema; the remaining dialect differences are listed (6.3).
 - Authelia's `custom` lifespans key is absent when no manifest declares a lifespan; the MCP route's rate limit is the
   shared `ratelimit.mcp`; the general zone is named per tenant, or per route when a tenant has several (6.3).
 - The tests that pin the real edge (its tenant list, its OIDC clients and groups, the OIDC pair count) list a new tenant

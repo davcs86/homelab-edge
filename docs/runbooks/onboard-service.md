@@ -114,7 +114,8 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    core link). Values are data: `${...}` references (`secret.`, `setting.`, `route.`, `service.`, `oidc.web.`,
    `platform.sso_issuer`), never Jinja. Every service needs a `mem_limit`; host ports, host paths, capabilities and uid 0
    cannot be written. Give each secret the `min_length` and `pattern` the app checks at start (EDGE-11), and declare a
-   Gatus probe for each route.
+   Gatus probe for each route. Patterns are checked with Python's `re`: keep to what reads alike in ECMA-262 (no inline
+   flags, `\A`/`\Z`, or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences).
 2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
    `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
 3. **Registry entry.** `name` (the manifest's), `manifest`, `images` (`<key>: {pin: <variable>}`), a `subnet`: a `/28`
@@ -142,7 +143,8 @@ client and group, backup lines and `tls-check` entries. No role or template is e
 - **Pre-flight.** A tenant with no directory on the edge yet (its first deploy, a move out of the core, a rebuilt edge)
   has its secrets checked before any role changes the edge: a secret that is missing, too short, off its pattern or
   schema, or holding a character an env file cannot carry stops the deploy there, naming the tenant and the keys, never
-  a value.
+  a value. A first deploy that failed after creating the tenant's directory counts as deployed on the re-run, so then
+  only that tenant fails.
 - **Failure isolation.** Once deployed, each tenant runs alone: a secret problem, or an image that does not start or is
   not healthy within 300 s, fails only that tenant. The core, the other tenants and the later roles (monitoring, backup)
   still converge, and the play then fails at its end with `Tenants that failed to deploy: <name>…` (followed by the keys
@@ -155,8 +157,9 @@ client and group, backup lines and `tls-check` entries. No role or template is e
   directory, the core compose file or under `tenants/`, also once resolved on the server, so a symlink can reach neither
   those nor anything outside the edge root.
 
-**Retire one:** remove its registry entry (and its `edge_links` entry, manifest, pin lines and the step 4 test entries)
-in a PR and deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
+**Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
+`docs/versions.md` rows (rule 4) and its `bump-*` workflow, its runbook and its rows in `CLAUDE.md` and `README.md`, and
+the step 4 test entries; then deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
 `-f <its compose file>` when there is one, from a fixed working directory) for each directory under `/opt/edge/tenants/`
 whose name is not a registered tenant, then removes the directory. The directory's name always names the project,
 never the file's own `name:`. Its volumes stay, and so do its keys in `secrets/edge.sops.yaml` until you `sops unset`
