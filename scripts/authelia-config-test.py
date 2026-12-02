@@ -758,6 +758,11 @@ class TenantModel(unittest.TestCase):
         argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
         self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
 
+    def test_no_tenant_lifespan_renders_no_custom_key(self):  # Authelia's `custom` is an optional map, never null
+        empty = tenant_test_vars.with_model({**load_vars(), "edge_tenants": [], "edge_links": []})
+        lifespans = parse(render(vars=empty))["identity_providers"]["oidc"]["lifespans"]
+        self.assertEqual(lifespans, {"access_token": "1h", "refresh_token": "720h"})
+
     def test_the_hash_assert_covers_the_models_web_clients(self):
         key = "authelia_client_secret_ok_pbkdf2"
         self.assertIsNone(first_failure(stack_secrets(**{key: "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}), FV))

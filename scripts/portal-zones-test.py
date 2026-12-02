@@ -211,6 +211,14 @@ class TenantRoutes(unittest.TestCase):
         self.assertEqual(sum(1 for ln in self.public if " host " in ln), sum(1 for ln in site_block(
             render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) - real_routes + 2)
 
+    def test_the_webhooks_mcp_metadata_path_is_derived_from_its_route_path(self):  # RFC 9728, contract C1
+        route = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "webhooks-mcp" and r["name"] == "mcp")
+        self.assertEqual(route["path"], "/mcp")
+        lines = handle(self.real_public, f"webhooks-mcp.{V['public_zone']}")[1]
+        self.assertIn("@mcp path /mcp /.well-known/oauth-protected-resource/mcp", lines)
+        self.assertEqual([ln for ln in lines if "oauth-protected-resource" in ln],
+                         ["@mcp path /mcp /.well-known/oauth-protected-resource/mcp"])
+
     def test_two_public_routes_of_one_tenant_get_their_own_general_zone(self):  # EDGE-12
         def api(m):
             m["routes"]["api"] = {"service": "api", "port": 9210}

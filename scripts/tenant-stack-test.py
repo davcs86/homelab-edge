@@ -291,6 +291,10 @@ class RoleTasks(unittest.TestCase):
         for t in touching:
             self.assertIs(t.get("no_log"), True, t["name"])
 
+    def test_env_files_have_no_handler(self):  # EDGE-04: compose recreates the container on env_file content
+        self.assertNotIn("notify", task("Env files"))
+        self.assertFalse([t["name"] for t in role_tasks() if "notify" in t])
+
     def test_secret_problems_are_computed_hidden_and_shown_by_key(self):
         computed = task("Secret problems")
         self.assertIs(computed.get("no_log"), True)

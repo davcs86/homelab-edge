@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -552,6 +553,9 @@ class WebhooksMcp(RealModel):
         self.assertFalse({"webhooks_mcp", "webhooks_ingest"} & set(self.v["body_limits"]))
         self.assertNotIn("webhooks-mcp-portal", [s["name"] for s in self.v["edge_sites"]])
         self.assertNotIn("webhooks-mcp", [c["group"] for c in self.v["authelia_oidc_clients"]])
+
+    def test_the_retired_static_key_is_not_in_use(self):  # AUTH_MODE=oauth takes no MCP_AUTH_KEY (C4)
+        self.assertNotIn("webhooks_mcp_auth_key", secret_keys.used_keys(ROOT))
 
 
 class Happybabytracker(RealModel):

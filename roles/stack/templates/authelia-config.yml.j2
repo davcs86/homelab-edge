@@ -79,6 +79,7 @@ identity_providers:
     lifespans:
       access_token: 1h
       refresh_token: 720h
+{% if edge_tenant_model.lifespans %}
       custom:
 {% for name, lifespan in edge_tenant_model.lifespans.items() %}
         {{ name }}:
@@ -86,6 +87,7 @@ identity_providers:
           {{ key }}: {{ value }}
 {% endfor %}
 {% endfor %}
+{% endif %}
     claims_policies:
       web:
         id_token: [email, preferred_username]
