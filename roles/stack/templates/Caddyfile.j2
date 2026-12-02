@@ -317,6 +317,74 @@
 		respond "Not Found" 404
 	}
 {% endmacro %}
+{% macro tenant_upstream(r, general) %}
+{% if general or r.rate_limits %}
+	rate_limit {
+{% if general %}
+		zone {{ r.tenant }}_general {
+			key {remote_host}
+			window {{ ratelimit.general.window }}
+			events {{ ratelimit.general.events }}
+			ipv6_prefix 64
+		}
+{% endif %}
+{% for z in r.rate_limits %}
+		zone {{ z.zone }} {
+{% if z.methods or z.paths %}
+			match {
+{% if z.methods %}
+				method {{ z.methods | join(' ') }}
+{% endif %}
+{% if z.paths %}
+				path {{ z.paths | join(' ') }}
+{% endif %}
+			}
+{% endif %}
+			key {remote_host}
+			window {{ ratelimit[z.like].window }}
+			events {{ ratelimit[z.like].events }}
+			ipv6_prefix 64
+		}
+{% endfor %}
+	}
+{% endif %}
+{% if r.body_limit %}
+	request_body {
+		max_size {{ r.body_limit }}
+	}
+{% endif %}
+{% if r.kind == 'mcp' or r.strip_sso_cookie or r.flush %}
+	reverse_proxy 127.0.0.1:{{ r.host_port }} {
+{% if r.kind == 'mcp' or r.strip_sso_cookie %}
+		header_up Cookie "^(\s*authelia_session=[^;]*(;\s*|$))+|;\s*authelia_session=[^;]*" ""
+{% endif %}
+{% if r.flush %}
+		flush_interval -1
+{% endif %}
+	}
+{% else %}
+	reverse_proxy 127.0.0.1:{{ r.host_port }}
+{% endif %}
+{% endmacro %}
+{% macro tenant_route(r) %}
+{% set matcher = 'tenant_' ~ (r.tenant ~ '_' ~ r.name) | replace('-', '_') %}
+	@{{ matcher }} host {{ r.hostname }}
+	handle @{{ matcher }} {
+{% if r.zone == 'public' and r.staging_vm == 'deny' %}
+		import deny_staging_vm
+{% endif %}
+{% if r.kind == 'mcp' %}
+		@mcp path {{ r.path }} /.well-known/oauth-protected-resource{{ r.path }}
+		handle @mcp {
+{{ tenant_upstream(r, false) | indent(width='\t\t', first=true) }}		}
+		handle {
+			respond "Not Found" 404
+		}
+{% else %}
+{{ tenant_upstream(r, r.zone == 'public') | indent(width='\t', first=true) }}{% endif %}
+	}
+
+{% endmacro %}
 # One certificate for every `zone: public` entry of edge_sites; any other name under the zone is 404.
 *.{{ public_zone }} {
 	import acme public.{{ acme_zone }}
@@ -446,6 +514,8 @@
 		}
 	}
 
+{% for r in edge_tenant_model.routes if r.zone == 'public' %}
+{{ tenant_route(r) }}{% endfor %}
 {% for site in edge_sites if site.zone | default('') == 'public' %}
 	@site_{{ site.name | replace('-', '_') }} host {{ site.hostname }}
 	handle @site_{{ site.name | replace('-', '_') }} {
@@ -471,6 +541,8 @@
 		reverse_proxy 127.0.0.1:{{ webhooks_ingest_port }}
 	}
 
+{% for r in edge_tenant_model.routes if r.zone == 'private' and r.staging_vm == 'allow' %}
+{{ tenant_route(r) }}{% endfor %}
 	import deny_staging_vm
 
 	# Queries here carry recipient addresses, ntfy credentials and webhook tokens (and so do Referer and redirects).
@@ -513,6 +585,8 @@
 		reverse_proxy 127.0.0.1:{{ commsgun_enqueue_port }}
 	}
 
+{% for r in edge_tenant_model.routes if r.zone == 'private' and r.staging_vm == 'deny' %}
+{{ tenant_route(r) }}{% endfor %}
 	handle {
 		respond "Not Found" 404
 	}

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import secret_keys  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
@@ -54,7 +55,8 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
+V = tenant_test_vars.with_model(load_vars())
+FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 # trim_blocks as Ansible's template module; b64encode as Ansible's filter.
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
 ENV.filters["b64encode"] = lambda s: base64.b64encode(s.encode()).decode()
@@ -74,9 +76,9 @@ def fake_secrets():
     return s
 
 
-def render(s=None):
+def render(s=None, vars=None):
     secrets_ = {**SMTP_FAKE, **(fake_secrets() if s is None else s)}
-    return ENV.from_string(TEMPLATE.read_text()).render(**V, ansible_managed="test", edge_secrets=secrets_)
+    return ENV.from_string(TEMPLATE.read_text()).render(**(V if vars is None else vars), ansible_managed="test", edge_secrets=secrets_)
 
 
 def parse(text):
@@ -681,6 +683,37 @@ class DeployOrder(unittest.TestCase):
             self.assertTrue(fw(**V, _authelia_discovery={"rc": 0, "stdout": json.dumps({"issuer": bad})}), bad)
         self.assertTrue(fw(**V, _authelia_discovery={"rc": 22, "stdout": ""}))
         self.assertTrue(before(START, "The portal answers on its public name"))
+
+
+class TenantModel(unittest.TestCase):
+    """Clients, groups, lifespans and links from the tenant model, rendered with the fixture registry."""
+
+    def test_fixture_client_and_group_are_rendered(self):
+        s = fake_secrets() | {"authelia_client_secret_ok_pbkdf2": "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}
+        oidc = parse(render(s, FV))["identity_providers"]["oidc"]
+        clients = {c["client_id"]: c for c in oidc["clients"]}
+        self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, CLIENTS)
+        self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude"})
+        origin = f"https://ok.{FV['public_zone']}"
+        self.assertEqual(clients["ok"], {**CLIENTS["commsgun"], "client_id": "ok", "authorization_policy": "ok",
+                                         "client_secret": s["authelia_client_secret_ok_pbkdf2"], "redirect_uris": [f"{origin}/auth/callback"]})
+        self.assertEqual(clients["ok-mcp-claude"], {**CLIENTS["webhooks-mcp-claude"], "client_id": "ok-mcp-claude",
+                                                    "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
+                                                    "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
+        self.assertEqual(oidc["lifespans"]["custom"], {**OIDC["lifespans"]["custom"], "ok-mcp-claude": {"access_token": "5m"}})
+        self.assertEqual(oidc["authorization_policies"], {**OIDC["authorization_policies"], **{
+            g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
+        argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
+        argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
+        self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
+
+    def test_fixture_link_network_is_joined_by_its_core_service(self):
+        compose = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**FV, ansible_managed="test"))
+        self.assertEqual(compose["services"]["authelia"]["networks"], ["authelia", "authelia-smtp", "core-smtp"])
+        self.assertEqual({k: v for k, v in compose["services"].items() if k != "authelia"}, {k: v for k, v in S.items() if k != "authelia"})
+        # The core project owns it, so Docker names it edge_core-smtp, the name the tenant declares external.
+        self.assertEqual(compose["networks"], {**COMPOSE["networks"], "core-smtp": {
+            "ipam": {"config": [{"subnet": "172.16.201.48/28", "ip_range": "172.16.201.48/29"}]}}})
 
 
 if __name__ == "__main__":

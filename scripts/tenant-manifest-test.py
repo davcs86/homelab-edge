@@ -3,6 +3,7 @@
 ports, references, and the env values render() writes."""
 import copy
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -14,8 +15,10 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tenant_model  # noqa: E402
 
+ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "tenant-fixtures"
 PLATFORM = {
+    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170,
     "public_zone": "public.example.com",
     "private_zone": "private.example.com",
     "authelia_public_hostname": "auth.public.example.com",
@@ -190,6 +193,34 @@ class Refusals(unittest.TestCase):
             v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = 9312
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: host port 9312 .* ok\b"):
             build_with(registry_edit=port)
+
+    def test_a_host_port_the_core_binds_is_refused(self):
+        for port, owner in ((8080, "headscale"), (9090, "headscale"), (2586, "ntfy"), (2019, "caddy"), (8081, "gatus_port"),
+                            (9091, "authelia_port"), (17170, "lldap_ui_port")):
+            def edit(v, port=port):
+                v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = port
+            with self.subTest(port), self.assertRaisesRegex(tenant_model.TenantError,
+                                                            rf"^ok-files: host port {port} is bound by the core \({owner}"):
+                build_with(registry_edit=edit)
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^registry: .*lldap_ui_port"):
+            build_with(registry_edit=lambda v: v.pop("lldap_ui_port"))
+
+    def test_the_core_port_list_covers_what_the_core_compose_file_publishes(self):
+        text = (ROOT / "roles/stack/templates/compose.yml.j2").read_text()
+        literals = {int(p) for p in re.findall(r'"127\.0\.0\.1:(\d+):', text)}
+        self.assertEqual(literals, {8080, 9090, 2586})
+        self.assertLessEqual(literals | {2019}, set(tenant_model.CORE_HOST_PORTS))
+        by_var = set(re.findall(r'"127\.0\.0\.1:\{\{ (\w+) \}\}:', text))
+        hand_wired = {v for v in by_var if v.startswith(("webhooks_", "commsgun_", "happybabytracker_"))}  # freed as each migrates
+        self.assertLessEqual(by_var - hand_wired, set(tenant_model.CORE_PORT_VARS))
+        self.assertNotIn("app_ui_port", tenant_model.CORE_PORT_VARS)  # upstreams on other machines
+        self.assertNotIn("app_agent_port", tenant_model.CORE_PORT_VARS)
+
+    def test_only_a_core_service_that_can_join_a_link_is_bound(self):
+        def other(v):
+            v["edge_links"][0]["core_service"] = "lldap"
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^link core-smtp: core service lldap cannot join a link"):
+            build_with(registry_edit=other)
 
     def test_subnet_outside_the_range_is_refused(self):
         def outside(v):

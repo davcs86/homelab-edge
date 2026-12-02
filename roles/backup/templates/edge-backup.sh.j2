@@ -27,7 +27,7 @@ cp {{ edge_root }}/headscale/config.yaml {{ edge_root }}/headscale/policy.hujson
 # As the app's uid with no capabilities: a root sqlite3 would create -wal/-shm the app (uid 10001) cannot open.
 # uid 10001 cannot traverse Docker's 0710/0701 dirs, so it reaches _data through a private bind mount.
 snapshot_as_app() {
-  local src_dir="$vol_root/edge_$1/_data"
+  local src_dir="$vol_root/$1/_data"
   test -f "$src_dir/$2" || { echo "$3 database missing: $src_dir/$2" >&2; exit 1; }
   # shellcheck disable=SC2016  # $1-$4 expand in the inner sh
   unshare --mount --propagation private -- sh -c 'mount --bind "$1" "$2" && exec setpriv --reuid=10001 --regid=10001 --clear-groups sqlite3 "$2/$4" ".backup '\''$3/$4'\''"' sh "$src_dir" "$mnt" "$snap" "$2"
@@ -35,12 +35,15 @@ snapshot_as_app() {
   mkdir -p "$work/$3"
   mv "$snap/$2" "$work/$3/"
 }
-snapshot_as_app happybabytracker-data happybabytracker.db happybabytracker
-snapshot_as_app authelia-data db.sqlite3 authelia
-snapshot_as_app lldap-data users.db lldap
-snapshot_as_app commsgun-data commsgun.db commsgun
+snapshot_as_app edge_happybabytracker-data happybabytracker.db happybabytracker
+snapshot_as_app edge_authelia-data db.sqlite3 authelia
+snapshot_as_app edge_lldap-data users.db lldap
+snapshot_as_app edge_commsgun-data commsgun.db commsgun
+{% for b in edge_tenant_model.backups %}
+snapshot_as_app {{ b.volume }} {{ b.file }} {{ b.tenant }}
+{% endfor %}
 
-( cd "$work" && find headscale happybabytracker authelia lldap commsgun -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )
+( cd "$work" && find headscale happybabytracker authelia lldap commsgun{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %} {{ t }}{% endfor %} -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )
 tar -C "$work" -cf - . | age -R /etc/edge-backup/recipients.txt -o "$archive.partial"
 mv "$archive.partial" "$archive"
 sha256sum "$archive" | sed "s#$out_dir/##" > "$archive.sha256"

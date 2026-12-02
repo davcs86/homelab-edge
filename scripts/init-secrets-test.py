@@ -21,6 +21,8 @@ SCRIPT = ROOT / "scripts/init_secrets.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import secret_keys  # noqa: E402
+import tenant_model  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
@@ -425,6 +427,67 @@ class SmtpTls(unittest.TestCase):
 
     def test_the_full_generator_writes_the_smtp_tls_set(self):
         self.assertIn("**smtp_tls_pki()", SCRIPT.read_text())
+
+
+FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+                                            tenant_test_vars.FIXTURE_REGISTRY)["edge_tenant_model"]
+FIXTURE_TLS = [f"ok_files_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS]
+FIXTURE_GENERATED = ["ok_internal_api_token", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]
+
+
+class TenantSecrets(unittest.TestCase):
+    """fill_missing with the fixture registry's tenants added to the core's keys."""
+
+    def held(self):
+        return {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
+
+    def fill(self, held):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)):
+            return fill_in_memory(held)
+
+    def refused(self, held):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)), \
+                mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(held).encode()), \
+                mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
+            init_secrets.fill_missing("unused.sops.yaml")
+        enc.assert_not_called()
+        return str(e.exception.code)
+
+    def test_fixture_generated_secret_is_filled(self):
+        held = self.held()
+        written = self.fill(held)
+        self.assertEqual({k: written[k] for k in held}, held)
+        self.assertEqual(set(written) - set(held), {*FIXTURE_GENERATED, *FIXTURE_TLS})
+        self.assertRegex(written["ok_internal_api_token"], r"^[A-Za-z0-9_-]{48}$")
+        self.assertRegex(written["ok_files_app_key_a"], r"^[A-Za-z0-9_-]{36}$")
+        m = PBKDF2.match(written["authelia_client_secret_ok_pbkdf2"])
+        self.assertEqual(hashlib.pbkdf2_hmac("sha512", written["authelia_client_secret_ok"].encode(), adapted_b64decode(m[1]), 310000,
+                                             dklen=64), adapted_b64decode(m[2]))
+        owner = {"ok_admin_login", "ok_files_senders"}
+        self.assertTrue(owner.isdisjoint(written))
+        self.assertLessEqual(owner, set(init_secrets.key_sets(FIXTURE_MODEL)["HAND_KEYS"]))
+        old = {"ok_internal_api_token": "tok-OLD"}
+        again = self.fill({**held, **old})
+        self.assertEqual(again["ok_internal_api_token"], "tok-OLD")  # never replaced
+        self.assertEqual(self.fill({**held, **{k: written[k] for k in set(written) - set(held)}}), {})
+        msg = self.refused({**held, "authelia_client_secret_ok": "plain-OLD"})
+        self.assertIn("authelia_client_secret_ok", msg)
+        self.assertNotIn("OLD", msg)
+
+    def test_fixture_tls_set_is_created_whole(self):
+        written = self.fill(self.held())
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "ca.crt").write_text(written["ok_files_smtp_tls_ca_crt"])
+        (d / "server.crt").write_text(written["ok_files_smtp_tls_server_crt"])
+        v = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "smtp.ok-files.invalid",
+                            "-purpose", "sslserver", str(d / "server.crt")], capture_output=True, text=True)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        for k in FIXTURE_TLS:
+            with self.subTest(k):
+                msg = self.refused({**self.held(), **{o: PEM for o in FIXTURE_TLS if o != k}})
+                self.assertIn("only part of the set", msg)
+                self.assertNotIn("BEGIN", msg)
 
 
 if __name__ == "__main__":

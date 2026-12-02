@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin  # noqa: E402
+import tenant_test_vars  # noqa: E402
 
 
 def load_vars():
@@ -34,7 +35,7 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
+V = tenant_test_vars.with_model(load_vars())
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, loader=jinja2.FileSystemLoader(ROOT / "roles/stack/templates"))
 ENV.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
 TRICKY = "O'Brien \"Ops\" $HOME #1 <ops@example.com>"  # quote, double quotes, $ and # must survive the env file

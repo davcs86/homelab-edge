@@ -9,6 +9,8 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import tenant_test_vars
+
 ROOT = Path(__file__).resolve().parent.parent
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 
@@ -27,15 +29,40 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
-TEXT = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
-    (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()).render(**V, ansible_managed="test")
+def render(vars):
+    return jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
+        (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()).render(**vars, ansible_managed="test")
+
+
+V = tenant_test_vars.with_model(load_vars())
+TEXT = render(V)
 CONFIG = yaml.safe_load(TEXT)
 ENDPOINTS = {e["name"]: e for e in CONFIG["endpoints"]}
 EXTERNAL = {e["name"]: e for e in CONFIG["external-endpoints"]}
 
 
 class Gatus(unittest.TestCase):
+    def test_fixture_probe_is_rendered(self):
+        fv = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
+        text = render(fv)
+        self.assertEqual(text.count("<<:"), TEXT.count("<<:"))  # expanded in full, no anchors across the loop
+        cfg = yaml.safe_load(text)
+        got = {e["name"]: e for e in cfg["endpoints"]}
+        self.assertEqual(set(got) - set(ENDPOINTS), {"ok-ui-public", "ok-api-public", "ok-mcp-portal-requires-auth",
+                                                     "ok-mcp-ingest-private", "ok-files-backlog", "ok-files-smtp"})
+        self.assertEqual({k: v for k, v in got.items() if k in ENDPOINTS}, ENDPOINTS)
+        self.assertEqual(cfg["external-endpoints"], CONFIG["external-endpoints"])
+        pz, vz = fv["public_zone"], fv["private_zone"]
+        # Each is the hand-written probe of the same kind but for its name and URL.
+        for name, url, like in (("ok-ui-public", f"https://ok.{pz}/healthz", "happybabytracker-ui-public"),
+                                ("ok-api-public", f"https://ok.{pz}/healthz/api", "happybabytracker-api-public"),
+                                ("ok-mcp-portal-requires-auth", f"https://ok-mcp.{pz}/mcp", "webhooks-mcp-portal-requires-auth"),
+                                ("ok-mcp-ingest-private", f"https://hooks.{vz}/healthz", "webhooks-ingest-private"),
+                                ("ok-files-backlog", f"https://files.{vz}/healthz/backlog", "commsgun-backlog"),
+                                ("ok-files-smtp", "starttls://172.16.201.58:9203", "commsgun-smtp")):
+            with self.subTest(name):
+                self.assertEqual(got[name], {**ENDPOINTS[like], "name": name, "url": url})
+
     def test_keys_are_unique_across_polled_and_pushed_endpoints(self):
         keys = [f"{e['group']}_{e['name']}" for e in CONFIG["endpoints"] + CONFIG["external-endpoints"]]
         self.assertEqual(len(keys), len(set(keys)), keys)

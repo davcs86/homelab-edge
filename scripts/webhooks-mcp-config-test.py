@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import secret_keys  # noqa: E402
+import tenant_test_vars  # noqa: E402
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 ENV_TASK, ASSERT_TASK = "Webhooks-mcp secrets", "Webhooks-mcp auth mode is one of the contract's three values"
 
@@ -32,7 +33,7 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
+V = tenant_test_vars.with_model(load_vars())
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, loader=jinja2.FileSystemLoader(ROOT / "roles/stack/templates"))
 ENV.filters["to_json"] = json.dumps  # Ansible's filter
 TASKS = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())

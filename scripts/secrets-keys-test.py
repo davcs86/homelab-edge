@@ -69,6 +69,7 @@ class Extraction(unittest.TestCase):
     def test_tenant_keys_are_counted(self):
         fixtures = Path(__file__).resolve().parent / "tenant-fixtures"
         platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
+                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n")
         d = tree({"inventories/prod/group_vars/all/platform.yml": platform,
                   "inventories/prod/group_vars/all/tenants.yml": (fixtures / "registry.yml").read_text(),

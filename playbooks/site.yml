@@ -20,6 +20,7 @@
           {{ dict(_pins | zip(query('ansible.builtin.vars', *_pins)))
              | combine({'public_zone': public_zone, 'private_zone': private_zone, 'ratelimit': ratelimit,
                         'authelia_public_hostname': authelia_public_hostname,
+                        'gatus_port': gatus_port, 'authelia_port': authelia_port, 'lldap_ui_port': lldap_ui_port,
                         'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}
       no_log: false
   roles:

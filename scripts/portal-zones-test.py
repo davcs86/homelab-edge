@@ -7,6 +7,8 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import tenant_test_vars
+
 ROOT = Path(__file__).resolve().parent.parent
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 
@@ -25,11 +27,13 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
+V = tenant_test_vars.with_model(load_vars())
+FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 
 
-def render(path):
-    return jinja2.Environment(undefined=jinja2.StrictUndefined).from_string((ROOT / path).read_text()).render(**V, ansible_managed="test")
+def render(path, vars=None):
+    return jinja2.Environment(undefined=jinja2.StrictUndefined).from_string((ROOT / path).read_text()).render(
+        **(V if vars is None else vars), ansible_managed="test")
 
 
 def resolved_sites():
@@ -155,6 +159,65 @@ class PortalZones(unittest.TestCase):
                     text = f.read_text(errors="ignore")
                     self.assertNotIn("commsgun_ui_private_hostname", text, f)
                     self.assertNotIn("happybabytracker_ui_private_hostname", text, f)
+
+
+def site_block(text, header):
+    """The lines of the site block that starts with `header {`."""
+    lines = text.splitlines()
+    start = lines.index(header + " {")
+    end = lines.index("}", start)
+    return lines[start + 1:end]
+
+
+def handle(block, host):
+    """(position of the host matcher, the stripped non-comment lines of its handle) in a site block."""
+    at = next(i for i, ln in enumerate(block) if re.fullmatch(rf"\t@\S+ host {re.escape(host)}", ln))
+    name = block[at].split()[0]
+    first = block.index(f"\thandle {name} {{", at)
+    last = block.index("\t}", first)
+    return at, [ln.strip() for ln in block[first + 1:last] if ln.strip() and not ln.strip().startswith("#")]
+
+
+class TenantRoutes(unittest.TestCase):
+    """Routes from the tenant model, rendered with the fixture registry beside the hand-wired tenants."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = render("roles/stack/templates/Caddyfile.j2", {**FV, "edge_sites": resolved_sites()})
+        cls.public = site_block(text, f"*.{FV['public_zone']}")
+        cls.private = site_block(text, f"*.{FV['private_zone']}")
+
+    def same(self, got, hand, *pairs):
+        for old, new in pairs:
+            hand = [ln.replace(old, new) for ln in hand]
+        self.assertEqual(got, hand)
+
+    def test_fixture_route_renders_a_handle(self):
+        pz, vz = FV["public_zone"], FV["private_zone"]
+        _, ui = handle(self.public, f"ok.{pz}")
+        self.same(ui, handle(self.public, FV["commsgun_ui_public_hostname"])[1],
+                  ("commsgun_", "ok_"), (f":{FV['commsgun_ui_port']}", ":9312"))
+        _, mcp = handle(self.public, f"ok-mcp.{pz}")
+        self.same(mcp, handle(self.public, FV["webhooks_mcp_public_hostname"])[1],
+                  ("webhooks-mcp-portal_webhooks_mcp", "ok-mcp_mcp"), (f":{FV['webhooks_mcp_port']}", ":9300"))
+        deny = self.private.index("\timport deny_staging_vm")
+        at, hooks = handle(self.private, f"hooks.{vz}")
+        self.assertLess(at, deny)  # staging_vm: allow
+        self.same(hooks, handle(self.private, FV["webhooks_ingest_private_hostname"])[1], (f":{FV['webhooks_ingest_port']}", ":9301"))
+        at, files = handle(self.private, f"files.{vz}")
+        self.assertGreater(at, deny)
+        self.same(files, handle(self.private, FV["commsgun_enqueue_private_hostname"])[1], (f":{FV['commsgun_enqueue_port']}", ":9302"))
+        for lines in (ui, mcp, hooks, files):  # EDGE-02
+            self.assertFalse([ln for ln in lines if "trusted_proxies" in ln or "X-Forwarded" in ln])
+        self.assertEqual(sum(1 for ln in self.public if " host " in ln), sum(1 for ln in site_block(
+            render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) + 2)
+
+    def test_fixture_private_names_get_a_record(self):
+        names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
+        expr = names.strip().removeprefix("{{").removesuffix("}}")
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        real, fixture = env.compile_expression(expr)(**V), env.compile_expression(expr)(**FV)
+        self.assertEqual(fixture, real + [f"hooks.{FV['private_zone']}", f"files.{FV['private_zone']}"])
 
 
 # Service names under the machine zone. Empty since the *.ts services were retired; it must stay empty.

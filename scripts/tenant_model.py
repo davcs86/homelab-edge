@@ -22,6 +22,11 @@ TLS_MEMBERS = ("ca_crt", "ca_key", "server_crt", "server_key")
 ENV_FORBIDDEN = ("'", "\\", "\r", "\n")
 REF = re.compile(r"\$\{([^}]*)\}")
 MAX_DEPTH = 10
+# Host ports the core binds: its compose file's literal publishes and Caddy's admin API, plus the inventory's core ports.
+CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "caddy"}
+CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
+# A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
+LINK_CORE_SERVICES = ("authelia",)
 
 
 class TenantError(Exception):
@@ -340,7 +345,14 @@ def _check_references(tenant: dict, setting_decl: dict) -> None:
                     raise TenantError(tenant["name"], f"services.{s['key']}.env.{var}: when names {v['when']}, not a boolean setting")
 
 
-def _check_collisions(built: list[dict], links: list[dict]) -> None:
+def _core_ports(vars: dict) -> dict:
+    missing = [n for n in CORE_PORT_VARS if n not in vars]
+    if missing:
+        raise TenantError("registry", f"core port variables missing: {', '.join(missing)}")
+    return {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}
+
+
+def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
     networks = []
     for label, subnet in [(b["tenant"]["name"], b["tenant"]["subnet"]) for b in built] + [(f"link {lk['name']}", lk["subnet"]) for lk in links]:
         net = ipaddress.ip_network(subnet)
@@ -361,6 +373,8 @@ def _check_collisions(built: list[dict], links: list[dict]) -> None:
                 raise TenantError(name, f"rate-limit zone {zone} is already used by {zones[zone]}")
             zones[zone] = name
         for r in b["routes"]:
+            if r["host_port"] in core_ports:
+                raise TenantError(name, f"host port {r['host_port']} is bound by the core ({core_ports[r['host_port']]})")
             if r["host_port"] in ports:
                 raise TenantError(name, f"host port {r['host_port']} is already used by {ports[r['host_port']]}")
             ports[r["host_port"]] = name
@@ -375,6 +389,7 @@ def build(vars: dict, root: Path) -> dict:
     names = [e["name"] for e in registry["edge_tenants"]]
     if len(set(names)) != len(names):
         raise TenantError("registry", "a tenant name repeats")
+    core_ports = _core_ports(vars) if registry["edge_tenants"] else {}
 
     links_by_tenant = {}
     for lk in registry["edge_links"]:
@@ -383,12 +398,14 @@ def build(vars: dict, root: Path) -> dict:
         _upper_half(label, "link", lk["address"], subnet)
         if lk["tenant"] not in names:
             raise TenantError(label, f"tenant {lk['tenant']} is not in the registry")
+        if lk["core_service"] not in LINK_CORE_SERVICES:
+            raise TenantError(label, f"core service {lk['core_service']} cannot join a link (only {', '.join(LINK_CORE_SERVICES)})")
         if lk["provides"] in links_by_tenant.setdefault(lk["tenant"], {}):
             raise TenantError(label, f"{lk['tenant']} provides.{lk['provides']} is already bound")
         links_by_tenant[lk["tenant"]][lk["provides"]] = lk
 
     built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
-    _check_collisions(built, registry["edge_links"])
+    _check_collisions(built, registry["edge_links"], core_ports)
 
     model_links = []
     for lk in registry["edge_links"]:

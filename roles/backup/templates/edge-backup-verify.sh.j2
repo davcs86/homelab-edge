@@ -17,6 +17,9 @@ sqlite3 "$work/happybabytracker/happybabytracker.db" 'PRAGMA integrity_check;' |
 sqlite3 "$work/authelia/db.sqlite3" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL authelia database integrity"; exit 1; }
 sqlite3 "$work/lldap/users.db" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL lldap database integrity"; exit 1; }
 sqlite3 "$work/commsgun/commsgun.db" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL commsgun database integrity"; exit 1; }
+{% for b in edge_tenant_model.backups %}
+sqlite3 "$work/{{ b.tenant }}/{{ b.file }}" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL {{ b.tenant }} database integrity"; exit 1; }
+{% endfor %}
 
 mkdir -p "$work/etc" "$work/lib" "$work/run"
 cp "$work/headscale/config.yaml" "$work/headscale/policy.hujson" "$work/headscale/extra-records.json" "$work/etc/"
@@ -44,6 +47,9 @@ echo "happybabytracker database: integrity ok"
 echo "authelia database: integrity ok"
 echo "lldap database: integrity ok"
 echo "commsgun database: integrity ok"
+{% for b in edge_tenant_model.backups %}
+echo "{{ b.tenant }} database: integrity ok"
+{% endfor %}
 # Ephemeral nodes may come and go between backup and drill; persistent nodes must all be present.
 missing="$(comm -13 <(tr , '\n' <<<"$restored" | sort) <(docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json | jq -r '.[] | select(.pre_auth_key.ephemeral != true) | .given_name' | sort))"
 [ -z "$missing" ] || { echo "FAIL persistent nodes missing from backup: $missing"; exit 1; }

@@ -13,16 +13,18 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import tenant_test_vars
+
 ROOT = Path(__file__).resolve().parent.parent
 VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 APP_UID = 10001
 AS_APP = f"setpriv --reuid={APP_UID} --regid={APP_UID} --clear-groups"
 AS_APP_NO_GROUPS = AS_APP.split()
 AS_APP_GROUP_ZERO = ["setpriv", f"--reuid={APP_UID}", f"--regid={APP_UID}", "--groups=0"]
-SRC_DIR = "$vol_root/edge_$1/_data"
-# (volume, database file, archive dir): each snapshotted as uid 10001 by snapshot_as_app.
-DATABASES = [("happybabytracker-data", "happybabytracker.db", "happybabytracker"), ("authelia-data", "db.sqlite3", "authelia"),
-             ("lldap-data", "users.db", "lldap"), ("commsgun-data", "commsgun.db", "commsgun")]
+SRC_DIR = "$vol_root/$1/_data"
+# (Docker volume, database file, archive dir): each snapshotted as uid 10001 by snapshot_as_app.
+DATABASES = [("edge_happybabytracker-data", "happybabytracker.db", "happybabytracker"), ("edge_authelia-data", "db.sqlite3", "authelia"),
+             ("edge_lldap-data", "users.db", "lldap"), ("edge_commsgun-data", "commsgun.db", "commsgun")]
 SNAPSHOT_FN = [
     "snapshot_as_app() {",
     f'local src_dir="{SRC_DIR}"',
@@ -51,12 +53,12 @@ def load_vars():
     return resolved
 
 
-V = load_vars()
+V = tenant_test_vars.with_model(load_vars())
 J = jinja2.Environment(undefined=jinja2.StrictUndefined)
 
 
-def render(text):
-    return J.from_string(text).render(**V, ansible_managed="test")
+def render(text, vars=None):
+    return J.from_string(text).render(**(V if vars is None else vars), ansible_managed="test")
 
 
 BACKUP_RAW = (ROOT / "roles/backup/templates/edge-backup.sh.j2").read_text()
@@ -103,7 +105,7 @@ class Structure(unittest.TestCase):
         for vol, _, d in DATABASES:
             with self.subTest(d):
                 for ln in ls:
-                    if re.search(r"(^| )sqlite3 ", ln) and ("$src_dir" in ln or f"edge_{vol}" in ln):
+                    if re.search(r"(^| )sqlite3 ", ln) and ("$src_dir" in ln or vol in ln):
                         self.assertIn(AS_APP + " sqlite3 ", ln)
                 self.assertNotIn("docker", " ".join(ln for ln in ls if d in ln and "vol_root" not in ln))
         for gone in ("--groups=0", "dac_read_search", "caps"):
@@ -204,6 +206,25 @@ class Structure(unittest.TestCase):
         self.assertEqual(V["heartbeat_backup_interval"], "14h")
         self.assertTrue(13 <= hours(ext[0]["heartbeat"]["interval"]) <= 24, ext[0]["heartbeat"])
 
+    def test_fixture_backup_line_is_rendered(self):
+        fv = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
+        fixture = [("edge_ok-data", "ok.db", "ok"), ("ok-files_data", "ok-files.db", "ok-files")]
+        ls = lines(render(BACKUP_RAW, fv))
+        calls = [ln for ln in ls if ln.startswith("snapshot_as_app ")]
+        self.assertEqual(calls, [f"snapshot_as_app {v} {f} {d}" for v, f, d in DATABASES + fixture])
+        manifest = next(ln for ln in ls if "MANIFEST.sha256" in ln)
+        self.assertIn("find headscale " + " ".join(d for _, _, d in DATABASES + fixture) + " -type f", manifest)
+        verify = lines(render((ROOT / "roles/backup/templates/edge-backup-verify.sh.j2").read_text(), fv))
+        for _, db, d in fixture:
+            with self.subTest(d):
+                self.assertIn(f"sqlite3 \"$work/{d}/{db}\" 'PRAGMA integrity_check;' | grep -qx ok "
+                              f"|| {{ echo \"FAIL {d} database integrity\"; exit 1; }}", verify)
+                self.assertEqual(verify.count(f'echo "{d} database: integrity ok"'), 1)
+        for name, item in ((i["name"], i) for i in UNITS_TASK["loop"]):
+            desc = next(ln for ln in lines(render(item["content"], fv)) if ln.startswith("Description="))
+            self.assertEqual(desc, next(ln for ln in lines(UNITS[name]) if ln.startswith("Description=")).replace(
+                "lldap and commsgun", "lldap, ok, ok-files and commsgun"), name)
+
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], r"^backup\.ts\.\S+ ssh-ed25519 [A-Za-z0-9+/]{40,}$")
         self.assertIn("-o StrictHostKeyChecking={{ 'yes' if backup_host_known_hosts | default('') else 'accept-new' }}",
@@ -277,7 +298,7 @@ class Snapshot(unittest.TestCase):
         self.appdata.mkdir(mode=0o755)
         self.app([sys.executable, "-I", "-c", CREATE])
         # A second database whose file name differs from its dir, so one run calls snapshot_as_app twice.
-        self.auth = self.volumes / f"edge_{DATABASES[1][0]}/_data"
+        self.auth = self.volumes / f"{DATABASES[1][0]}/_data"
         self.auth.mkdir(parents=True)
         os.chmod(self.auth.parent, 0o701)
         subprocess.run(["sqlite3", str(self.auth / DATABASES[1][1]), "CREATE TABLE s (k TEXT); INSERT INTO s VALUES ('a');"],
