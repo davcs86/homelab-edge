@@ -375,6 +375,51 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(tenant_model.secret_problems(ok_files, SECRETS, VARS), [problem])
                 self.assertNotIn(SECRETS["ok_files_app_key_a"], problem)
 
+    def test_a_pattern_is_bounded_and_has_no_repeated_group_that_repeats(self):
+        """Python's re backtracks: a repeated group holding a repeat or an alternation grows exponentially with the
+        value, so such a pattern is refused, as is one longer than the cap."""
+        def setting(p):
+            return lambda m: m["settings"].update(mode={"type": "string", "pattern": p})
+
+        def secret(p):
+            return lambda m: m["secrets"]["admin_username"].update(pattern=p)
+
+        def declared(p):
+            return lambda m: m["settings"]["config"]["schema"]["properties"]["apps"].update(items={"type": "string", "pattern": p})
+        nested = ("^(a+)+$", "(a|aa)*b", "^(a*)*$", "^(\\w+\\s?)+$", "(a{2,})+", "(?:a+){2,}", "((ab)*c)+", "(a|b){2,5}x", "([a-z]+-?)*$")
+        for p in nested:
+            for name, edit, where in (("ok", setting, "settings.mode"), ("ok", secret, "secrets.admin_username"),
+                                      ("ok-files", declared, "settings.config.schema.properties.apps.items")):
+                with self.subTest(p=p, where=where), self.assertRaisesRegex(
+                        tenant_model.TenantError, rf"^{name}: {re.escape(where)}\.pattern: .*a repeated group holds a repeat or an alternation"):
+                    build_with(name, manifest_edit=edit(p))
+        for p in ("^(ab)+$", "^a+(b|c)$", "^(a|b)?$", "^(a+)?$", "^(a+){1}$", "^[(]a+[)]+$", "^\\(a+\\)+$", "^(a)(b+)$",
+                  "^([^<>@\\s]+@[^<>@\\s]+|[^\\r\\n]*<[^<>@\\s]+@[^<>@\\s]+>)$", "^[A-Za-z0-9_-]{43}$"):
+            with self.subTest(accepted=p):
+                build_with(manifest_edit=secret(p))  # an owner secret's pattern: no value is needed to build
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: settings\.mode\.pattern: .*longer than {tenant_model.MAX_PATTERN_LENGTH}"):
+            build_with(manifest_edit=setting("a" * (tenant_model.MAX_PATTERN_LENGTH + 1)))
+        build_with(manifest_edit=secret("a" * tenant_model.MAX_PATTERN_LENGTH))
+
+    def test_a_value_longer_than_the_cap_is_not_run_against_a_pattern(self):
+        cap = tenant_model.MAX_CHECKED_LENGTH
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "a" * (cap + 1)}, VARS),
+                         [f"secret ok_admin_login is longer than {cap} characters, the most a pattern is checked against"])
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "a" * 32}, VARS), [])
+
+        def mode(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^a+$"}
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: setting mode is longer than {cap} characters"):
+            build_with(manifest_edit=mode, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="a" * (cap + 1)))
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": "^.+$"}}}
+        ok_files = next(t for t in build_with("ok-files", manifest_edit=key_pattern)["tenants"] if t["name"] == "ok-files")
+        self.assertEqual(tenant_model.secret_problems(ok_files, {**SECRETS, "ok_files_app_key_a": "k" * (cap + 1)}, VARS),
+                         ["setting config does not match its schema at apps.0.key (pattern)"])
+        self.assertEqual(tenant_model.secret_problems(ok_files, SECRETS, VARS), [])
+
     def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
         def edit(m):
             m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}

@@ -37,6 +37,9 @@ CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 LINK_CORE_SERVICES = ("authelia",)
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+# Python's re backtracks, so a manifest pattern and the value it runs on are bounded (see _repeated_group_repeats).
+MAX_PATTERN_LENGTH = 256
+MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
 LLDAP_GROUP_NAME_MAX = 255
 
@@ -68,9 +71,55 @@ def python_pattern(pattern: str) -> str:
     return "".join(out)
 
 
+def _repeat_at(pattern: str, i: int) -> bool:
+    """Whether a quantifier that may repeat more than once starts at pattern[i] (`?` and `{0,1}`-like ones do not)."""
+    if pattern[i:i + 1] in ("*", "+"):
+        return True
+    m = re.match(r"\{(\d+)(,(\d*))?\}", pattern[i:])
+    return bool(m) and (m.group(2) is not None and (m.group(3) == "" or int(m.group(3)) > 1) or int(m.group(1)) > 1)
+
+
+def _repeated_group_repeats(pattern: str) -> bool:
+    """Whether a group that repeats holds a repeat or an alternation (`(a+)+`, `(a|aa)*`): the shapes whose backtracking
+    grows exponentially with the value. Overlapping repeats side by side (`a*a*a*$`) grow polynomially and pass."""
+    stack, i, in_class = [False], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = not pattern.startswith("[]", i)  # ECMA-262's empty class ends at once
+            i += 1 if in_class else 2
+            continue
+        elif c == "(":
+            stack.append(False)
+        elif c == ")" and len(stack) > 1:
+            inner, repeats = stack.pop(), _repeat_at(pattern, i + 1)
+            if inner and repeats:
+                return True
+            stack[-1] = stack[-1] or inner or repeats
+        elif c == "|" or _repeat_at(pattern, i):
+            stack[-1] = True
+        i += 1
+    return False
+
+
+def _pattern_problem(pattern: str, value: str) -> str | None:
+    if len(value) > MAX_CHECKED_LENGTH:
+        return f"is longer than {MAX_CHECKED_LENGTH} characters, the most a pattern is checked against"
+    return None if re.search(python_pattern(pattern), value) else "does not match its pattern"
+
+
 def _pattern(validator, pattern, instance, schema):
-    if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
-        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+    if validator.is_type(instance, "string"):
+        problem = _pattern_problem(pattern, instance)
+        if problem and len(instance) > MAX_CHECKED_LENGTH:
+            yield ValidationError(f"a string of {len(instance)} characters {problem}")
+        elif problem:
+            yield ValidationError(f"{instance!r} does not match {pattern!r}")
 
 
 # Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
@@ -229,6 +278,10 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     manifest = yaml.safe_load((root / entry["manifest"]).read_text())
     _validate("tenant-manifest.schema.json", manifest, name)
     for where, pattern in _patterns(manifest, ""):
+        if len(pattern) > MAX_PATTERN_LENGTH:
+            raise fail(f"{where}: a pattern of {len(pattern)} characters is longer than {MAX_PATTERN_LENGTH}")
+        if _repeated_group_repeats(pattern):
+            raise fail(f"{where}: {pattern!r}: a repeated group holds a repeat or an alternation (exponential backtracking)")
         try:
             re.compile(python_pattern(pattern))
         except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
@@ -301,8 +354,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         if decl["type"] == "string" and not REF.search(value):
             if "enum" in decl and value not in decl["enum"]:
                 raise fail(f"setting {sname} is not one of {decl['enum']}")
-            if "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
-                raise fail(f"setting {sname} does not match its pattern")
+            problem = _pattern_problem(decl["pattern"], value) if "pattern" in decl else None
+            if problem:
+                raise fail(f"setting {sname} {problem}")
         settings[sname] = value
 
     services_decl = manifest["services"]
@@ -799,8 +853,8 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 yield f"secret {key} is not a PEM"
             elif len(value) < decl.get("min_length", 0):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
-            elif "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
-                yield f"secret {key} does not match its pattern"
+            elif "pattern" in decl and _pattern_problem(decl["pattern"], value):
+                yield f"secret {key} {_pattern_problem(decl['pattern'], value)}"
     if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
 
