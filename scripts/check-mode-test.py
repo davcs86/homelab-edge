@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A plan (site.yml --check) must not change the edge: anything Ansible could load from it that this walk cannot judge fails.
 Fake-docker classes need root; TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns their skip into a failure."""
+import ast
 import configparser
 import hashlib
 import importlib.util
@@ -122,6 +123,96 @@ REVIEWED_CODE = {
 NOT_SEARCHED = {".git": "git's own data", ".ansible": "ansible-lint's cache, git-ignored",
                 "collections": "the pinned collections; their roles are reached only by fully qualified names"}
 IMPORT_PLAYBOOK = re.compile(r"^(ansible\.(builtin|legacy)\.)?import_playbook$")
+# ansible.cfg as the walk assumes it; any other section, key or value fails.
+ANSIBLE_CFG = {
+    ("defaults", "inventory"): "inventories/prod/hosts.yml", ("defaults", "roles_path"): "roles",
+    ("defaults", "filter_plugins"): "filter_plugins", ("defaults", "collections_path"): "collections",
+    ("defaults", "stdout_callback"): "default", ("defaults", "callback_result_format"): "yaml",
+    ("defaults", "interpreter_python"): "/usr/bin/python3", ("defaults", "host_key_checking"): "True",
+    ("defaults", "retry_files_enabled"): "False", ("defaults", "forks"): "5", ("defaults", "display_args_to_stdout"): "False",
+    ("ssh_connection", "pipelining"): "True",
+    ("ssh_connection", "ssh_args"): "-o ControlMaster=auto -o ControlPersist=60s -o ServerAliveInterval=15 -o IdentitiesOnly=yes",
+}
+# Lookup plugins that only read on the controller; any other lookup, query or with_<plugin> fails.
+READ_ONLY_LOOKUPS = {"env", "file", "fileglob", "first_found", "template", "vars", "varnames", "dict", "items", "list",
+                     "indexed_items", "nested", "sequence", "subelements", "together"}
+# Each reviewed file and repo-local module it imports: allowed imports, and functions where the banned calls are allowed.
+CODE_RULES = {
+    "filter_plugins/tenant.py": {"imports": {"sys", "pathlib", "ansible.errors", "tenant_model"}, "call_sites": set()},
+    "scripts/tenant_model.py": {"imports": {"ipaddress", "json", "posixpath", "re", "collections.abc", "pathlib", "jinja2", "yaml",
+                                            "jsonschema", "jsonschema.exceptions", "referencing", "referencing.exceptions",
+                                            "referencing.jsonschema"}, "call_sites": set()},
+}
+BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
+BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
+WRITE_METHODS = {"write_text", "write_bytes", "mkdir", "unlink", "rename", "touch", "chmod", "rmdir", "symlink_to", "hardlink_to"}
+
+
+def lookup_problems(text, expression=False):
+    """Lookups in one Jinja string (a template, or a bare condition) that do more than read."""
+    if not isinstance(text, str) or not (expression or templated(text)):
+        return []
+    try:
+        tree = jinja2.Environment().parse("{{ (" + text + ") }}" if expression else text)
+    except jinja2.TemplateSyntaxError:
+        return ["a string the walk cannot parse as Jinja, so its lookups cannot be judged"]
+    found, called = [], set()
+    for call in tree.find_all(jinja2.nodes.Call):
+        if isinstance(call.node, jinja2.nodes.Name) and call.node.name in ("lookup", "query", "q"):
+            called.add(id(call.node))
+            first = call.args[0] if call.args else None
+            if not (isinstance(first, jinja2.nodes.Const) and isinstance(first.value, str)):
+                found.append(f"{call.node.name}() with a plugin name that cannot be judged statically")
+            elif not read_only_lookup(first.value):
+                found.append(f"lookup plugin {first.value} is not on the read-only list")
+    found += [f"{n.name} used other than as a call (lookup)" for n in tree.find_all(jinja2.nodes.Name)
+              if n.name in ("lookup", "query", "q") and id(n) not in called]
+    return found
+
+
+def read_only_lookup(name):
+    for prefix in ("ansible.builtin.", "ansible.legacy."):
+        name = name.removeprefix(prefix)
+    return name in READ_ONLY_LOOKUPS
+
+
+def code_problems(root, rel, rules):
+    """Imports outside the file's allow-list, and writes, processes, sockets or dynamic code outside its call sites."""
+    f = root / rel
+    tree = ast.parse(f.read_text(), filename=rel)
+    out, local = [], []
+
+    def visit(node, fn):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn = node.name
+        line = f"{rel}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [("." * node.level) + (node.module or "")]
+            for name in names:
+                if name not in rules["imports"]:
+                    out.append(f"{line}: import {name} is not allowed")
+                elif any((d / f"{name}.py").is_file() for d in (f.parent, root / "scripts")):
+                    local.append(next(str((d / f"{name}.py").relative_to(root)) for d in (f.parent, root / "scripts")
+                                      if (d / f"{name}.py").is_file()))
+        elif fn not in rules["call_sites"]:
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in BANNED_MODULES:
+                out.append(f"{line}: {node.value.id}.{node.attr} is not allowed")
+            elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
+                out.append(f"{line}: {node.id} is not allowed")
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in WRITE_METHODS:
+                out.append(f"{line}: .{node.func.attr}() writes")
+            elif isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == "open"
+                                                 or isinstance(node.func, ast.Attribute) and node.func.attr == "open"):
+                at = 1 if isinstance(node.func, ast.Name) else 0
+                mode = next((k.value for k in node.keywords if k.arg == "mode"), node.args[at] if len(node.args) > at else None)
+                if mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                                             and not set(mode.value) & set("wax+")):
+                    out.append(f"{line}: open() for writing, or with a mode that cannot be judged statically")
+        for child in ast.iter_child_nodes(node):
+            visit(child, fn)
+
+    visit(tree, None)
+    return out, local
 
 
 def templated(value):
@@ -140,7 +231,7 @@ def site_tasks(root):
             return None
 
     def code(d, skip=()):
-        for f in sorted(x for x in d.rglob("*") if (x.is_file() or x.is_symlink()) and "__pycache__" not in x.parts):
+        for f in sorted(x for x in d.rglob("*") if (x.is_file() or x.is_symlink()) and x.suffix != ".pyc"):
             rel = str(f.relative_to(root))
             if f.relative_to(d).parts[0] not in skip and rel not in REVIEWED_CODE:
                 problems.append(f"unreviewed code Ansible may load: {rel}")
@@ -157,6 +248,10 @@ def site_tasks(root):
             yield value, False
 
     def values(where, key, value):
+        if key.startswith("with_") and not read_only_lookup(key[5:]):
+            problems.append(f"lookup plugin {key[5:]} ({key}) is not on the read-only list in {where}")
+        for leaf, is_key in leaves(value):
+            problems.extend(f"{p} in {key} in {where}" for p in lookup_problems(leaf, expression=key in CONDITIONS and not is_key))
         names = [value] if key == "register" else [value.get(k) for k in ("loop_var", "index_var")] if key == "loop_control" else []
         if any(templated(n) for n in names if n is not None):
             problems.append(f"templated {key} cannot be judged statically in {where}")
@@ -175,8 +270,12 @@ def site_tasks(root):
     def vars_file(f):
         if inside(f) is None:
             problems.append(f"vars file outside the repository: {f}")
-        elif has_key(yaml.safe_load(f.read_text()), "ansible_check_mode"):
+            return
+        data = yaml.safe_load(f.read_text())
+        if has_key(data, "ansible_check_mode"):
             problems.append(f"ansible_check_mode set in {inside(f)}")
+        for leaf, _ in leaves(data):
+            problems.extend(f"{p} in {inside(f)}" for p in lookup_problems(leaf))
 
     def add_role(name):
         if name in roles:
@@ -188,6 +287,13 @@ def site_tasks(root):
         for sub in ROLE_DIRS:
             unreadable(root / "roles" / name / sub)
         code(root / "roles" / name, skip=ROLE_DATA)
+        for t in sorted(x for x in (root / "roles" / name / "templates").rglob("*") if x.is_file()):
+            try:
+                text = t.read_text()
+            except (OSError, UnicodeDecodeError):
+                problems.append(f"template the walk cannot read: {t.relative_to(root)}")
+                continue
+            problems.extend(f"{p} in {t.relative_to(root)}" for p in lookup_problems(text))
         for sub in ("tasks", "handlers"):
             queue.extend(yaml_files(root / "roles" / name / sub))
         for sub in ("defaults", "vars"):
@@ -265,17 +371,34 @@ def site_tasks(root):
                 add_role(role if isinstance(role, str) else role.get("role", role.get("name")))
             scan(path, sum((play.get(k) or [] for k in TASK_LISTS), []))
 
-    cfg = configparser.ConfigParser()
-    if not cfg.read(root / "ansible.cfg") or not cfg.has_section("defaults"):
-        problems.append("ansible.cfg with a [defaults] section not found")
-    defaults = dict(cfg["defaults"]) if cfg.has_section("defaults") else {}
-    for key, want in (("roles_path", "roles"), ("collections_path", "collections")):
-        if defaults.get(key) != want:
-            problems.append(f"ansible.cfg {key} is not {want}: {defaults.get(key)}")
-    for key, value in defaults.items():
-        if key.endswith("_plugins") or key in ("library", "module_utils"):
-            for d in value.split(":"):
-                code(root / d)
+    cfg = configparser.RawConfigParser()
+    try:
+        if not cfg.read(root / "ansible.cfg"):
+            problems.append("ansible.cfg not found")
+    except configparser.Error as e:
+        problems.append(f"ansible.cfg cannot be read: {type(e).__name__}")
+    found = {(section, key): value for section in cfg.sections() for key, value in cfg[section].items()}
+    found.update({("DEFAULT", key): value for key, value in cfg.defaults().items()})
+    for (section, key), value in sorted(found.items()):
+        if (section, key) not in ANSIBLE_CFG:
+            problems.append(f"ansible.cfg [{section}] {key} is not a setting the walk knows")
+        elif value != ANSIBLE_CFG[(section, key)]:
+            problems.append(f"ansible.cfg [{section}] {key} is {value}, not {ANSIBLE_CFG[(section, key)]}")
+    problems += [f"ansible.cfg [{s}] {k} is missing" for s, k in ANSIBLE_CFG if (s, k) not in found]
+    code(root / "filter_plugins")
+    rules_queue = [rel for rel in REVIEWED_CODE if (root / rel).is_file()]
+    checked = set()
+    while rules_queue:
+        rel = rules_queue.pop(0)
+        if rel in checked:
+            continue
+        checked.add(rel)
+        if rel not in CODE_RULES:
+            problems.append(f"repo-local code without a code rule: {rel}")
+            continue
+        found_problems, local = code_problems(root, rel, CODE_RULES[rel])
+        problems += found_problems
+        rules_queue += local
     for d, subdirs, _ in os.walk(root):
         rel = Path(d).relative_to(root)
         subdirs[:] = [s for s in subdirs if not (rel == Path(".") and s in NOT_SEARCHED)]
@@ -469,6 +592,8 @@ class ClassificationBites(unittest.TestCase):
         for d in ("roles", "playbooks", "filter_plugins"):
             shutil.copytree(ROOT / d, self.root / d, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(ROOT / "ansible.cfg", self.root / "ansible.cfg")
+        (self.root / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts/tenant_model.py", self.root / "scripts/tenant_model.py")
         self.assertEqual(problems(self.root), [])
 
     def append(self, rel, tasks):
@@ -713,9 +838,9 @@ class ClassificationBites(unittest.TestCase):
             "a roles directory elsewhere in the repo": (lambda: self.write("tools/roles/base/tasks/main.yml", evil),
                                                         r"^directory named roles outside roles/: tools/roles$"),
             "ansible.cfg roles_path": (lambda: self.cfg("roles_path = roles", "roles_path = elsewhere:roles"),
-                                       r"^ansible\.cfg roles_path is not roles: elsewhere:roles$"),
+                                       r"^ansible\.cfg \[defaults\] roles_path is elsewhere:roles, not roles$"),
             "ansible.cfg collections_path": (lambda: self.cfg("collections_path = collections", "collections_path = x"),
-                                             r"^ansible\.cfg collections_path is not collections: x$"),
+                                             r"^ansible\.cfg \[defaults\] collections_path is x, not collections$"),
         }
         for label, (edit, pattern) in cases.items():
             with self.subTest(label):
@@ -739,8 +864,6 @@ class ClassificationBites(unittest.TestCase):
             "role module_utils/": lambda: self.write("roles/base/module_utils/u.py", "x = 1\n"),
             "a file at a role's top": lambda: self.write("roles/base/run.py", "x = 1\n"),
             "a new file in the repo's filter_plugins/": lambda: self.write("filter_plugins/more.py", "x = 1\n"),
-            "a library path ansible.cfg names": lambda: (self.cfg("[defaults]\n", "[defaults]\nlibrary = library\n"),
-                                                         self.write("library/mutate.py", module)),
         }
         for label, edit in cases.items():
             with self.subTest(label):
@@ -774,6 +897,87 @@ class ClassificationBites(unittest.TestCase):
                 self.setUp()
                 edit()
                 self.assertProblem(r"ansible_check_mode|cannot be judged statically")
+
+
+    def test_lookups_that_do_more_than_read(self):
+        pipe = "{{ lookup('ansible.builtin.pipe', 'touch /x') }}"
+        cases = {
+            "pipe in a debug msg": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": pipe}}]),
+            "pipe in set_fact": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.set_fact": {"x": "{{ lookup('pipe', 'rm /x') }}"}}]),
+            "url with POST": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.set_fact": {
+                "x": "{{ lookup('ansible.builtin.url', 'http://x', method='POST') }}"}}]),
+            "query": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "{{ query('lines', 'id') }}"}}]),
+            "q": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "{{ q('pipe', 'id') }}"}}]),
+            "a templated plugin name": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {
+                "msg": "{{ lookup(p, 'id') }}"}}]),
+            "with_pipe": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "x"}, "with_pipe": ["id"]}]),
+            "in when": lambda: self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "x"},
+                                                       "when": "lookup('pipe', 'touch /x') == ''"}]),
+            "in role defaults": lambda: self.append_text("roles/base/defaults/main.yml", f"x: \"{pipe}\"\n"),
+            "in a template the role renders": lambda: self.write("roles/stack/templates/evil.j2", pipe + "\n"),
+            "in play vars": lambda: self.site(lambda play: play.update(vars={"x": pipe})),
+            "in a vars_files file": lambda: (self.write("playbooks/v.yml", f"x: \"{pipe}\"\n"),
+                                             self.site(lambda play: play.update(vars_files=["v.yml"]))),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"lookup")
+
+    def test_lookups_that_only_read_pass(self):
+        self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "{{ lookup('ansible.builtin.env', 'HOME') }}"}},
+                                {"name": "L2", "ansible.builtin.debug": {"msg": "{{ item }}"}, "with_items": [1]}])
+        self.assertEqual(problems(self.root), [])
+
+    def test_reviewed_code_and_what_it_imports(self):
+        cases = {
+            "os.system appended to the filter plugin": (
+                lambda: self.append_text("filter_plugins/tenant.py", "import os\nos.system('rm /x')\n"),
+                r"^filter_plugins/tenant\.py:\d+: "),
+            "subprocess imported by tenant_model.py": (
+                lambda: self.append_text("scripts/tenant_model.py", "import subprocess\n"),
+                r"^scripts/tenant_model\.py:\d+: import subprocess is not allowed"),
+            "Path.write_text in tenant_model.py": (
+                lambda: self.append_text("scripts/tenant_model.py", "\n\ndef f():\n    Path('/x').write_text('x')\n"),
+                r"^scripts/tenant_model\.py:\d+: .*write_text"),
+            "open for writing": (
+                lambda: self.append_text("scripts/tenant_model.py", "\n\ndef f():\n    open('/x', 'w')\n"),
+                r"^scripts/tenant_model\.py:\d+: open"),
+            "a new repo-local module": (
+                lambda: (self.write("scripts/helper.py", "x = 1\n"), self.append_text("scripts/tenant_model.py", "import helper\n")),
+                r"^scripts/tenant_model\.py:\d+: import helper"),
+        }
+        for label, (edit, pattern) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(pattern)
+
+    def test_python_under_pycache_is_code(self):
+        for rel in ("roles/base/library/__pycache__/m.py", "roles/base/action_plugins/__pycache__/command.py",
+                    "filter_plugins/__pycache__/e.py"):
+            with self.subTest(rel):
+                self.setUp()
+                self.write(rel, "import os\n")
+                self.assertProblem(r"^unreviewed code Ansible may load: ")
+
+    def test_ansible_cfg_keys_other_than_todays(self):
+        cases = {
+            "collections_paths": lambda: self.cfg("[defaults]\n", "[defaults]\ncollections_paths = evilcoll\n"),
+            "jinja2_extensions": lambda: self.cfg("[defaults]\n", "[defaults]\njinja2_extensions = evil.ext\n"),
+            "an [inventory] section": lambda: (self.root / "ansible.cfg").write_text(
+                (self.root / "ansible.cfg").read_text() + "\n[inventory]\nenable_plugins = x\n"),
+            "library = filter_plugins": lambda: self.cfg("[defaults]\n", "[defaults]\nlibrary = filter_plugins\n"),
+            "a changed value": lambda: self.cfg("forks = 5", "forks = 6"),
+            "a second [defaults]": lambda: (self.root / "ansible.cfg").write_text(
+                (self.root / "ansible.cfg").read_text() + "\n[defaults]\n"),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"^ansible\.cfg")
 
 
 CANARY = "canary-" + "c4n4ry" * 6

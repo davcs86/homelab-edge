@@ -229,6 +229,17 @@ class ChildEnvironment(unittest.TestCase):
         self.assertRegex(r.stdout, r'"?msg"?: "?<\|>"?\n')
         self.assertNotIn(CANARY, r.stdout + r.stderr)
 
+class ChildEnvironmentRefuses(unittest.TestCase):
+    def test_a_token_handed_in_by_the_caller(self):
+        with unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "OTHER_API_TOKEN": CANARY}):
+            for extra in ({"DIGITALOCEAN_TOKEN": "x"}, {"DIGITALOCEAN_TOKEN": os.environ["DIGITALOCEAN_TOKEN"]},
+                          {"OTHER_API_TOKEN": os.environ["OTHER_API_TOKEN"]}):
+                with self.subTest(sorted(extra)):
+                    with self.assertRaises(ValueError) as caught:
+                        child_env(extra)
+                    self.assertNotIn(CANARY, str(caught.exception))
+            self.assertEqual(child_env({"DIGITALOCEAN_TOKEN": ""})["DIGITALOCEAN_TOKEN"], "")
+
 class AllowList(unittest.TestCase):
     """The committed list: every entry has a reason and names a task that exists, as `<role> : <task name>`."""
 

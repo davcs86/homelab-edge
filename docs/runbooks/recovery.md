@@ -126,8 +126,9 @@ A missing secret key is the most common cause: **init-secrets → `fill_missing`
 ## Plan a deploy (check mode)
 
 A plan runs `site.yml` in check mode and lists the tasks that would change something, without changing the edge: run it
-right after a normal deploy to prove a refactor changes nothing. Only `site.yml` is supported: `--check` on any other
-playbook is not covered, and their roles run commands under it. Until the `deploy` workflow has a `plan` mode, run it by hand
+right after a normal deploy to prove a refactor changes nothing. Only `site.yml` is supported. For the other playbooks
+nothing reviews a `check_mode: false` added to their roles, and their command tasks are not guarded, so later tasks there
+read the empty results check mode leaves: their `--check` output proves nothing. Until the `deploy` workflow has a `plan` mode, run it by hand
 from a machine that can deploy (requirements installed, the SOPS age key, SSH to the edge over the tailnet as the deploy user):
 
 ```sh
