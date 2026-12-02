@@ -870,6 +870,12 @@ class Happybabytracker(unittest.TestCase):
         self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])
         for absent in ("ports", "healthcheck", "extra_hosts"):  # distroless API: no shell, no node
             self.assertNotIn(absent, api)
+        self.assertEqual((api["read_only"], ui["read_only"]), (True, True))
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"]), ("96m", "192m", "30s"))
+        self.assertEqual(ui["healthcheck"], {
+            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9212/healthz").then(r => process.exit(r.ok ? 0 : 1), '
+                                         "() => process.exit(1))"],
+            "interval": "30s", "timeout": "5s", "retries": 3})
         for svc in (api, ui):
             self.assertNotIn("environment", svc)
 

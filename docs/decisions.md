@@ -173,11 +173,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
 - **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
-  `happybabytracker_ui_public_hostname` (`happybaby.public.<domain>`, host port 9212); the API (9210) is never published and shares a compose
-  network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
+  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `tenants/happybabytracker/manifest.yml` and its registry entry); the
+  API (9210) is never published and shares its tenant network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
   - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
-    the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is a dedicated `*.public` host matcher before
-    the `edge_sites` loop, like commsgun's, with its own `happybabytracker_general` zone and two login zones over the six password POSTs
+    the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is generated from that route in the `*.public` site,
+    before the `edge_sites` loop, with its own `happybabytracker_general` zone and two login zones over the six password POSTs
     (`/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`), which are the brute-force control with the
     app's in-memory limiter. It imports `deny_staging_vm`, strips `authelia_session`, and sets no `header_up X-Forwarded-*` or
     `trusted_proxies` (EDGE-02): the UI builds its origin and login limiter key from Caddy's `X-Forwarded-*` and answers 400 unless the

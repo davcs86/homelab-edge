@@ -13,7 +13,8 @@ commsgun databases with `PRAGMA integrity_check`; a failure alerts via ntfy.
 ## Restore happybabytracker
 
 Decrypt the same archive with the **offline** key (`age -d -i backup edge-….tar.age | tar -x`): the database is
-`happybabytracker/happybabytracker.db`. Copy it to `david_admin`'s home on the edge, then run there:
+`happybabytracker/happybabytracker.db`. On a rebuilt edge, deploy first: it creates the volume `edge_happybabytracker-data`
+(empty) and starts the app on it. Copy the database to `david_admin`'s home on the edge, then run there:
 
 ```sh
 sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml stop happybabytracker-ui happybabytracker-api

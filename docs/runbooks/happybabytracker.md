@@ -38,11 +38,14 @@ Before the deploy, in this repository:
    starts the containers under `--wait`, but the API has no healthcheck and runs `restart: unless-stopped`, so a bad secret or a
    username that collides with a parent makes the API refuse to start and crash-loop while the deploy may still pass. After the
    deploy, check `curl http://127.0.0.1:9212/healthz/api` from the edge, the Gatus probe `happybabytracker-api-public`, and
-   `sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml logs happybabytracker-api`. If the deploy
-   fails anywhere in the stack role, follow `docs/runbooks/recovery.md` § "After a deploy that failed part-way" before
-   re-running.
-4. **Create the admin** (an empty database only). The API refuses to start while its database holds no admin, so on a
-   fresh volume it restarts until this runs. Choose the username: 3 to 32 of `a-z`, `0-9`, `.`, `_`, `-`, permanent, never
+   `sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml logs happybabytracker-api`. If the app's part
+   fails, the rest of the deploy still runs and the play ends with `Tenants that failed to deploy: happybabytracker…`
+   (the entry names unusable secrets by key, see below; otherwise read the tenant role's failing task above it), and a
+   re-run after the fix is enough. If the deploy fails in the stack role, follow `docs/runbooks/recovery.md` § "After a
+   deploy that failed part-way" before re-running.
+4. **Create the admin** (an empty database only). On a new host the deploy creates the volume `edge_happybabytracker-data`
+   itself (the registry adopts it by name); there is no manual volume step. The API refuses to start while its database
+   holds no admin, so on a fresh volume it restarts until this runs, or until a restore (§ 5) brings the database back. Choose the username: 3 to 32 of `a-z`, `0-9`, `.`, `_`, `-`, permanent, never
    a parent's. Then `read -rs PW`, type a password (16 to 256 characters), and:
 
    ```sh
