@@ -30,6 +30,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
 import tenant_model  # noqa: E402
 
 
@@ -47,7 +48,7 @@ REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
 PLATFORM = mt.PLATFORM
 FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
-STANDIN = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/versions.yml").read_text())["lldap_image"]
+STANDIN = yaml.safe_load(instance.core_versions().read_text())["lldap_image"]
 STANDIN_REPO = STANDIN.split("@")[0].rsplit(":", 1)[0]
 MISSING_DIGEST = STANDIN.split("@")[0] + "@sha256:" + "0" * 64
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
@@ -851,8 +852,8 @@ class Happybabytracker(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "happybabytracker")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "happybabytracker")
 
     def files(self, tenant=None, secrets=None):
         text, _ = snapshot.environments({})
@@ -950,8 +951,8 @@ class WebhooksMcp(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "webhooks-mcp")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "webhooks-mcp")
 
     def files(self):
         text, _ = snapshot.environments({})
@@ -1003,8 +1004,8 @@ class Commsgun(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "commsgun")
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "commsgun")
         cls.fixture_values = mt.Commsgun().fixture_values()
 
     def files(self):

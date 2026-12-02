@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/init_secrets.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
+import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
@@ -62,9 +63,10 @@ class FillMissing(unittest.TestCase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
         (self.tmp / ".sops.yaml").write_text(yaml.safe_dump({"creation_rules": [
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
-        (self.tmp / "secrets").mkdir()
+        # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
+        (self.tmp / instance.secrets_dir(Path())).mkdir()
         self.env = {**os.environ, "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)}
-        self.file = "secrets/edge.sops.yaml"
+        self.file = str(instance.secrets_dir(Path()) / "edge.sops.yaml")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -121,7 +123,7 @@ class FillMissing(unittest.TestCase):
         token = self.read()["gatus_heartbeat_db_token"]
         self.assertNotIn(token, r.stdout + r.stderr)
         self.assertNotIn(token, (self.tmp / self.file).read_text())
-        self.assertEqual(sorted(p.name for p in (self.tmp / "secrets").iterdir()), ["edge.sops.yaml"])
+        self.assertEqual(sorted(p.name for p in (self.tmp / instance.secrets_dir(Path())).iterdir()), ["edge.sops.yaml"])
 
     def test_a_second_run_does_nothing_and_does_not_rewrite_the_file(self):
         self.write(OLD)
@@ -387,7 +389,7 @@ class SmtpTls(unittest.TestCase):
     def test_the_set_is_the_commsgun_manifests_and_its_name_is_the_notifiers(self):
         self.assertEqual(init_secrets.tenant_tls_keys("commsgun_smtp_tls"), SMTP_TLS)
         self.assertEqual(init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"], SMTP_SERVER_NAME)
-        sso_smtp = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        sso_smtp = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())["sso_smtp"]
         self.assertEqual(sso_smtp["tls_server_name"], SMTP_SERVER_NAME)
 
     def test_fill_missing_creates_the_smtp_tls_set_whole(self):
@@ -433,7 +435,7 @@ class SmtpTls(unittest.TestCase):
         self.assertIn("for base, name in TENANT_TLS_SETS.items() for k, v in tls_set_pki(base, name).items()}", SCRIPT.read_text())
 
 
-FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()),
                                             tenant_test_vars.FIXTURE_REGISTRY)["edge_tenant_model"]
 FIXTURE_TLS = [f"ok_files_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS]
 FIXTURE_GENERATED = ["ok_internal_api_token", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]

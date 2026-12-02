@@ -19,6 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
+import instance  # noqa: E402
 
 WF = ROOT / ".github/workflows/bump-webhooks-mcp.yml"
 VAR = "webhooks_mcp_image"
@@ -116,8 +117,8 @@ class Edits(unittest.TestCase):
 
 class RepoFiles(unittest.TestCase):
     def test_the_real_docs_and_versions_files_are_accepted_by_the_edits(self):
-        docs = (ROOT / "docs/versions.md").read_text()
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
+        docs = instance.tenant_versions_doc().read_text()
+        versions = instance.tenant_versions().read_text()
         old = bump.current_pin(versions, VAR, IMAGE)
         self.assertNotEqual(bump.replace_docs_row(docs, VAR, IMAGE, NEW, REV, "2026-12-01"), docs)
         self.assertIn(NEW, bump.replace_pin(versions, VAR, IMAGE, NEW))
@@ -253,6 +254,24 @@ class Cli(unittest.TestCase):
 
     def outputs(self):
         return dict(l.split("=", 1) for l in self.out.read_text().splitlines()) if self.out.exists() else {}
+
+    def test_the_defaults_are_the_instance_tenant_pin_file_and_its_docs(self):
+        inst = self.tmp / "inst"
+        for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        old = dict(os.environ)
+        os.environ["EDGE_INSTANCE_DIR"] = str(inst)
+        os.environ.pop("GITHUB_OUTPUT", None)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertEqual(rc, 0)
+        self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
+        self.assertIn(f"`{IMAGE}@{NEW[:15]}…`", instance.tenant_versions_doc(inst).read_text())
 
     def test_up_to_date_changes_nothing(self):
         self.v.write_text(VERSIONS.replace(OLD, NEW))
@@ -894,8 +913,8 @@ class PairPrStep:
 
 class PairPins(unittest.TestCase):
     def test_each_pin_line_and_docs_row_has_the_shape_the_bump_script_edits(self):
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
-        docs = (ROOT / "docs/versions.md").read_text()
+        versions = instance.tenant_versions().read_text()
+        docs = instance.tenant_versions_doc().read_text()
         for a in APPS:
             for var, img in ((a.api_var, a.api_img), (a.ui_var, a.ui_img)):
                 self.assertEqual(len(re.findall(rf'^{var}: ".*@(sha256:[0-9a-f]{{64}})"$', versions, re.M)), 1, var)

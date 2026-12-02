@@ -17,6 +17,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
@@ -193,8 +194,8 @@ class Model(FixtureModel):
     def test_the_manifest_schema_stands_alone(self):  # tenant repositories vendor this one file
         schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
         validator = Draft202012Validator(schema)  # stock validator, no registry of other schemas
-        for path in sorted((ROOT / "tenants").glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
-            with self.subTest(str(path.relative_to(ROOT))):
+        for path in sorted(instance.tenants_dir().glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
+            with self.subTest(str(path)):
                 self.assertEqual([e.message for e in validator.iter_errors(yaml.safe_load(path.read_text()))], [])
 
     def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
@@ -694,8 +695,8 @@ class RealModel(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
-        cls.m = tenant_model.build(cls.v, ROOT)
+        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
+        cls.m = tenant_model.build(cls.v, instance.instance_dir())
 
 
 class Inventory(RealModel):
@@ -906,7 +907,7 @@ class Commsgun(RealModel):
         self.assertEqual(env["commsgun-admin"], {})  # the CLI reads only its volume
 
     def test_the_link_is_what_authelias_notifier_reads(self):
-        raw = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        raw = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())["sso_smtp"]
         [link] = self.m["links"]
         self.assertEqual((raw["address"], raw["port"], raw["tls_server_name"]),
                          (link["address"], 9203, self.t["secrets"]["smtp_tls"]["server_name"]))
@@ -918,13 +919,13 @@ class Commsgun(RealModel):
         for mode in ("local", "oidc", "both"):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
-            t = next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "commsgun")
+            t = next(t for t in tenant_model.build(v, instance.instance_dir())["tenants"] if t["name"] == "commsgun")
             self.assertEqual(tenant_model.render(t, self.fixture_values(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
         for mode in ("", "OIDC", "sso", "both "):
             v = copy.deepcopy(self.v)
             next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
             with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^commsgun: setting auth_mode"):
-                tenant_model.build(v, ROOT)
+                tenant_model.build(v, instance.instance_dir())
 
     def test_complete_secrets_pass_and_each_missing_or_empty_one_is_named(self):
         self.assertEqual(self.problems(), "")
@@ -987,8 +988,8 @@ class Commsgun(RealModel):
     def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):  # EDGE-01
         sys.path.insert(0, str(ROOT / "scripts"))
         import bump_image_pin
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
-        docs = (ROOT / "docs/versions.md").read_text()
+        versions = instance.tenant_versions().read_text()
+        docs = instance.tenant_versions_doc().read_text()
         for var, image in (("commsgun_api_image", "ghcr.io/davcs86/commsgun-api"), ("commsgun_ui_image", "ghcr.io/davcs86/commsgun-ui")):
             self.assertEqual(self.v[var], f"{image}@{bump_image_pin.current_pin(versions, var, image)}")
             self.assertNotEqual(bump_image_pin.replace_docs_row(docs, var, image, "sha256:" + "0" * 64, "1" * 40, "2026-01-01"), docs, var)
@@ -1017,7 +1018,7 @@ class Happybabytracker(RealModel):
     def with_settings(self, **settings):
         v = copy.deepcopy(self.v)
         next(e for e in v["edge_tenants"] if e["name"] == "happybabytracker")["settings"].update(settings)
-        return next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "happybabytracker")
+        return next(t for t in tenant_model.build(v, instance.instance_dir())["tenants"] if t["name"] == "happybabytracker")
 
     def test_services_images_ports_and_network(self):
         api, ui = self.s["api"], self.s["ui"]
@@ -1137,7 +1138,7 @@ class ModelHelperCli(unittest.TestCase):
                                 str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             m = json.loads(out.read_text())["edge_tenant_model"]
-            real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
+            real = tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())
             self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
             self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
         finally:

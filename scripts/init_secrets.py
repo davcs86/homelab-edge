@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate secrets/edge.sops.yaml without plaintext ever touching disk.
+"""Generate the instance's edge.sops.yaml without plaintext ever touching disk.
 
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_DAVID_PASSWORD
@@ -23,15 +23,14 @@ from pathlib import Path
 import bcrypt
 import yaml
 
+import instance
 import tenant_model
-
-ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_DAVID_PASSWORD"]
 
 
-def run(*cmd: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run(cmd, input=stdin, check=True, capture_output=True).stdout
+def run(*cmd: str, stdin: bytes | None = None, cwd: Path | None = None) -> bytes:
+    return subprocess.run(cmd, input=stdin, check=True, capture_output=True, cwd=cwd).stdout
 
 
 def ntfy_token() -> str:
@@ -115,7 +114,7 @@ def key_sets(model: dict) -> dict:
             "HAND_KEYS": CORE_HAND_KEYS + model["owner_secrets"], "TENANT_TLS_SETS": tls_sets}
 
 
-_KEY_SETS = key_sets(tenant_model.build(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"), ROOT))
+_KEY_SETS = key_sets(tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir()))
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 
@@ -134,13 +133,14 @@ def oidc_client_pairs(keys: list[str] | None = None) -> dict:
 
 
 def inventory_var(name: str) -> str:
-    return str(yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())[name])
+    return str(yaml.safe_load((instance.vars_dir() / "main.yml").read_text())[name])
 
 
 def encrypt_to(doc: dict, out: str) -> None:
-    plaintext = yaml.safe_dump(doc, sort_keys=True).encode()
+    # sops looks for .sops.yaml upwards from its working directory: the file's own, as community.sops runs it.
+    plaintext, target = yaml.safe_dump(doc, sort_keys=True).encode(), Path(out).resolve()
     encrypted = run("sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml",
-                    "--filename-override", out, "/dev/stdin", stdin=plaintext)
+                    "--filename-override", str(target), "/dev/stdin", stdin=plaintext, cwd=target.parent)
     tmp = out + ".tmp"
     try:
         with open(tmp, "wb") as f:

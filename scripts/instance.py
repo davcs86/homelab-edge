@@ -50,6 +50,6 @@ def tenant_versions_doc(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "docs" / "tenant-versions.md"
 
 
-def edge_vars_sources(inst: Path | None = None) -> list[Path]:
-    """What the edge play sees as variables, for tenant_model.load_vars: the core pins, the inventory's group `all`, the registry."""
-    return [core_versions(), vars_dir(inst), registry_file(inst)]
+def edge_vars_files(inst: Path | None = None) -> list[Path]:
+    """What the edge play sees as variables: the core pins, the inventory's group `all` in name order, the registry."""
+    return [core_versions(), *sorted(vars_dir(inst).glob("*.yml")), registry_file(inst)]

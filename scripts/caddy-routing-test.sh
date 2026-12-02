@@ -5,6 +5,8 @@ set -euo pipefail
 
 image="${1:?caddy image}"
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/instance.sh
+. "$repo_root/scripts/instance.sh"
 work="$(mktemp -d)"
 tailnet_ip=100.64.0.250
 staging_vm_ip=100.64.0.251
@@ -463,7 +465,7 @@ for want in 'http.log.error.private_zone.*"uri":"/upstream-down"' 'http.log.erro
   if grep -qE "$want" "$work/caddy.stderr"; then echo "PASS  stderr has a query-less line: $want"; else echo "FAIL  stderr lacks: $want"; fail=1; fi
 done
 # Zone names are global in caddy-ratelimit: a second site with the same `limits` must still get its own counters.
-python3 - "$repo_root/inventories/prod/group_vars/all/main.yml" >"$work/twin.json" <<'EOF'
+python3 - "$EDGE_VARS_DIR/main.yml" >"$work/twin.json" <<'EOF'
 import json, sys, yaml
 sites = yaml.safe_load(open(sys.argv[1]))["edge_sites"]
 twin = next(s for s in sites if s["kind"] == "app")

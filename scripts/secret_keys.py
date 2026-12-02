@@ -1,9 +1,10 @@
-"""Which keys of secrets/edge.sops.yaml the roles read, and which the committed file holds (key names are plaintext in SOPS files)."""
+"""Which keys of the instance's edge.sops.yaml the roles read, and which the committed file holds (key names are plaintext in SOPS files)."""
 import re
 from pathlib import Path
 
 import yaml
 
+import instance
 import tenant_model
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,33 +18,39 @@ PASSWORD_KEY = re.compile(r"""['"]?\b(?:password_key|gate_sops_key)['"]?:\s*['"]
 REGISTRY_LOOP = re.compile(r"\{%-?\s*for\s+(\w+)\s+in\s+(\w+)")
 
 
-def inventory_lists(root: Path) -> dict[str, list]:
+def instance_files(inst: Path) -> list[Path]:
+    """The inventory's YAML files and the tenant registry: where the instance can name a key."""
+    files = sorted(f for f in instance.inventory_dir(inst).rglob("*") if f.is_file() and f.suffix in (".yml", ".yaml"))
+    return files + [f for f in [instance.registry_file(inst)] if f.is_file()]
+
+
+def inventory_lists(inst: Path) -> dict[str, list]:
     out: dict[str, list] = {}
-    for f in sorted((root / "inventories").rglob("*")):
-        if f.is_file() and f.suffix in (".yml", ".yaml"):
-            doc = yaml.safe_load(f.read_text())
-            for k, v in (doc.items() if isinstance(doc, dict) else ()):
-                if isinstance(v, list):
-                    out.setdefault(k, []).extend(v)
+    for f in instance_files(inst):
+        doc = yaml.safe_load(f.read_text())
+        for k, v in (doc.items() if isinstance(doc, dict) else ()):
+            if isinstance(v, list):
+                out.setdefault(k, []).extend(v)
     return out
 
 
-def used_keys(root: Path = ROOT) -> set[str]:
+def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
+    """The keys the roles and playbooks under root read, with those the instance (default: the resolved one) names."""
+    inst = inst or instance.instance_dir()
     used: set[str] = set()
-    registries = inventory_lists(root) if (root / "inventories").is_dir() else {}
-    for base in (root / "roles", root / "playbooks", root / "inventories"):
-        for f in base.rglob("*"):
-            if not (f.is_file() and f.suffix in (".yml", ".yaml", ".j2")):
-                continue
-            text = f.read_text()
-            used |= set(DOTTED.findall(text)) | set(SUBSCRIPT.findall(text)) | set(PASSWORD_KEY.findall(text))
-            if INDIRECT.search(text):
-                used |= set(LOOP_KEY.findall(text))
-            for var, registry in REGISTRY_LOOP.findall(text):
-                if re.search(rf"edge_secrets\[\s*{var}\.key\s*\]", text):
-                    used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
-    return used | tenant_model.secret_keys(root, tenant_model.load_vars(root / "inventories/prod/group_vars/all"))
+    registries = inventory_lists(inst)
+    platform = [f for base in (root / "roles", root / "playbooks") for f in base.rglob("*")
+                if f.is_file() and f.suffix in (".yml", ".yaml", ".j2")]
+    for f in platform + instance_files(inst):
+        text = f.read_text()
+        used |= set(DOTTED.findall(text)) | set(SUBSCRIPT.findall(text)) | set(PASSWORD_KEY.findall(text))
+        if INDIRECT.search(text):
+            used |= set(LOOP_KEY.findall(text))
+        for var, registry in REGISTRY_LOOP.findall(text):
+            if re.search(rf"edge_secrets\[\s*{var}\.key\s*\]", text):
+                used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
+    return used | tenant_model.secret_keys(inst, tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file())))
 
 
-def file_keys(path: Path = ROOT / "secrets/edge.sops.yaml") -> set[str]:
-    return set(yaml.safe_load(path.read_text())) - {"sops"}
+def file_keys(path: Path | None = None) -> set[str]:
+    return set(yaml.safe_load((path or instance.secrets_dir() / "edge.sops.yaml").read_text())) - {"sops"}

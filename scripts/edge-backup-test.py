@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders the backup scripts and units with the prod group_vars; runs the app-uid snapshot function against a tree
+"""Renders the backup scripts and units with the instance's group_vars; runs the app-uid snapshot function against a tree
 that mimics Docker's modes while a writer commits (root only; EDGE_BACKUP_TEST_REQUIRE_ROOT=1 turns a skip into a failure)."""
 import os
 import re
@@ -13,10 +13,10 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import instance
 import tenant_test_vars
 
 ROOT = Path(__file__).resolve().parent.parent
-VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 APP_UID = 10001
 AS_APP = f"setpriv --reuid={APP_UID} --regid={APP_UID} --clear-groups"
 AS_APP_NO_GROUPS = AS_APP.split()
@@ -47,7 +47,7 @@ SNAPSHOT_FN = [
 
 def load_vars():
     raw = {}
-    for f in sorted(VARS_DIR.glob("*.yml")):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     resolved = dict(raw)
