@@ -1,7 +1,6 @@
 """A throwaway checkout for tests that run workflow steps and plays with real sops: the platform copied from this repo,
 and an instance (this one's inventory, tenants and policy, never its SOPS files) whose .sops.yaml keeps the real creation
 rule but names a throwaway ssh-ed25519 key as the only recipient. The instance sits at the default place or outside."""
-import os
 import re
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ from pathlib import Path
 import yaml
 
 import instance
+import test_env
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ("scripts", "schemas", "playbooks", "roles", "filter_plugins", "versions.yml", "ansible.cfg")
@@ -46,8 +46,7 @@ class Checkout:
     def env(self, **extra) -> dict:
         """What a workflow step sees after the setup action: the throwaway key, and for an instance outside the checkout
         the variable the job sets (the default instance needs none: each step sources scripts/instance.sh)."""
-        env = {k: v for k, v in os.environ.items() if k not in ("EDGE_INSTANCE_DIR", "ANSIBLE_INVENTORY")}
-        env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"] = str(self.key)
+        env = test_env.safe_env(SOPS_AGE_SSH_PRIVATE_KEY_FILE=str(self.key))
         env.update({"ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         if self.outside:
             env["EDGE_INSTANCE_DIR"] = str(self.inst)

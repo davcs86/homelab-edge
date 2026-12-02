@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import scratch_checkout  # noqa: E402
+import test_env  # noqa: E402
 
 # A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
 # paths ({{ edge_root }}/tenants/<n>/compose.yml) and the playbooks' own group_vars are not the instance's.
@@ -162,7 +164,7 @@ class Paths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for value, want in ((None, ROOT / "instance"), ("", ROOT / "instance"), ("some/where", ROOT / "some/where"), (d, Path(d))):
                 with self.subTest(value=value):
-                    env = {k: v for k, v in os.environ.items() if k != "EDGE_INSTANCE_DIR"}
+                    env = test_env.safe_env()
                     if value is not None:
                         env["EDGE_INSTANCE_DIR"] = value
                     self.assertEqual(python_paths(env)["instance_dir"], str(want.resolve()))
@@ -173,7 +175,7 @@ class Paths(unittest.TestCase):
             try:
                 for value in (None, "", rel.name, d):
                     with self.subTest(value=value):
-                        env = {k: v for k, v in os.environ.items() if k not in ("EDGE_INSTANCE_DIR", "ANSIBLE_INVENTORY")}
+                        env = test_env.safe_env()
                         if value is not None:
                             env["EDGE_INSTANCE_DIR"] = value
                         py, sh = python_paths(env), shell_paths(env)
@@ -183,13 +185,13 @@ class Paths(unittest.TestCase):
                 shutil.rmtree(rel)
 
     def test_the_shell_twin_refuses_a_missing_directory(self):
-        env = {**os.environ, "EDGE_INSTANCE_DIR": "/nonexistent/instance"}
+        env = test_env.safe_env(EDGE_INSTANCE_DIR="/nonexistent/instance")
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh"'], env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("/nonexistent/instance", r.stderr)
 
     def test_a_failed_resolution_leaves_the_callers_values_untouched(self):
-        env = {**os.environ, "EDGE_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"}
+        env = test_env.safe_env(EDGE_INSTANCE_DIR="/nonexistent/instance", ANSIBLE_INVENTORY="/caller/hosts.yml")
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
@@ -202,11 +204,57 @@ def playbook(path, env, *args, cwd=ROOT):
 
 
 def clean_env(**extra):
-    return {**{k: v for k, v in os.environ.items() if k not in ("EDGE_INSTANCE_DIR", "ANSIBLE_INVENTORY")}, **extra}
+    return test_env.safe_env(**extra)
 
 
 def plays_started(out):
     return re.findall(r"^PLAY \[(.*?)\]", out, re.M)
+
+
+class ChildEnvironment(unittest.TestCase):
+    """No credential of the caller reaches a child process the suites start; DIGITALOCEAN_TOKEN arrives empty."""
+
+    CANARIES = {"DIGITALOCEAN_TOKEN": "canary-do", "GH_TOKEN": "canary-gh", "GITHUB_TOKEN": "canary-github"}
+    # Suites that start ansible-playbook, a workflow step or a script against a copied tree.
+    SUITES = ("scripts/instance-paths-test.py", "scripts/scratch_checkout.py", "scripts/sops-call-sites-test.py",
+              "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.record = self.tmp / "env"
+        (self.tmp / "bin").mkdir()
+        fake = self.tmp / "bin/ansible-playbook"
+        fake.write_text(f"#!/bin/sh\nenv > {self.record}\n")
+        fake.chmod(0o755)
+        self.patch = mock.patch.dict(os.environ, {**self.CANARIES, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"})
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        shutil.rmtree(self.tmp)
+
+    def seen(self):
+        return dict(line.split("=", 1) for line in self.record.read_text().splitlines() if "=" in line)
+
+    def assert_clean(self, env):
+        """Reports variable names only: a failure must not print the child's environment."""
+        leaked = sorted(k for k, v in env.items() if any(c in v for c in self.CANARIES.values()))
+        self.assertEqual(leaked, [])
+        self.assertTrue(env.get("DIGITALOCEAN_TOKEN") == "", "DIGITALOCEAN_TOKEN is not empty")
+        self.assertEqual(sorted({"GH_TOKEN", "GITHUB_TOKEN"} & set(env)), [])
+
+    def test_a_playbook_run_sees_no_credential_of_the_caller(self):
+        playbook(ROOT / "playbooks/instance-check.yml", clean_env())
+        self.assert_clean(self.seen())
+
+    def test_the_scratch_checkout_hands_its_children_no_credential(self):
+        co = scratch_checkout.Checkout(self.tmp / "co", outside=True)
+        subprocess.run(["ansible-playbook"], env=co.env(), check=True)
+        self.assert_clean(self.seen())
+
+    def test_every_suite_takes_child_environments_from_the_allow_list(self):
+        inherit = re.compile(r"\*\*os\.environ\b|os\.environ\.items\(\)|dict\(os\.environ\)|os\.environ\.copy\(\)")
+        self.assertEqual([f"{rel}: {m.group(0)}" for rel in self.SUITES for m in inherit.finditer((ROOT / rel).read_text())], [])
 
 
 # The real hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
@@ -272,6 +320,34 @@ class Plays(unittest.TestCase):
                 check = out.split("Check the instance", 1)[1].split("play #", 1)[0]
                 self.assertNotIn("hosts (0)", check)
                 self.assertIn("The inventory is the instance's", check)
+
+    def test_provision_stops_before_the_api_without_a_token(self):
+        # Belt and braces behind the allow-list: the token reaches the play empty, and do_infra asserts it first.
+        rc, out = self.run_in_checkout("provision.yml", clean_env())
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("DIGITALOCEAN_TOKEN and deploy_ssh_public_key must be set", out)
+        self.assertNotIn("List account SSH keys", out)
+
+    def test_the_check_evaluates_no_host_connection_settings(self):
+        # A public bootstrap before generated.yml exists: the edge's ansible_host cannot be templated, the check still runs.
+        generated = instance.vars_dir(self.co.inst) / "generated.yml"
+        saved = generated.read_text()
+        generated.unlink()
+        try:
+            inventory = instance.inventory_file(self.co.inst)
+            real = yaml.safe_load((instance.inventory_file()).read_text())
+            hosts = inventory.read_text()
+            inventory.write_text(yaml.safe_dump(real))  # the real connection settings, never connected to: the check opens none
+            rc, out = self.run_in_checkout("instance-check.yml", clean_env(), "-e", "edge_connect=public", "--limit", "edge")
+            self.assertEqual(rc, 0, out)
+            rc, out = self.run_in_checkout("instance-check.yml", clean_env(EDGE_INSTANCE_DIR=str(self.other)), "-e", "edge_connect=public",
+                                           "--limit", "edge")
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("source scripts/instance.sh", out)
+            self.assertNotIn("is undefined", out)
+        finally:
+            generated.write_text(saved)
+            inventory.write_text(hosts)
 
     def test_the_check_passes_for_the_default_a_resolved_instance_and_a_directory_source(self):
         resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))

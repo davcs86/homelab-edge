@@ -25,6 +25,7 @@ import scratch_checkout  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
+import test_env  # noqa: E402
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
@@ -66,7 +67,7 @@ class FillMissing(unittest.TestCase):
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
         # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
         (self.tmp / instance.secrets_dir(Path())).mkdir()
-        self.env = {**os.environ, "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)}
+        self.env = test_env.safe_env(SOPS_AGE_SSH_PRIVATE_KEY_FILE=str(key))
         self.file = str(instance.secrets_dir(Path()) / "edge.sops.yaml")
 
     def tearDown(self):
