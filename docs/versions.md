@@ -1,6 +1,6 @@
 # Versions
 
-All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs, and the webhooks-mcp, commsgun and happybabytracker images, the owner's own, pinned as soon as they are published; the `bump-webhooks-mcp` workflow proposes the webhooks-mcp pin, `bump-commsgun` the two commsgun pins and `bump-happybabytracker` the two happybabytracker pins); container images are pinned by digest, binaries by checksum.
+All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs, and the webhooks-mcp, commsgun and happybabytracker images, the owner's own, pinned as soon as they are published; the `bump-tenants` workflow proposes each tenant's pins, as § Tenant image bumps describes); container images are pinned by digest, binaries by checksum.
 
 | Component | Pin | Why this one |
 |---|---|---|
@@ -14,11 +14,11 @@ All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and 
 | mholt/caddy-ratelimit | commit `5625512f` (2026-06-12) | only tag (v0.1.0) is from 2024; HEAD has been quiet for 4 months |
 | Gatus | v5.38.0 | raised on 2026-11-22 over the two-week rule: v5.37.0 had 12 HIGH findings in its Go dependencies (`x/net`, `grpc`, `go-jose`, stdlib); v5.38.0 leaves 5 HIGH (Trivy). Checks, heartbeats and ntfy alerts are declared in the repo |
 | ntfy | v2.38.1 | raised on 2026-11-22 over the two-week rule: v2.28.0 had 12 HIGH findings (openssl, musl, zlib, Go stdlib, `x/net`); v2.38.1 has none (Trivy) and is a security release for message templating. No config change needed: the declarative users, ACLs and tokens and the `/v1/health` check are unchanged since 2.28. The database schema moves 16 → 17, so a downgrade needs a manual `schema_version` reset |
-| webhooks-mcp (`webhooks_mcp_image`) | `ghcr.io/davcs86/webhooks-mcp@sha256:a06d19e9…`, digest only (commit `85e773e`, 2026-12-01) | the image is tagged by commit SHA and has no semver tag, so the digest is the pin. Built, smoke-tested and pushed by that repo's CI on merge to `main`; the package is public, so the edge pulls without a credential. The `bump-webhooks-mcp` workflow opens the bump PR daily or on manual run (optionally with a chosen digest); editing `versions.yml` by hand still works, but keep the pin cell exactly `…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD) or the workflow fails. It keeps one branch, `bump/webhooks-mcp`, and one open PR: a newer digest, or a merge to `main` that the branch lacks, rebuilds the branch from `main` and updates that PR, so commits added to it by hand are lost, and a manually chosen older digest lasts only until the next daily run proposes the newest again (merge it first, or close the PR for the newest to reject it). To reject a digest, close its PR without merging; a closed PR with that title stops the workflow proposing the digest again. |
-| commsgun API (`commsgun_api_image`) | `ghcr.io/davcs86/commsgun-api@sha256:6dd21f02…`, digest only (commit `5265103`, 2026-12-01) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built, smoke-tested and pushed together with the dashboard by that repo's CI on merge to `main`, public on GHCR. The `bump-commsgun` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both commsgun images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
-| commsgun dashboard (`commsgun_ui_image`) | `ghcr.io/davcs86/commsgun-ui@sha256:aa8d3d0d…`, digest only (commit `5265103`, 2026-12-01) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-commsgun` workflow |
-| happybabytracker API (`happybabytracker_api_image`) | `ghcr.io/davcs86/happybabytracker-api@sha256:f0356405…`, digest only (commit `3a4122f`, 2026-12-02) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built and pushed together with the UI by that repo's CI on merge to `main` (first publication: run 44886063955), public on GHCR (anonymous pull verified). The `bump-happybabytracker` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both happybabytracker images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
-| happybabytracker UI (`happybabytracker_ui_image`) | `ghcr.io/davcs86/happybabytracker-ui@sha256:cd1f7d18…`, digest only (commit `3a4122f`, 2026-12-02) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-happybabytracker` workflow |
+| webhooks-mcp (`webhooks_mcp_image`) | `ghcr.io/davcs86/webhooks-mcp@sha256:a06d19e9…`, digest only (commit `85e773e`, 2026-12-01) | the image is tagged by commit SHA and has no semver tag, so the digest is the pin. Built, smoke-tested and pushed by that repo's CI on merge to `main`; the package is public, so the edge pulls without a credential. The `bump-tenants` workflow opens the bump PR daily or on manual run (optionally with a chosen digest); editing `versions.yml` by hand still works, but keep the pin cell exactly `…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD) or the workflow fails. It keeps one branch, `bump/webhooks-mcp`, and one open PR: a newer digest, or a merge to `main` that the branch lacks, rebuilds the branch from `main` and updates that PR, so commits added to it by hand are lost, and a manually chosen older digest lasts only until the next daily run proposes the newest again (merge it first, or close the PR for the newest to reject it). To reject a digest, close its PR without merging; a closed PR with that title stops the workflow proposing the digest again. |
+| commsgun API (`commsgun_api_image`) | `ghcr.io/davcs86/commsgun-api@sha256:6dd21f02…`, digest only (commit `5265103`, 2026-12-01) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built, smoke-tested and pushed together with the dashboard by that repo's CI on merge to `main`, public on GHCR. The `bump-tenants` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both commsgun images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
+| commsgun dashboard (`commsgun_ui_image`) | `ghcr.io/davcs86/commsgun-ui@sha256:aa8d3d0d…`, digest only (commit `5265103`, 2026-12-01) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-tenants` workflow |
+| happybabytracker API (`happybabytracker_api_image`) | `ghcr.io/davcs86/happybabytracker-api@sha256:f0356405…`, digest only (commit `3a4122f`, 2026-12-02) | the owner's own image, tagged by commit SHA with no semver tag, so the digest is the pin; built and pushed together with the UI by that repo's CI on merge to `main` (first publication: run 44886063955), public on GHCR (anonymous pull verified). The `bump-tenants` workflow opens one bump PR for both images daily or on manual run (optionally with chosen digests) and proposes nothing when their revision labels differ or are missing; editing `versions.yml` by hand still works. Pin both happybabytracker images from the same commit. Keep the pin cell in exactly this form (`…@sha256:xxxxxxxx…`, digest only (commit `xxxxxxx`, YYYY-MM-DD)); `scripts/bump_image_pin.py` rewrites it |
+| happybabytracker UI (`happybabytracker_ui_image`) | `ghcr.io/davcs86/happybabytracker-ui@sha256:cd1f7d18…`, digest only (commit `3a4122f`, 2026-12-02) | built from the same commit as the API image; same reasons and the same pin-cell format; bumped together with the API image by the `bump-tenants` workflow |
 | Authelia (`authelia_image`) | 4.39.28, tag + digest `bd97cff4…` | latest release (2026-09-17); the P0 spike validated and ran this digest. It migrates its storage on start, so the deploy backs up first and a rollback is a restore |
 | lldap (`lldap_image`) | v0.6.3 rootless (`v0.6.3-alpine-rootless`), tag + digest `ba2c5093…` | latest release (2026-04-30); the rootless image (F10), run as uid 10001. Newer tags are dated `main` builds, not releases |
 | Docker CE / CLI | 29.8.2 | 29.9.x under two weeks |
@@ -43,12 +43,32 @@ All pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and 
 | tailscale in `templates/app-deploy/deploy.yml` | 1.98.10 | same pin and checksum as the edge; update both together |
 | 1password/load-secrets-action (`templates/app-deploy`) | v5.0.1, commit `70062d7a876d3eb6334754fa26efd2fbd90c32f2` | released 2026-08-18; v5 is newer than the v4 in 1Password's docs examples. Its Workload Identity mode is public preview and needs a GitHub secret too, so service accounts are used. |
 | 1Password CLI (`templates/app-deploy`) | 2.40.0, zip sha256 `74277219e8da60958c00f9aee9d2023225e98fdda8bfd2156a5d9e85e0edaab3` | released 2026-10-02; 2.41.x under two weeks. The zip's `op.sig` verified against 1Password's code-signing key `3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22` when pinned. The template installs it first, because the action otherwise downloads an unverified "latest". |
-| actions/checkout, setup-python | v7.0.1, v7.0.0 by commit | newest ≥ 2 weeks |
+| actions/checkout, setup-python | v7.0.1, v7.1.0 by commit | newest ≥ 2 weeks |
 | age and smartmontools (Proxmox host, used by `tools/pve-setup.py`) | Debian archive packages | not pinned: the toolkit calls only `age -r/-o/-d/-i`, `age-keygen` and `smartctl -H`, stable across releases, and the host gets security updates from its own apt. The `tools` CI job installs `age` from the Ubuntu archive for the same reason. |
 
 Ubuntu-archive packages (fail2ban, chrony, sqlite3, age, …) are pinned by the release and receive security updates
 through unattended-upgrades. Third-party packages (Docker, Tailscale, pgBackRest) are pinned and `apt-mark hold`, and
 unattended-upgrades is told not to touch them.
+
+## Tenant image bumps
+
+`.github/workflows/bump-tenants.yml` runs daily (15:23 UTC) and from **Actions → bump-tenants → Run workflow**. Its first
+job lists the tenants to bump with `python3 scripts/tenant_model.py bump-matrix`: every registry entry that names a
+`source` and its images' `repository`. Then one job per tenant runs `scripts/bump-tenant.sh` on that tenant's branch
+`bump/<tenant>`; the jobs run side by side, a tenant whose job fails or proposes nothing does not stop the others, and a
+newer run cancels a running bump of the same tenant. A manual run takes two optional inputs:
+
+- `tenant`: bump only this tenant, given by its exact registry name; empty bumps every tenant. Any other value fails
+  the run before any bump: a well-formed name that is not in the matrix names the tenants it could bump, and a value
+  that is not a tenant name at all (lowercase letters, digits and `-`) is refused as such, without the list.
+- `digests`: pin these digests instead of the newest, as `<image>=sha256:<64 hex>` pairs joined by commas, where
+  `<image>` is the image's key in the registry entry (`app` for webhooks-mcp, `api` and `ui` for commsgun and
+  happybabytracker); an image not named gets its newest digest. It needs `tenant`: without one the run fails before any
+  bump, because two tenants can have images with the same key.
+
+The digest lookup supports ghcr.io only: the job of a tenant with an image on another registry fails, naming the tenant
+and the image, and that tenant's pins are edited by hand. Each tenant's images must carry the same revision label, or
+nothing is proposed for it; titles, branches and the rejected and already-proposed checks are as the rows above say.
 
 ## Dependabot
 
@@ -57,5 +77,4 @@ pins (`.github/workflows`, `.github/actions/setup`), `requirements.txt` and `too
 not cover what it cannot parse: `versions.yml` (digests, checksums, apt versions), `requirements.yml` (Galaxy
 collections), the Caddy Dockerfile (its images arrive as build args from `versions.yml`), the Jinja compose templates and
 `templates/app-deploy/` (not a workflow path). Merge a Dependabot PR only after updating the matching row above in the
-same PR; the `webhooks-mcp` digest stays with `bump-webhooks-mcp`, the two commsgun digests with `bump-commsgun`, and the two
-happybabytracker digests with `bump-happybabytracker`.
+same PR; the tenant image digests stay with `bump-tenants`.

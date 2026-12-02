@@ -12,7 +12,7 @@ runs:
       with:
         python-version: "3.13"
     - shell: bash
-      run: pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml -p collections
+      run: pip install -r requirements.txt && scripts/install-collections.sh
     - name: sops (pinned, checksum-verified)
       shell: bash
       run: |
