@@ -273,7 +273,8 @@ class Secrets(unittest.TestCase):
         self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
         for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
             self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
-        self.assertNotIn("commsgun", yaml.safe_dump(BLOCK).lower())  # the CA is named after the link
+        core = [p for p in sorted((ROOT / "roles/stack").rglob("*")) if p.is_file()]  # the CA is named after the link
+        self.assertEqual([str(p.relative_to(ROOT)) for p in core if "commsgun" in p.read_text().lower()], [])
         self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
 
     def test_the_sender_is_commsguns_default_sender_for_authelia(self):
@@ -287,13 +288,6 @@ class Secrets(unittest.TestCase):
         self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
                          {"dest": "{{ edge_root }}/authelia/config/certs/authelia-smtp-ca.crt",
                           "content": "{{ sso_smtp.ca_crt }}", "mode": "0644"})
-        # Its old name goes before Authelia's restart, which would otherwise keep trusting it from certs/.
-        old = find_task(TASKS, "Remove the SMTP CA under its old name")
-        self.assertEqual(old["ansible.builtin.file"], {"path": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
-                                                       "state": "absent"})
-        names = [t.get("name") for t in TASKS]
-        self.assertLess(names.index(BLOCK_NAME), names.index("Remove the SMTP CA under its old name"))
-        self.assertLess(names.index("Remove the SMTP CA under its old name"), names.index("Start the stack"))
         self.assertIn(task, BLOCK["block"])
         self.assertNotIn("notify", task)
         self.assertIn({"path": "{{ edge_root }}/authelia/config/certs", "mode": "0755"}, find_task(TASKS, "Stack directories")["loop"])

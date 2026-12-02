@@ -8,8 +8,6 @@ edge_tenants:
     routes: {ui: {zone: public, label: happybaby, host_port: 9212}}
     settings: {npi_search: true, auth_mode: oidc}
     adopt_volumes: {data: edge_happybabytracker-data}
-    retire_networks: [edge_happybabytracker]
-    retire_paths: [happybabytracker]
   - name: webhooks-mcp
     manifest: tenants/webhooks-mcp/manifest.yml
     images: {app: {pin: webhooks_mcp_image}}
@@ -18,7 +16,6 @@ edge_tenants:
       mcp: {zone: public, label: webhooks-mcp, host_port: 9100}
       ingest: {zone: private, label: webhooks, host_port: 9101}
     adopt_volumes: {data: edge_webhooks-data}
-    retire_paths: [webhooks-mcp]
   - name: commsgun
     manifest: tenants/commsgun/manifest.yml
     images: {api: {pin: commsgun_api_image}, ui: {pin: commsgun_ui_image}}
@@ -63,8 +60,6 @@ edge_tenants:
           email: {name: resend, per_minute: 60, per_day: 100}
           sms: null
     adopt_volumes: {data: edge_commsgun-data}
-    retire_networks: [edge_commsgun]
-    retire_paths: [commsgun]
 # The core project owns a link network (edge_<name>) and joins core_service to it; the tenant declares it external.
 edge_links:
   - {name: authelia-smtp, subnet: 172.16.200.16/28, core_service: authelia, tenant: commsgun, provides: smtp, address: 172.16.200.26}

@@ -11,7 +11,10 @@ from pathlib import Path
 import jinja2
 import yaml
 from jsonschema import Draft202012Validator, validators
-from jsonschema.exceptions import ValidationError, best_match
+from jsonschema.exceptions import SchemaError, ValidationError, best_match
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
@@ -27,7 +30,6 @@ CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "ca
 CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 # A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
 LINK_CORE_SERVICES = ("authelia",)
-CORE_TASKS = Path(__file__).resolve().parent.parent / "roles/stack/tasks/main.yml"
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
 
@@ -111,6 +113,22 @@ def _patterns(value, where: str):
             yield from _patterns(v, f"{where}[{i}]")
 
 
+def _unresolved_refs(schema):
+    """Each `$ref` in a declared schema's subschemas (as 2020-12 defines them) that does not resolve within the schema
+    itself, with no other registry (not even jsonschema's bundled meta-schemas). `$dynamicRef` is not checked."""
+    root = DRAFT202012.create_resource(schema)
+    pending = [(root, Registry().resolver_with_root(root))]
+    while pending:
+        resource, resolver = pending.pop()
+        ref = resource.contents.get("$ref") if isinstance(resource.contents, Mapping) else None
+        if isinstance(ref, str):
+            try:
+                resolver.lookup(ref)
+            except Unresolvable:
+                yield ref
+        pending.extend((sub, resolver.in_subresource(sub)) for sub in resource.subresources())
+
+
 def _sops_key(tenant: str, name: str) -> str:
     return f"{tenant}_{name}".replace("-", "_")
 
@@ -164,6 +182,18 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             re.compile(python_pattern(pattern))
         except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback
             raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({type(e).__name__}: {e})") from None
+    # Validating with a schema the meta-schema refuses (array-form `items`, an unknown type) raises instead of reporting.
+    for section in ("secrets", "settings"):
+        for sname, decl in manifest.get(section, {}).items():
+            if "schema" in decl:
+                try:
+                    Draft202012Validator.check_schema(decl["schema"], format_checker=None)
+                except SchemaError as e:
+                    where = ".".join([section, sname, "schema", *map(str, e.absolute_path)])
+                    raise fail(f"{where}: {e.message}") from None
+                for ref in _unresolved_refs(decl["schema"]):
+                    raise fail(f"{section}.{sname}.schema: $ref {ref!r} does not resolve within the schema"
+                               " (a declared schema may reference only itself)")
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])
@@ -371,17 +401,9 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
 
-    for path in entry.get("retire_paths", []):
-        if any(seg in (".", "..") for seg in path.split("/")):
-            raise fail(f"retire_paths: {path} is not a plain path under the edge root")
-        hit = next((c for c in retire_forbidden() if path == c or path.startswith(c + "/")), None)
-        if hit:
-            raise fail(f"retire_paths: {path} is {'' if path == hit else 'inside '}{hit}, which the core or the tenants own")
-
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
-        "retire_networks": list(entry.get("retire_networks", [])), "retire_paths": list(entry.get("retire_paths", [])),
         "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
         "refs": refs,
     }
@@ -390,15 +412,6 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         del r["service"], r["container_port"]
     return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
             "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs}
-
-
-def retire_forbidden() -> tuple[str, ...]:
-    """Paths under edge_root that retire_paths may never name or reach into: the stack role's "Stack directories" (read
-    from the role, the one list), the core compose file and the tenants' tree."""
-    tasks = yaml.safe_load(CORE_TASKS.read_text())
-    loop = next(t for t in tasks if t.get("name") == "Stack directories")["loop"]
-    core = tuple(d["path"].removeprefix("{{ edge_root }}/") for d in loop if d["path"].startswith("{{ edge_root }}/"))
-    return core + ("compose.yml", "tenants")
 
 
 def _check_reference(tenant: dict, ref: str) -> bool:
@@ -515,7 +528,6 @@ def build(vars: dict, root: Path) -> dict:
         "generated_secrets": [g for b in built for g in b["generated"]],
         "owner_secrets": [k for b in built for k in b["owner"]],
         "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
-        "retire_forbidden": list(retire_forbidden()),
         "tenant_name_pattern": python_pattern(TENANT_NAME_PATTERN),
     }
 
