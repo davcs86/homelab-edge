@@ -614,6 +614,25 @@ class Preflight(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(AFTER_PREFLIGHT, out)
 
+    def test_only_a_directory_counts_as_deployed(self):
+        """A stray file, or a symlink (to a directory or nowhere), at the tenant's path is not a deployed tenant."""
+        target = self.dir / "elsewhere"
+        target.mkdir()
+        for label, make in (("file", lambda p: p.write_text("stray\n")), ("symlink to a directory", lambda p: p.symlink_to(target)),
+                            ("dangling symlink", lambda p: p.symlink_to(self.dir / "missing"))):
+            with self.subTest(label):
+                path = self.dir / "edge/tenants/ok"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                make(path)
+                try:
+                    rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model,
+                                            {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+                finally:
+                    path.unlink()
+                self.assertNotEqual(rc, 0, out)
+                self.assertNotIn(AFTER_PREFLIGHT, out)
+                self.assertIn("Tenants new to this edge have unusable secrets: ok: ok_internal_api_token", out)
+
     def test_usable_secrets_pass(self):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, FIXTURE_VALUES)
         self.assertEqual(rc, 0, out)
