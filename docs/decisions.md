@@ -106,6 +106,16 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
   `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
+- **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
+  fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated
+  as hostile: a URL path is an allow-list (`'` and `,` had put a foreign redirect URI and a second audience into
+  Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
+  itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
+  or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). Patterns are bounded rather than timed: a
+  repeated group holding a repeat or an alternation is refused, polynomial backtracking within the length caps is the
+  accepted residue. `mem_limit` stays unbounded: its ceiling is the droplet's, an owner decision the registry review
+  makes.
 
 ## Known traps
 

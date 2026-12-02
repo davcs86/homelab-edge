@@ -191,7 +191,18 @@ pass the JSON Schema 2020-12 meta-schema when the manifest loads (array-form `it
 must resolve within it (it may reference only itself, not even the meta-schema's URL); either failure refuses the
 manifest, naming the field. Other differences are not translated, so write patterns that read alike in both: Python
 honours inline flags such as `(?i)` (an ECMA syntax error), reads `\A` and `\Z` as anchors (ECMA: the letters), and
-gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs in a few code points.
+gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs in a few code points. A manifest pattern is
+at most 256 characters and may not repeat a group holding a repeat or an alternation (exponential backtracking); a value
+longer than 1024 characters is refused rather than run against a pattern.
+
+A manifest holds the line against a hostile author. A URL path (`redirect_path`, a route's, a probe's and a healthcheck's
+`path`) is `^/[A-Za-z0-9._~/-]*$`, and a rate limit's `paths` may add `*` (Caddy's matcher wildcard); a secret file's
+`path` and a backup's `sqlite` have no `.` or `..` component; a name written bare into YAML (tenant, link, volume key,
+adopted volume, profile) must read back as itself. Authelia's template writes redirect URIs, audiences and scopes as
+JSON strings, braces escaped, since Authelia runs its file through `text/template` first. No name of the core (its
+Compose project, services, networks and volumes; the hosts, zones and Gatus endpoints its templates name; its OIDC
+client ids; its SOPS key sets in `scripts/core_secret_keys.py`) and no name another tenant derives (client id, Gatus
+endpoint, Caddy matcher, Compose service and container, volume, link), compared as each is used, may be claimed twice.
 
 ### 6.4 Interpolation
 
@@ -287,14 +298,15 @@ Authelia's notifier must reach an SMTP listener, and with commsgun as a tenant t
 1. Load and validate every manifest and registry entry (schema, references, forbidden fields, subnets, ports, names).
    Any failure stops the play here, before a file is written.
 2. Pre-flight (`site.yml` pre_tasks): a tenant with no directory on the edge yet (its first deploy, a migration, a
-   rebuild) must have usable secrets, or the play stops before any role changes the edge, naming tenants and keys.
+   rebuild) must have usable secrets and settings, or the play stops before any role changes the edge, naming tenants
+   and keys (a setting by path and failed rule).
 3. Departed tenants (pre_tasks): each directory under `tenants/` whose name is not a registered tenant is brought down
    by its directory name (`-p <name>`, never `-v`) and removed, before the core starts and needs their loopback ports.
    A directory whose name is not a valid tenant name stops the play before anything is stopped or removed.
 4. Render the core: compose file (with the link networks), Caddyfile, Gatus config, Authelia clients, split-horizon
    records, backup scripts. Tenant-derived parts come from loops over the validated tenants. Bring the core up
    (unchanged "Start the stack", with `remove_orphans`).
-5. For each tenant: check secrets (reported by key), write env files and secret files, render its compose file,
+5. For each tenant: check secrets and settings (reported by key and setting path), write env files and secret files, render its compose file,
    create a missing adopted volume, `docker compose up --wait`, then restart a service whose secret files changed. A
    tenant failure is recorded and the loop continues. (During the migrations the loop also removed `retire_networks`
    first and `retire_paths` last; 6.5.)
@@ -426,3 +438,5 @@ the migration pull requests, and `docs/decisions.md`.
 - The tests that pin the real edge (its tenant list, its OIDC clients and groups, the OIDC pair count) list a new tenant
   too, so adding one touches those tests but no role or template (section 3's goal, narrowed).
 - Stage 5 recorded two amendments from the tenant kit design (its § 6.13): `roles` and `oidc[].groups` (6.3).
+- The final review's fix wave: URL paths are an allow-list, the core's names and every derived name are unique, patterns
+  are bounded, and a setting that fails its schema is a named pre-flight problem (6.3, 6.8).
