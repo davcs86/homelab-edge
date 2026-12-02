@@ -386,24 +386,23 @@
     - name: The SMTP CA is a PEM certificate
       ansible.builtin.assert:
         that:
-          - edge_secrets.commsgun_smtp_tls_ca_crt is defined
-          - edge_secrets.commsgun_smtp_tls_ca_crt is string
-          - edge_secrets.commsgun_smtp_tls_ca_crt is match('-----BEGIN CERTIFICATE-----')
-        fail_msg: "secrets/edge.sops.yaml: commsgun_smtp_tls_ca_crt is missing or not a PEM certificate"
+          - sso_smtp.ca_crt is defined
+          - sso_smtp.ca_crt is string
+          - sso_smtp.ca_crt is match('-----BEGIN CERTIFICATE-----')
+        fail_msg: "sso_smtp.ca_crt is missing or not a PEM certificate"
         quiet: true
 
     # The sender sits inside a single-quoted YAML scalar of configuration.yml.
     - name: Authelia's sender fits a single-quoted line
       ansible.builtin.assert:
         that:
-          - edge_secrets.commsgun_senders.authelia is defined
-          - edge_secrets.commsgun_senders.authelia.default_sender is defined
-          - edge_secrets.commsgun_senders.authelia.default_sender is string
-          - "\"'\" not in edge_secrets.commsgun_senders.authelia.default_sender"
-          - "'\\\\' not in edge_secrets.commsgun_senders.authelia.default_sender"
-          - "'\\r' not in edge_secrets.commsgun_senders.authelia.default_sender"
-          - "'\\n' not in edge_secrets.commsgun_senders.authelia.default_sender"
-        fail_msg: "secrets/edge.sops.yaml: commsgun_senders.authelia.default_sender is missing or holds a quote, backslash or line break"
+          - sso_smtp.sender is defined
+          - sso_smtp.sender is string
+          - "\"'\" not in sso_smtp.sender"
+          - "'\\\\' not in sso_smtp.sender"
+          - "'\\r' not in sso_smtp.sender"
+          - "'\\n' not in sso_smtp.sender"
+        fail_msg: "sso_smtp.sender is missing or holds a quote, backslash or line break"
         quiet: true
 
     # 4.39.28 reads only the X_AUTHELIA_CONFIG_FILTERS name; with any other every env template stays literal.
@@ -433,7 +432,7 @@
           LLDAP_DATABASE_URL='sqlite:///data/users.db?mode=rwc'
         mode: "0600"
 
-    - name: Commsgun SMTP CA for Authelia
+    - name: SMTP CA for Authelia
       ansible.builtin.copy:
         dest: "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
         content: "{{ sso_smtp.ca_crt }}"

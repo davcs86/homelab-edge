@@ -52,7 +52,12 @@ class Lazy(dict):
         self.ctx = ctx
 
     def __getitem__(self, key):
-        return resolve(super().__getitem__(key), self.ctx)
+        raw = super().__getitem__(key)
+        expr = re.fullmatch(r"\{\{\s*(.*?)\s*\}\}", raw) if isinstance(raw, str) else None
+        try:  # a lone expression keeps its type; a missing secret is undefined, so `is defined` fails the assert
+            return VARS_ENV.compile_expression(expr.group(1), undefined_to_none=False)(**self.ctx) if expr else resolve(raw, self.ctx)
+        except jinja2.UndefinedError:
+            return jinja2.StrictUndefined(name=f"sso_smtp.{key}")
 
 
 def load_vars():
@@ -258,10 +263,11 @@ class Secrets(unittest.TestCase):
         self.assertEqual([line for line in source.splitlines() if "commsgun" in line and not line.startswith("#")], [])
         other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
         self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
-        for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), ("Commsgun SMTP CA for Authelia", "{{ sso_smtp.ca_crt }}")):
-            copy = yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"])
-            self.assertIn(read, copy, name)
-            self.assertNotIn("commsgun_", copy, name)
+        for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
+            self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
+        # The CA's file name stays until commsgun migrates: renaming it moves a deployed file.
+        block = yaml.safe_dump(BLOCK).replace("/authelia/config/certs/commsgun-smtp-ca.crt", "/authelia/config/certs/CA")
+        self.assertNotIn("commsgun", block.lower())
         self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
 
     def test_the_sender_is_commsguns_default_sender_for_authelia(self):
@@ -271,7 +277,7 @@ class Secrets(unittest.TestCase):
 
     def test_the_ca_is_trusted_from_the_config_mount(self):
         self.assertEqual(C["certificates_directory"], "/config/certs")
-        task = find_task(TASKS, "Commsgun SMTP CA for Authelia")
+        task = find_task(TASKS, CA_TASK)
         self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
                          {"dest": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
                           "content": "{{ sso_smtp.ca_crt }}", "mode": "0644"})
@@ -288,6 +294,7 @@ PLAIN_KEYS = ["authelia_session_secret", "authelia_storage_encryption_key", "aut
 FAKE_PEM = "-----BEGIN PRIVATE KEY-----\nZmFrZS1qd2tzLWtleQ==\n-----END PRIVATE KEY-----\n"
 BLOCK_NAME = "SSO secrets and configuration"
 AUTHELIA_ENV_TASK, LLDAP_ENV_TASK, CONFIG_TASK = "Authelia environment", "Lldap environment", "Authelia configuration"
+CA_TASK = "SMTP CA for Authelia"
 CREATE_TASK, OWNER_TASK = "Create the SSO containers and their volumes", "SSO volumes belong to uid 10001"
 PINS = {"authelia_image": "authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54",
         "lldap_image": "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"}
@@ -442,12 +449,14 @@ class StackAssertions(unittest.TestCase):
 
     def test_the_smtp_ca_must_be_a_pem_and_the_sender_fit_its_line(self):
         for bad in (None, 7, "", "not a pem"):
-            self.assertIsNotNone(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)), repr(bad))
-        for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>"):
+            self.assertEqual(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)),
+                             "sso_smtp.ca_crt is missing or not a PEM certificate", repr(bad))
+        sender_msg = "sso_smtp.sender is missing or holds a quote, backslash or line break"
+        for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>", 7):
             msg = first_failure(stack_secrets(commsgun_senders={"authelia": {"senders": [bad], "default_sender": bad}}))
-            self.assertIsNotNone(msg, repr(bad))
-            self.assertNotIn("example.com", msg)
-        self.assertIsNotNone(first_failure(stack_secrets(commsgun_senders={})))
+            self.assertEqual(msg, sender_msg, repr(bad))
+        for senders in ({}, {"authelia": {}}):
+            self.assertEqual(first_failure(stack_secrets(commsgun_senders=senders)), sender_msg, senders)
 
     def test_the_jwks_key_must_be_a_pkcs8_pem(self):
         key = "authelia_oidc_jwks_key"
