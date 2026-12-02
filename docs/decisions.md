@@ -517,9 +517,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - a file in a reached role outside `tasks/`, `handlers/`, `defaults/`, `vars/`, `meta/`, `templates/` and `files/`, or
     under `filter_plugins/`, that is not on the reviewed code list (only `*.pyc` is skipped); and, in each reviewed file
     and every repo-local module it imports, an import outside that file's allow-list or a write, `os`, `subprocess`,
-    `socket`, `shutil`, `importlib`, `eval`/`exec`/`__import__` outside the functions the list names (checked on the AST);
-  - a `lookup`, `query`, `q` or `with_<plugin>` whose plugin is not on the read-only list or cannot be judged statically,
-    in any task value or condition, play keyword, `vars_files` or role `defaults`/`vars` file, or role template;
+    `socket`, `shutil`, `importlib`, `eval`/`exec`/`__import__` outside the functions the list names (checked on the AST).
+    That rule is a deny-list: it catches accidental and plain additions, not deliberately obfuscated code, which review
+    must catch;
+  - a `lookup`, `query`, `q` or `with_<plugin>` whose plugin is not on the read-only list or not a literal: in every YAML
+    string the walk reads (task values and conditions, play keywords, `vars_files` and role `defaults`/`vars` files) it is
+    found lexically, as the word followed by `(`, however Ansible evaluates the string; in role templates, by Jinja's parser;
   - a role dependency carrying more than its name; a templated module name, key, `register` or loop variable; a condition
     that is not one expression;
   - `check_mode` false in any spelling and not on the reviewed read-only list, templated, or set on a play, role entry or

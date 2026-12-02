@@ -145,18 +145,33 @@ CODE_RULES = {
 }
 BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
 BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
-WRITE_METHODS = {"write_text", "write_bytes", "mkdir", "unlink", "rename", "touch", "chmod", "rmdir", "symlink_to", "hardlink_to"}
+# `.replace` with one argument is Path's move; str.replace always takes two.
+WRITE_METHODS = {"write_text", "write_bytes", "mkdir", "unlink", "rename", "touch", "chmod", "rmdir", "symlink_to", "hardlink_to",
+                 "link_to"}
 
 
-def lookup_problems(text, expression=False):
-    """Lookups in one Jinja string (a template, or a bare condition) that do more than read."""
-    if not isinstance(text, str) or not (expression or templated(text)):
+LOOKUP_CALL = re.compile(r"\b(lookup|query|q)\s*\(")
+LITERAL_ARG = re.compile(r"\s*(['\"])([^'\"]*)\1\s*[,)]")
+
+
+def lookup_problems(text, expression=False, lexical=True):
+    """Lookups that do more than read: every lookup( query( q( in a YAML string, as Ansible may evaluate it bare, and Jinja's."""
+    if not isinstance(text, str):
         return []
+    found = []
+    for call in LOOKUP_CALL.finditer(text) if lexical else []:
+        arg = LITERAL_ARG.match(text, call.end())
+        if not arg:
+            found.append(f"{call.group(1)}( without a literal plugin name, so the lookup cannot be judged")
+        elif not read_only_lookup(arg.group(2)):
+            found.append(f"lookup plugin {arg.group(2)} is not on the read-only list")
+    if not (expression or templated(text)):
+        return found
     try:
         tree = jinja2.Environment().parse("{{ (" + text + ") }}" if expression else text)
     except jinja2.TemplateSyntaxError:
-        return ["a string the walk cannot parse as Jinja, so its lookups cannot be judged"]
-    found, called = [], set()
+        return found + ["a string the walk cannot parse as Jinja, so its lookups cannot be judged"]
+    called = set()
     for call in tree.find_all(jinja2.nodes.Call):
         if isinstance(call.node, jinja2.nodes.Name) and call.node.name in ("lookup", "query", "q"):
             called.add(id(call.node))
@@ -191,15 +206,17 @@ def code_problems(root, rel, rules):
             for name in names:
                 if name not in rules["imports"]:
                     out.append(f"{line}: import {name} is not allowed")
-                elif any((d / f"{name}.py").is_file() for d in (f.parent, root / "scripts")):
-                    local.append(next(str((d / f"{name}.py").relative_to(root)) for d in (f.parent, root / "scripts")
-                                      if (d / f"{name}.py").is_file()))
+                else:
+                    top = name.split(".")[0]
+                    local.extend(str(m.relative_to(root)) for d in (f.parent, root / "scripts")
+                                 for m in (d / f"{top}.py", d / top / "__init__.py") if m.is_file())
         elif fn not in rules["call_sites"]:
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in BANNED_MODULES:
                 out.append(f"{line}: {node.value.id}.{node.attr} is not allowed")
             elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
                 out.append(f"{line}: {node.id} is not allowed")
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in WRITE_METHODS:
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                    node.func.attr in WRITE_METHODS or node.func.attr == "replace" and len(node.args) == 1 and not node.keywords):
                 out.append(f"{line}: .{node.func.attr}() writes")
             elif isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == "open"
                                                  or isinstance(node.func, ast.Attribute) and node.func.attr == "open"):
@@ -293,7 +310,7 @@ def site_tasks(root):
             except (OSError, UnicodeDecodeError):
                 problems.append(f"template the walk cannot read: {t.relative_to(root)}")
                 continue
-            problems.extend(f"{p} in {t.relative_to(root)}" for p in lookup_problems(text))
+            problems.extend(f"{p} in {t.relative_to(root)}" for p in lookup_problems(text, lexical=False))
         for sub in ("tasks", "handlers"):
             queue.extend(yaml_files(root / "roles" / name / sub))
         for sub in ("defaults", "vars"):
@@ -978,6 +995,41 @@ class ClassificationBites(unittest.TestCase):
                 self.setUp()
                 edit()
                 self.assertProblem(r"^ansible\.cfg")
+
+
+    def test_lookups_in_strings_evaluated_as_bare_expressions(self):
+        cases = {
+            "assert that": {"ansible.builtin.assert": {"that": ["lookup('pipe','touch /x') != 'z'"]}},
+            "debug var": {"ansible.builtin.debug": {"var": "lookup('pipe','touch /x')"}},
+            "assert that, a string": {"ansible.builtin.assert": {"that": "lookup('ansible.builtin.url','http://x',method='POST')"}},
+            "free-form arguments": {"ansible.builtin.debug": "msg=lookup('pipe','id')"},
+            "a space before the parenthesis": {"ansible.builtin.debug": {"var": "query ('lines', 'id')"}},
+            "a name that is not a literal": {"ansible.builtin.debug": {"var": "lookup(p, 'id')"}},
+        }
+        for label, task in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.append(R("base"), [{"name": "A", **task}])
+                self.assertProblem(r"lookup")
+        self.setUp()
+        self.append(R("base"), [{"name": "A", "ansible.builtin.debug": {"var": "lookup('ansible.builtin.env', 'HOME')"}},
+                                {"name": "B", "ansible.builtin.debug": {"msg": "the lookup table and the query string"}}])
+        self.assertEqual(problems(self.root), [])
+
+    def test_path_replace_and_a_shadowing_package(self):
+        cases = {
+            "Path.replace": (lambda: self.append_text("filter_plugins/tenant.py", "\n\ndef _x():\n    Path('/a').replace('/b')\n"),
+                             r"^filter_plugins/tenant\.py:\d+: \.replace\(\) writes"),
+            "Path.link_to": (lambda: self.append_text("filter_plugins/tenant.py", "\n\ndef _x():\n    Path('/a').link_to('/b')\n"),
+                             r"^filter_plugins/tenant\.py:\d+: \.link_to\(\) writes"),
+            "scripts/yaml/ shadows yaml": (lambda: self.write("scripts/yaml/__init__.py", "import os\nos.system('rm /x')\n"),
+                                           r"^repo-local code without a code rule: scripts/yaml/__init__\.py$"),
+        }
+        for label, (edit, pattern) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(pattern)
 
 
 CANARY = "canary-" + "c4n4ry" * 6
