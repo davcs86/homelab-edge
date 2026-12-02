@@ -106,6 +106,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
   `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
+- **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
+  fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated
+  as hostile: a URL path is an allow-list (`'` and `,` had put a foreign redirect URI and a second audience into
+  Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
+  itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
+  or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). A declared pattern runs in a child process
+  killed after `MATCH_SECONDS` (1 s), within 5 s in all per build, pre-flight call or render (`PATTERN_SECONDS_TOTAL`),
+  and a timeout, a dead child or an answer out of turn is a refusal: that is the guarantee. Shape checks
+  could not converge (each re-review found a new exponential form: `(aa?)+`, Python's `{,n}`, `(?x)` comments, and
+  `a*a*a*a*$` at n^k), and neither a signal nor a thread interrupts a backtracking `re` call in Ansible's worker. The
+  shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
+  droplet's, an owner decision the registry review makes.
 
 ## Known traps
 

@@ -175,6 +175,25 @@ def root_exists(path):
     return run(*cmd, env=env).returncode == 0
 
 
+def matcher_children():
+    """Pids of running pattern-matcher children (tenant_model._CHILD) other than this process's."""
+    found = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"import json, re, sys" in (proc / "cmdline").read_bytes():
+                if int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1]) != os.getpid():  # not this test's own
+                    found.append(int(proc.name))
+        except OSError:  # gone while listed
+            pass
+    return found
+
+
+def apps_min_items(m):
+    """An ok-files manifest edit: its config setting's apps need two entries, and the fixture gives one."""
+    m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
+    m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "#/$defs/apps"}
+
+
 FIXTURE_LONG_VALUES = [v for v in FIXTURE_VALUES.values() if isinstance(v, str) and len(v) >= 20]
 
 
@@ -359,6 +378,12 @@ class RoleTasks(unittest.TestCase):
             self.assertEqual(lines(), [want, want])
             (d / "files/api/server.key").write_text("KEY2\n")
             self.assertNotEqual(lines()[0], want)
+            # An empty or malformed record is no applied hash: no restart, and the next record replaces it.
+            now = lines()[0]
+            for record in ("", "\n", "garbage\n", want[:-1] + "\n", f"{want}\n{want}\n", want.upper() + "\n"):
+                with self.subTest(repr(record)):
+                    (d / "ok-files-api.files.applied.sha256").write_text(record)
+                    self.assertEqual(lines(), [now, "none"])
         finally:
             shutil.rmtree(d)
 
@@ -397,6 +422,15 @@ class RoleWithoutDaemon(unittest.TestCase):
                 self.assertNotIn("t" * 40, out)
                 for name in ("ok-api.env", "ok-ui.env"):
                     self.assertFalse(root_exists(edge / "tenants/ok" / name))
+
+    def test_a_setting_that_fails_its_schema_is_named_and_nothing_is_written(self):
+        """Shown by "Secrets are usable" before the tenant's directory exists, so it does not count as deployed."""
+        ok_files = tenant_of(mt.build_with("ok-files", manifest_edit=apps_min_items), "ok-files")
+        rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok_files]}, FIXTURE_VALUES,
+                           env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(failures(out), ["ok-files: setting config does not match its schema at apps (minItems)"], out)
+        self.assertFalse(root_exists(self.dir / "edge/tenants/ok-files"))
 
     def test_an_adopted_volume_is_created_only_when_docker_says_it_is_missing(self):
         """A fake docker: volume `present` exists, `absent` is missing, `broken` cannot be inspected; nothing else works."""
@@ -491,6 +525,36 @@ class RetireOrder(unittest.TestCase):
         self.assertIn("'down'", down["argv"])
         self.assertNotRegex(down["argv"], r"['\"](-v|--volumes)['\"]")
 
+    def test_a_project_without_its_file_goes_down_from_a_root_that_holds_nothing_compose_reads(self):
+        """Compose reads a compose file, or a .env (COMPOSE_FILE), from its working directory and each parent, so no
+        directory but / itself is free of parents; / is checked for each before such a project goes down."""
+        tasks = yaml.safe_load((ROOT / "roles/tenant/tasks/retire.yml").read_text())
+        names = [t.get("name") for t in tasks]
+        look, check = (tasks[names.index(n)] for n in ("Files at / that Compose would read", "Compose would read nothing at /"))
+        down = tasks[names.index("Bring down tenants that left the registry")]
+        self.assertLess(names.index(look["name"]), names.index(check["name"]))
+        self.assertLess(names.index(check["name"]), names.index(down["name"]))
+        self.assertEqual((look["ansible.builtin.stat"]["path"], look["loop"]),
+                         ("/{{ item }}", ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", ".env"]))
+        self.assertTrue(down["ansible.builtin.command"]["chdir"].endswith("else '/' }}"))
+        env = jinja2.Environment()
+
+        def evaluate(expr, **ctx):
+            return env.compile_expression(expr.strip().removeprefix("{{").removesuffix("}}"))(**ctx)
+        departed = {"results": [{"item": "gone", "stat": {"exists": True}}, {"item": "partial", "stat": {"exists": False}}]}
+        for when, results in ((look["when"], departed), (check["when"], departed)):
+            self.assertTrue(evaluate(when, _departed_compose=departed))
+            self.assertFalse(evaluate(when, _departed_compose={"results": departed["results"][:1]}))
+        for present, ok in (([], True), ([".env"], False), (["compose.yml", ".env"], False)):
+            with self.subTest(present):
+                results = {"results": [{"item": n, "stat": {"exists": n in present}} for n in look["loop"]]}
+                found = evaluate(check["vars"]["_found"], _root_compose_files=results)
+                self.assertEqual(found, present)
+                self.assertEqual(evaluate(check["ansible.builtin.assert"]["that"], _found=found), ok)
+        message = env.from_string(check["ansible.builtin.assert"]["fail_msg"]).render(_found=[".env"], _departed_compose=departed)
+        self.assertEqual(message, "/ holds .env, which docker compose down would read for departed tenant partial (no compose file), "
+                                  "so nothing was stopped or removed; move it away")
+
     def test_the_edge_root_is_checked_first(self):
         for path in ("roles/tenant/tasks/retire.yml", "roles/tenant/tasks/main.yml"):
             first = yaml.safe_load((ROOT / path).read_text())[0]
@@ -567,6 +631,29 @@ class Preflight(unittest.TestCase):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("ok-files: ok_files_senders has no b.senders", out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+
+    def test_a_slow_pattern_is_refused_inside_ansible_naming_the_key_and_leaving_no_child(self):
+        """The bound holds in Ansible's worker; the value is in no output, and no matcher child outlives the play."""
+        model = mt.build_with(manifest_edit=lambda m: m["secrets"]["admin_username"].update(pattern="^a*a*a*a*a*$"))
+        start = time.monotonic()
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, {**FIXTURE_VALUES, "ok_admin_login": "a" * 1000 + "!"})
+        self.assertLess(time.monotonic() - start, 60)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(f"ok: secret ok_admin_login could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s", out)
+        self.assertNotIn("a" * 20, out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+        # A worker ends with os._exit (no atexit): its idle child reads EOF on stdin and exits on its own, at once.
+        deadline = time.monotonic() + 5
+        while matcher_children() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(matcher_children(), [])
+
+    def test_a_setting_that_fails_its_schema_is_named_before_the_core_changes(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", mt.build_with("ok-files", manifest_edit=apps_min_items),
+                                FIXTURE_VALUES)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ok-files: setting config does not match its schema at apps (minItems)", out)
         self.assertNotIn(AFTER_PREFLIGHT, out)
 
     def test_a_deployed_tenant_keeps_failure_isolation(self):
@@ -710,6 +797,80 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
                 self.assertIn("edge_root must be an absolute path other than /", out)
                 self.assertEqual(self.calls(), [])
         self.assertTrue((self.edge / "tenants/gone/compose.yml").exists())
+
+
+JINJA = "{{ 7*6 }} {% if true %}yes{% endif %} {# c #}"
+PLANT = '''import copy
+
+
+def plant(model):
+    """Returns the model with TEXT where only a filter could put it: the schema refuses braces there."""
+    model = copy.deepcopy(model)
+    for r in model["routes"]:
+        if r["kind"] == "mcp":
+            r["path"] = "/" + TEXT
+    for t in model["tenants"]:
+        for s in t["services"]:
+            s["mem_limit"] = TEXT
+    return model
+
+
+class FilterModule:
+    def filters(self):
+        return {"plant": plant}
+'''
+
+
+@unittest.skipUnless(ansible_playbook(), "ansible-playbook is required")
+class ManifestValuesAreNeverJinja(unittest.TestCase):
+    """EDGE-15 holds because ansible-core writes a value a filter returned as data, never as a template: a manifest's
+    env value reaches the env file literally, and a string planted past the schema reaches the compose file and the
+    Caddyfile literally. A trusted extra var holding the same text is templated, which shows the check can see it."""
+
+    def test_on_the_pinned_ansible_core(self):
+        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.txt").read_text(), re.M).group(1)
+        version = run(ansible_playbook(), "--version").stdout.split("[core ")[1].split("]")[0]
+        self.assertEqual(version, pin, "run this test on the pinned ansible-core")
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        shutil.copytree(FIXTURES, d / "fixtures")
+        path = d / "fixtures/ok/manifest.yml"
+        manifest = yaml.safe_load(path.read_text())
+        manifest["services"]["api"]["env"]["JINJA"] = JINJA
+        path.write_text(yaml.safe_dump(manifest, sort_keys=False))
+        (d / "filters").mkdir()
+        (d / "filters/plant.py").write_text(PLANT.replace("import copy\n", f"import copy\n\nTEXT = {JINJA!r}\n", 1))
+        env_content = task("Env files")["ansible.builtin.copy"]["content"]
+        out = d / "out"
+        play = [{"name": "Values", "hosts": "localhost", "gather_facts": False, "tasks": [
+            {"name": "Model", "ansible.builtin.set_fact": {
+                "edge_tenant_model": "{{ tenant_inputs | tenant_model(fixture_root) | plant }}"}},
+            {"name": "Render", "ansible.builtin.set_fact": {
+                "tenant": "{{ edge_tenant_model.tenants[0] }}",
+                "_tenant_rendered": "{{ edge_tenant_model.tenants[0] | tenant_render(edge_secrets, "
+                                    "{'authelia_public_hostname': authelia_public_hostname}) }}"}},
+            {"name": "Env file", "ansible.builtin.copy": {"dest": f"{out}/ok-api.env", "content": env_content, "mode": "0600"},
+             "vars": {"item": "{{ tenant.services[0] }}"}},
+            {"name": "Compose file", "ansible.builtin.template": {"src": str(ROOT / "roles/tenant/templates/compose.yml.j2"),
+                                                                 "dest": f"{out}/compose.yml", "mode": "0600"}},
+            {"name": "Caddyfile", "ansible.builtin.template": {"src": str(ROOT / "roles/stack/templates/Caddyfile.j2"),
+                                                              "dest": f"{out}/Caddyfile", "mode": "0600"}},
+            {"name": "Control", "ansible.builtin.copy": {"dest": f"{out}/control", "content": "{{ control }}", "mode": "0600"}}]}]
+        out.mkdir()
+        (d / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+        with os.fdopen(os.open(d / "vars.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump({"tenant_inputs": mt.VARS, "fixture_root": str(d / "fixtures"), "control": JINJA,
+                       "edge_secrets": FIXTURE_VALUES, "ansible_python_interpreter": sys.executable}, f)
+        env = {**os.environ, "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
+               "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+        r = run(ansible_playbook(), "-c", "local", str(d / "play.yml"), "-e", f"@{d / 'vars.json'}", env=env, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((out / "control").read_text(), "42 yes ")  # a trusted var is a template
+        self.assertIn(f"JINJA='{JINJA}'\n", (out / "ok-api.env").read_text())
+        self.assertIn(f"    mem_limit: {JINJA}\n", (out / "compose.yml").read_text())
+        self.assertIn(f"@mcp path /{JINJA} /.well-known/oauth-protected-resource/{JINJA}\n", (out / "Caddyfile").read_text())
+        for name in ("ok-api.env", "compose.yml", "Caddyfile"):
+            self.assertNotIn("42", (out / name).read_text().replace(str(d), ""), name)
 
 
 # ---------- with a daemon ----------

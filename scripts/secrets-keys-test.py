@@ -70,7 +70,10 @@ class Extraction(unittest.TestCase):
         fixtures = Path(__file__).resolve().parent / "tenant-fixtures"
         platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
                     "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
-                    "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n")
+                    "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
+                    "authelia_public_hostname: auth.public.example.com\nheadscale_hostname: hs.example.com\n"
+                    "status_private_hostname: status.private.example.com\nntfy_private_hostname: ntfy.private.example.com\n"
+                    "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nauthelia_oidc_clients: []\nsso_groups: []\n")
         d = tree({"inventories/prod/group_vars/all/platform.yml": platform,
                   "inventories/prod/group_vars/all/tenants.yml": (fixtures / "registry.yml").read_text(),
                   **{f"{n}/manifest.yml": (fixtures / n / "manifest.yml").read_text() for n in ("ok", "ok-mcp", "ok-files")}})

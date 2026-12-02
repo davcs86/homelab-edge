@@ -1,7 +1,7 @@
 # homelab-edge — Constitution Findings
 
 Defects and drift surfaced by `/context-constitution` (context-forge) on 2026-11-15; last refreshed 2026-12-02 from branch
-`ccr-0ad176f2-oqusnc` at commit `c0a18fd` while deriving the constitution. These are for triage,
+`ccr-0ad176f2-oqusnc` at commit `77aefe1` while deriving the constitution. These are for triage,
 not governance: a defect is not a rule. This log is maintained (**CF-N12**): `/context-constitution refresh` re-verifies
 every open row and retires the rows that no longer reproduce to `## Resolved`.
 
@@ -14,7 +14,7 @@ every open row and retires the rows that no longer reproduce to `## Resolved`.
 
 ## Latent bugs (looks broken, not merely non-obvious)
 
-- `playbooks/site.yml#_tenant_inputs` omits `sso_groups`, so on the edge `scripts/tenant_model.py#build` runs `_check_groups(built, [])` and the core-group collision check never fires at deploy (found 2026-12-02). CI still catches a real collision because offline builds use the full inventory (`scripts/tenant-manifest-test.py#test_a_group_two_sources_would_produce_is_refused_naming_both`). Low impact; the instance behind EDGE-16. Action: add `sso_groups` to `_tenant_inputs`.
+_None open._
 
 ## Dead / orphaned code
 
@@ -71,6 +71,8 @@ Fixed on branch `sdd/stage1-docs` (stage 1 clean-up); checks run locally on 2026
 | `scripts/tenant-snapshot.py` kept a reader for tenants hand-wired in `roles/stack` (`HAND_WIRED = ()`) | `scripts/tenant-snapshot.py` (`HAND_WIRED`, `capture_env`, `capture_compose`) | 2026-12-02 | Removed with its helpers: every edge tenant is migrated. A capture before and after the removal is byte-identical; `tenant-snapshot-test.py` OK |
 
 - **Resolved 2026-12-02** — `.github/workflows/verify.yml` now emits a non-fatal `::warning … app check is temporarily non-fatal` under a `TODO(verify): restore fail-closed once xstockstrat runs`; the remainder is an open marker (below). *Was:* verify now requires `GET /trader/api/health` = 200, so the daily run also fails while the prod app is offline (run 46 saw 502), whereas `POST /agent` tolerates 502. Is "app down fails verify" intended, or should this path accept "not 404" like `/agent`? Status: **open** (owner).
+
+- **Resolved 2026-12-02** — fixed on `main` before this refresh merged (`5497d96`): `playbooks/site.yml#_tenant_inputs` now passes `sso_groups`, and the model refuses to build without every `CORE_INPUT_VARS` name. *Was:* `playbooks/site.yml#_tenant_inputs` omits `sso_groups`, so on the edge `scripts/tenant_model.py#build` runs `_check_groups(built, [])` and the core-group collision check never fires at deploy (found 2026-12-02). CI still catches a real collision because offline builds use the full inventory (`scripts/tenant-manifest-test.py#test_a_group_two_sources_would_produce_is_refused_naming_both`).
 
 ---
 _Surfaced by [context-forge](https://github.com/davcs86/agent-plugins). Open items above are defects to
