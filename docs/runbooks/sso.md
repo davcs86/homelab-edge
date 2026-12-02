@@ -284,4 +284,4 @@ logins fail. In P1 no app holds a secret yet.
 3. Give the app the plain value: xstockstrat copies it into its config service (`ui/oidc.client_secret`, § 6 step 2);
    commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its UI env, restarted on
    change by the same deploy); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
-   (`OIDC_CLIENT_SECRET` in its `ui.env`; the env-file change recreates the UI).
+   (`OIDC_CLIENT_SECRET` in its `happybabytracker-ui.env`; the env-file change recreates the UI).
