@@ -123,6 +123,31 @@ the failed run's log: every task marked `changed` before the failure names the f
 
 A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `secrets/README.md`). Then run **verify**.
 
+## Plan a deploy (check mode)
+
+A plan runs `site.yml` in check mode and lists the tasks that would change something, without changing the edge: run it
+right after a normal deploy to prove a refactor changes nothing. Until the `deploy` workflow has a `plan` mode, run it by hand
+from a machine that can deploy (requirements installed, the SOPS age key, SSH to the edge over the tailnet as the deploy user):
+
+```sh
+ANSIBLE_STDOUT_CALLBACK=ansible.posix.json ansible-playbook playbooks/site.yml --check --diff > plan.json
+python3 scripts/plan-report.py --allow plan-allow.txt plan.json; echo "exit $?"
+rm plan.json
+```
+
+- `ansible.posix.json` is the `ansible.posix` collection's stdout callback (pinned in `requirements.yml`); it is the only
+  setting needed. Keep stderr out of `plan.json`. The file holds the diff of every changed task without `no_log`, so it never
+  leaves the machine; the report prints only host, play, task name and task file.
+- Exit 0: nothing changed, or only tasks in `plan-allow.txt` (`ALLOWED` lines). Exit 1: a `CHANGED` line, or a `STALE`
+  allow-list entry that matched nothing (remove it). Exit 2: the plan did not complete (a host failed or was unreachable,
+  the output is not callback JSON, or an allow-list line has no reason), so it proves nothing.
+- Read-only commands still run (`docker inspect`/`ps`, `headscale ... list`, hash compares, health and certificate probes).
+  Every command that would change something is skipped and prints `would run: ...` in a task named `Would run: <task>`,
+  which reports changed exactly when the deploy would run it (a handler's command is skipped silently: the task that notified
+  it is listed); `scripts/check-mode-test.py` keeps every command task classified.
+- A plan cannot show: a restart that a not-yet-written file would cause (the file's own task is listed instead); a Caddyfile
+  that `caddy validate` would refuse (validation runs only on a write); a tenant not deployed yet (its tasks fail, exit 2).
+
 ## Break glass
 
 If headscale is down, SSH over the tailnet is too. Use the DigitalOcean web console (Droplet → Access → Recovery/Droplet

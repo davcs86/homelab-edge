@@ -505,3 +505,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **ntfy upgrades are one-way without a manual step.** v2.31.1 moved the message database schema from 16 to 17 and v2.32.0 records the
   oldest schema each version still reads; going back to an older ntfy needs `UPDATE schema_version SET version = <n>` first (the v2.31.1
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
+- **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core 2.22):
+  a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken edge. Every
+  such task site.yml reaches is therefore either read-only with `check_mode: false` or skipped with `not ansible_check_mode` plus a
+  `Would run: <task>` debug; `scripts/check-mode-test.py` fails on an unclassified one (runbook: `recovery.md` § Plan a deploy).
