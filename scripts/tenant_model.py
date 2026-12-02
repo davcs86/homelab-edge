@@ -34,13 +34,19 @@ TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_
 
 def python_pattern(pattern: str) -> str:
     """An ECMA-262 pattern (the schemas' and the manifests' dialect) for Python's re: `$` outside a class becomes `\\Z`,
-    the string's end; Python's `$` also matches before a final newline, which would let "ok\\n" pass."""
+    the string's end; Python's `$` also matches before a final newline, which would let "ok\\n" pass. `[]` and `[^]`, which
+    Python reads as the start of a longer class, become a never-match and an any-character class."""
     out, i, in_class = [], 0, False
     while i < len(pattern):
         c = pattern[i]
         if c == "\\":
             out.append(pattern[i:i + 2])
             i += 2
+            continue
+        if not in_class and pattern.startswith(("[]", "[^]"), i):  # ECMA-262's empty class and its any-character class
+            empty = pattern.startswith("[]", i)
+            out.append(r"(?!)" if empty else r"[\s\S]")
+            i += 2 if empty else 3
             continue
         if in_class:
             in_class = c != "]"
@@ -58,7 +64,8 @@ def _pattern(validator, pattern, instance, schema):
         yield ValidationError(f"{instance!r} does not match {pattern!r}")
 
 
-# Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`.
+# Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
+# is not translated, so the manifest schema refuses it in a declared schema.
 Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
 
 
@@ -85,10 +92,26 @@ def load_vars(vars_dir: Path) -> dict:
 
 def _validate(schema_name: str, doc, label: str) -> None:
     schema = json.loads((SCHEMAS / schema_name).read_text())
+    # A `$ref` to another schema's $id (its file name) resolves only while that schema is embedded here.
+    others = {p.name: json.loads(p.read_text()) for p in SCHEMAS.glob("*.schema.json") if p.name != schema_name}
+    schema["$defs"] = {**schema.get("$defs", {}), **others}
     error = best_match(Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(doc))
     if error is not None:
         where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
         raise TenantError(label, f"{where}: {error.message}")
+
+
+def _patterns(value, where: str):
+    """Every `pattern` string in a manifest, the ones inside its declared JSON Schemas included."""
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if k == "pattern" and isinstance(v, str):
+                yield f"{where}.{k}".lstrip("."), v
+            else:
+                yield from _patterns(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _patterns(v, f"{where}[{i}]")
 
 
 def _sops_key(tenant: str, name: str) -> str:
@@ -139,6 +162,11 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
 
     manifest = yaml.safe_load((root / entry["manifest"]).read_text())
     _validate("tenant-manifest.schema.json", manifest, name)
+    for where, pattern in _patterns(manifest, ""):
+        try:
+            re.compile(python_pattern(pattern))
+        except re.error as e:
+            raise fail(f"{where}: {pattern!r} is not a pattern this edge can check ({e})") from None
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])

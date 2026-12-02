@@ -205,9 +205,29 @@ class Model(FixtureModel):
             with self.subTest(repr(name)):  # Ansible's `match` test is re.match
                 self.assertEqual(re.match(M["tenant_name_pattern"], name) is not None, ok)
 
+    def test_the_manifest_takes_the_tenant_name_from_the_registry_schema(self):  # one source for the name's shape
+        manifest = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
+        self.assertEqual(manifest["properties"]["name"], {"$ref": "tenant-registry.schema.json#/$defs/tenant_name"})
+        self.assertNotIn("tenant_name", manifest["$defs"])
+        pattern = re.compile(tenant_model.python_pattern(tenant_model.TENANT_NAME_PATTERN))
+        for name in ("ok", "ok-mcp", "a1-b2", "ok\n", "OK", "ok.bak", "ok-", "-ok", "1ok", "o" * 32, "o" * 33):
+            with self.subTest(repr(name)):
+                def rename(m, name=name):
+                    m["name"] = name
+                try:
+                    build_with(manifest_edit=rename)
+                    error = ""
+                except tenant_model.TenantError as e:
+                    error = e.message
+                accepted = pattern.match(name) is not None and len(name) <= 32
+                self.assertEqual(error.startswith("name: "), not accepted, error)  # else built, or refused as another name
+
     def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
         for pattern, text, ok in (("^a$", "a", True), ("^a$", "a\n", False), ("^a\\$$", "a$", True), ("^[$]a$", "$a", True),
-                                  ("^[a$]+$", "a$a", True), ("^[a$]+$", "a$a\n", False), ("a", "xa\n", True)):
+                                  ("^[a$]+$", "a$a", True), ("^[a$]+$", "a$a\n", False), ("a", "xa\n", True),
+                                  # ECMA-262: `[]` matches nothing and `[^]` any one character, a line break included
+                                  ("[]", "", False), ("^a[]$", "a", False), ("[]a]", "a]", False),
+                                  ("^[^]$", "\n", True), ("^[^]$", "", False), ("^[^]a]$", "xa]", True), ("^[^]a]$", "x", False)):
             with self.subTest((pattern, text)):
                 self.assertEqual(re.search(tenant_model.python_pattern(pattern), text) is not None, ok)
 
@@ -228,6 +248,37 @@ class Refusals(unittest.TestCase):
         for label, edits, message in cases:
             with self.subTest(label), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with(**edits)
+
+    def test_a_pattern_python_cannot_check_is_refused_by_tenant_and_field(self):
+        def setting(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^(?<n>a)$"}
+        def secret(m):
+            m["secrets"]["admin_username"]["pattern"] = "^(?<n>a)$"
+        def schema(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^(?<n>a)$"}
+        cases = (("ok", setting, r"^ok: settings\.mode\.pattern: "), ("ok", secret, r"^ok: secrets\.admin_username\.pattern: "),
+                 ("ok-files", schema, r"^ok-files: settings\.config\.schema\.properties\.apps\.items\.pattern: "))
+        for name, edit, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(name, manifest_edit=edit)
+
+    def test_a_class_opening_with_a_bracket_is_checked_not_a_traceback(self):
+        def edit(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": "^[^]a]$"}
+        m = build_with(manifest_edit=edit, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="xa]"))
+        self.assertEqual(next(t for t in m["tenants"] if t["name"] == "ok")["settings"]["mode"], "xa]")
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok: setting mode does not match its pattern"):
+            build_with(manifest_edit=edit, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode="x"))
+
+    def test_pattern_properties_in_a_declared_schema_is_refused(self):
+        """jsonschema matches patternProperties with Python's `$`; the manifest schema refuses the keyword at any depth."""
+        def secret(m):
+            m["secrets"]["senders"]["schema"]["patternProperties"] = {"^[a-z]+$": {"type": "object"}}
+        def nested(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "object", "patternProperties": {"^a$": {}}}
+        for edit in (secret, nested):
+            with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, r"^ok-files: (secrets|settings)\."):
+                build_with("ok-files", manifest_edit=edit)
 
     def test_forbidden_fields_are_refused(self):
         for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),
