@@ -5,7 +5,7 @@ Status: draft for owner approval; planning only, nothing is implemented in this 
 Builds on `2026-11-30-tenant-manifest-design.md` (stage 1) and assumes stages 2 and 3 are done: one bump workflow, and
 every personal value already confined to inventory, policy and SOPS files, with scripts and playbooks taking the
 instance directory as a parameter. Stages 2 and 3 have no design document yet; they need one before this stage can be
-planned. Names in angle brackets are placeholders.
+planned. Repository names are the ones the owner created on 2026-12-02, all MIT-licensed.
 
 ## 1. Intent
 
@@ -17,12 +17,12 @@ deploy state go to a private config repo that calls the platform at a pinned com
 
 | # | Repo | Visibility | Created in | Holds |
 |---|---|---|---|---|
-| 1 | `<owner>/<platform>` | Public | Stage 4 | Edge roles and playbooks, generic tenant role, schemas, scripts, reusable workflows, an example instance, docs |
-| 2 | `<owner>/<config-template>` | Public template | Stage 4 | A copy of the platform's example instance: thin caller workflows, `example.com` inventory, empty tenant registry, setup guide |
-| 3 | `<owner>/<config>` | **Private** | Stage 4 | The owner's instance: inventory, SOPS files, policy, tenant registry and vendored manifests, deploy state, environment secrets |
-| 4 | `<owner>/edge-kit` | Public | Stage 5 | Shared libraries, scaffolder, skills (kit design doc) |
-| 5 | `<owner>/edge-tenant-template` | Public template | Stage 5 | Starting point for a tenant (kit design doc) |
-| 6 | `<owner>/<home>` | Public | Stage 6 | DB host, app VMs, Proxmox tooling, with clean history |
+| 1 | `davcs86/homelab-node-edge` | Public | Stage 4 | Edge roles and playbooks, generic tenant role, schemas, scripts, reusable workflows, an example instance, docs |
+| 2 | `davcs86/homelab-node-edge-config` | Public template | Stage 4 | A copy of the platform's example instance: thin caller workflows, `example.com` inventory, empty tenant registry, setup guide |
+| 3 | `davcs86/homelab-node-edge-config-private` | **Private** | Stage 4 | The owner's instance: inventory, SOPS files, policy, tenant registry and vendored manifests, deploy state, environment secrets |
+| 4 | `davcs86/homelab-node-kit` | Public | Stage 5 | Shared libraries, scaffolder, skills (kit design doc) |
+| 5 | `davcs86/homelab-node-tenant` | Public template | Stage 5 | Starting point for a tenant (kit design doc) |
+| 6 | `davcs86/homelab-node-home` | Public | Stage 6 | DB host, app VMs, Proxmox tooling, with clean history |
 
 Existing repos: `homelab-edge` keeps only the home-side code after cutover and is archived at stage 6. The tenant repos
 are not created or moved. The three edge tenants (commsgun, happybabytracker, webhooks-mcp) each receive one pull
@@ -64,7 +64,7 @@ Anti-goals
 ## 5. Approaches: how the config repo consumes the platform
 
 **A. Reusable workflows called at a pinned commit (chosen).** The config repo's workflows are a few lines each and call
-the platform's workflows with `uses: <owner>/<platform>/.github/workflows/<name>.yml@<sha>`. One pin moves code and
+the platform's workflows with `uses: davcs86/homelab-node-edge/.github/workflows/<name>.yml@<sha>`. One pin moves code and
 workflow logic together; the config repo holds no logic to drift.
 
 **B. Platform as an Ansible collection, workflows owned by the config repo.** The pin is clean for roles, but every
@@ -125,7 +125,7 @@ name: deploy
 on: {workflow_dispatch: {inputs: {mode: {type: choice, options: [tailnet, bootstrap, provision]}}}}
 jobs:
   deploy:
-    uses: <owner>/<platform>/.github/workflows/deploy.yml@<sha>
+    uses: davcs86/homelab-node-edge/.github/workflows/deploy.yml@<sha>
     with: {mode: "${{ inputs.mode }}"}
     secrets: inherit
 ```
@@ -213,8 +213,8 @@ Rollback before step 6: disable the config repo's workflows, copy the state file
 
 ### 6.8 What only the owner can do
 
-Create the repositories; set the config repo private; add the deploy secrets; enable the template flag on the two
-template repos.
+The six repositories exist (created 2026-12-02, MIT). Remaining: add the deploy secrets to the private config repo, and
+enable the template flag on `homelab-node-edge-config` and `homelab-node-tenant`.
 
 ### 6.9 GitHub plan for the private config repo
 
@@ -264,4 +264,3 @@ requirements in a private repository. Consequences, accepted:
 - The exact split between platform defaults and required instance values.
 - The mechanics of the check-mode deploy for tasks that are not check-safe today.
 - Which runbooks become generic platform docs and which notes stay with the instance.
-- The licence of the public platform repo is the owner's choice; the three tenant repos are MIT.

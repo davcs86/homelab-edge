@@ -2,8 +2,8 @@
 
 Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-12-02.
 
-Builds on `2026-11-30-tenant-manifest-design.md` (stage 1). Names in angle brackets are placeholders the owner will set:
-`<owner>/edge-kit`, Go module `github.com/<owner>/edge-kit/go`, npm scope `@<scope>`, `<owner>/edge-tenant-template`.
+Builds on `2026-11-30-tenant-manifest-design.md` (stage 1). Repositories: `davcs86/homelab-node-kit` (Go module `github.com/davcs86/homelab-node-kit/go`) and
+`davcs86/homelab-node-tenant`. The npm scope `@<scope>` is still a placeholder the owner will set.
 
 ## 1. Intent
 
@@ -90,8 +90,8 @@ The owner picked X.
 
 | Repo | Publishes |
 |---|---|
-| `<owner>/edge-kit` (public) | Go module (`/go`), npm packages `@<scope>/edge-ui` and `@<scope>/edge-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
-| `<owner>/edge-tenant-template` (public template) | Nothing; it is the starting point |
+| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@<scope>/edge-ui` and `@<scope>/edge-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
+| `davcs86/homelab-node-tenant` (public template) | Nothing; it is the starting point |
 
 One kit version covers all artifacts, so a tenant pins one number. A release creates the tag pair `vX.Y.Z` and
 `go/vX.Y.Z`, which Go requires for a module in a subdirectory.
@@ -103,7 +103,7 @@ codegen needs no registry.
 The template repo contains only: `AGENTS.md`, `edgekit.yaml` with defaults, the pinned kit version, the skills, and a
 README. A scheduled workflow in the template repo refreshes its pin and skills from the newest kit release with its
 own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `edgekit new` in an empty
-repository gives the same result. Setup is `go run github.com/<owner>/edge-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
+repository gives the same result. Setup is `go run github.com/davcs86/homelab-node-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
 following the `setup-tenant` skill.
 
 ### 6.2 Choices (`edgekit.yaml`)

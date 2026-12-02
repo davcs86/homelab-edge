@@ -59,7 +59,7 @@ Anti-goals
 ## 4. Stage 2: one bump workflow
 
 - The registry entry of each tenant gains its source repository and, per image, the name of its pin variable and its
-  image repository: `images: {api: {pin: commsgun_api_image, repository: ghcr.io/<owner>/commsgun-api}}`. This is the
+  image repository: `images: {api: {pin: commsgun_api_image, repository: ghcr.io/davcs86/commsgun-api}}`. This is the
   data the three workflows hard-code today. The registry names the pin variable as a plain string, so the matrix job
   can read it without rendering Jinja; the tenant role looks the variable up. Stage 1's sketch is updated to match.
 - During stages 1 and 2 the registry is in inventory; from stage 3 it is `instance/tenants/registry.yml`.
