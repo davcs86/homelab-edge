@@ -507,14 +507,20 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
 - **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core
   2.22): a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken
-  edge. `scripts/check-mode-test.py` walks `site.yml`, the playbooks it imports, their `vars_files`, and every role they reach
-  (`roles:`, `include_role`/`import_role`, `meta/main.yml` or `meta/main.yaml` dependencies) with all of its `tasks/`,
-  `handlers/`, `defaults/` and `vars/` files and the task files included by path. It fails closed, on: a file under
-  `playbooks/` or those role directories that is not `.yml`/`.yaml`; a role, playbook, `vars_files` entry or included file
-  that is templated or does not exist; a role dependency carrying more than its name; a templated module name or a condition
-  that is not one expression; `check_mode` false in any spelling and not on the reviewed read-only list, templated, or set
-  on a play, role entry or block or nested in a keyword; `ansible_check_mode` set as a variable, by `register`, by
-  `loop_control` or by `key=value`; a duplicate task name beside a reviewed or `check_mode` task; a command-type task (a
-  module name ending in `command`, `shell`, `raw` or `script`, also through `action`/`local_action`) neither on the list nor
-  guarded by `not ansible_check_mode` as a top-level `and` operand, except its two listed `creates:` tasks; a
-  `Would run: <task>` debug not gated the same way on `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).
+  edge. A plan is supported for `site.yml` only: the other playbooks' roles run commands under `--check` and are not
+  covered. `scripts/check-mode-test.py` assumes `ansible.cfg` sets `roles_path = roles` and `collections_path = collections`
+  (it fails otherwise), and walks `site.yml`, the playbooks it imports from `playbooks/`, their `vars_files`, and every role
+  they reach (`roles:`, `include_role`/`import_role`, `meta/main.yml` or `meta/main.yaml` dependencies) with all of its
+  `tasks/`, `handlers/`, `defaults/` and `vars/` files and the task files included by path. It fails closed, on: a
+  directory under `playbooks/` or a directory named `roles` outside `roles/`, where Ansible would also look for roles; a
+  file in a reached role outside `tasks/`, `handlers/`, `defaults/`, `vars/`, `meta/`, `templates/` and `files/`, or under a
+  plugin or library path `ansible.cfg` names, that is not on its reviewed code list; a file under `playbooks/` or those
+  role directories that is not `.yml`/`.yaml`; a role, playbook, `vars_files` entry or included file that is templated,
+  missing, or outside the repository (a playbook: outside `playbooks/`); a role dependency carrying more than its name; a
+  templated module name, key, `register` or loop variable, or a condition that is not one expression; `check_mode` false in
+  any spelling and not on the reviewed read-only list, templated, or set on a play, role entry or block or nested in a
+  keyword; `ansible_check_mode` set as a variable, by `register`, `loop_control`, `vars_prompt`, `include_vars` or
+  `key=value`; a duplicate task name beside a reviewed or `check_mode` task; a command-type task (a module name ending in
+  `command`, `shell`, `raw` or `script`, also through `action`/`local_action`) neither on the list nor guarded by
+  `not ansible_check_mode` as a top-level `and` operand, except its two listed `creates:` tasks; a `Would run: <task>`
+  debug not gated the same way on `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).

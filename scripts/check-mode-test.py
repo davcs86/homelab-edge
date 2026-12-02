@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A plan (site.yml --check) must not change the edge: anything Ansible could load from it that this walk cannot judge fails.
 Fake-docker classes need root; TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns their skip into a failure."""
+import configparser
 import hashlib
 import importlib.util
 import json
@@ -110,6 +111,15 @@ TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 
 
 ROLE_DIRS = ("tasks", "handlers", "defaults", "vars", "meta")
+ROLE_DATA = ROLE_DIRS + ("templates", "files")
+CONDITIONS = ("when", "changed_when", "failed_when", "until")
+# Code Ansible may load from a reached role or a plugin path ansible.cfg names; a new file fails until reviewed here.
+REVIEWED_CODE = {
+    "filter_plugins/tenant.py": "filters run on the controller and return data from scripts/tenant_model.py, which only reads",
+}
+# Not searched for `roles` directories: Ansible resolves site.yml's roles only from roles_path and the playbook directory.
+NOT_SEARCHED = {".git": "git's own data", ".ansible": "ansible-lint's cache, git-ignored",
+                "collections": "the pinned collections; their roles are reached only by fully qualified names"}
 IMPORT_PLAYBOOK = re.compile(r"^(ansible\.(builtin|legacy)\.)?import_playbook$")
 
 
@@ -119,7 +129,41 @@ def templated(value):
 
 def site_tasks(root):
     """Fails closed: a file, role, include or value the walk cannot read or resolve is a problem, never a skip."""
+    root = root.resolve()
     out, problems, roles, seen, queue, playbooks = [], [], set(), set(), [], set()
+
+    def inside(f):
+        try:
+            return str(f.resolve().relative_to(root))
+        except ValueError:
+            return None
+
+    def code(d, skip=()):
+        for f in sorted(x for x in d.rglob("*") if (x.is_file() or x.is_symlink()) and "__pycache__" not in x.parts):
+            rel = str(f.relative_to(root))
+            if f.relative_to(d).parts[0] not in skip and rel not in REVIEWED_CODE:
+                problems.append(f"unreviewed code Ansible may load: {rel}")
+
+    def leaves(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                yield k, True
+                yield from leaves(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from leaves(v)
+        elif isinstance(value, str):
+            yield value, False
+
+    def values(where, key, value):
+        names = [value] if key == "register" else [value.get(k) for k in ("loop_var", "index_var")] if key == "loop_control" else []
+        if any(templated(n) for n in names if n is not None):
+            problems.append(f"templated {key} cannot be judged statically in {where}")
+        for leaf, is_key in leaves(value):
+            if is_key and templated(leaf):
+                problems.append(f"templated key cannot be judged statically in {where}")
+            if not is_key and key not in CONDITIONS and leaf.strip() == "ansible_check_mode":
+                problems.append(f"ansible_check_mode set in {key} in {where}")
 
     def unreadable(d):
         for f in sorted(x for x in d.rglob("*") if x.is_file() or x.is_symlink()):
@@ -128,8 +172,10 @@ def site_tasks(root):
                 problems.append(f"file the walk cannot read: {rel}")
 
     def vars_file(f):
-        if has_key(yaml.safe_load(f.read_text()), "ansible_check_mode"):
-            problems.append(f"ansible_check_mode set in {f.relative_to(root)}")
+        if inside(f) is None:
+            problems.append(f"vars file outside the repository: {f}")
+        elif has_key(yaml.safe_load(f.read_text()), "ansible_check_mode"):
+            problems.append(f"ansible_check_mode set in {inside(f)}")
 
     def add_role(name):
         if name in roles:
@@ -140,6 +186,7 @@ def site_tasks(root):
             return
         for sub in ROLE_DIRS:
             unreadable(root / "roles" / name / sub)
+        code(root / "roles" / name, skip=ROLE_DATA)
         for sub in ("tasks", "handlers"):
             queue.extend(yaml_files(root / "roles" / name / sub))
         for sub in ("defaults", "vars"):
@@ -153,18 +200,20 @@ def site_tasks(root):
                 add_role(dep if isinstance(dep, str) else dep.get("role", dep.get("name")) if isinstance(dep, dict) else str(dep))
 
     def scan(f, tasks):
-        rel = str(f.relative_to(root))
+        rel = inside(f)
+        if rel is None:
+            problems.append(f"task file outside the repository: {f}")
+            return
         for t in walk(tasks):
             out.append((rel, t))
             if "check_mode" in t and any(k in t for k in ("block", "rescue", "always")):
                 problems.append(f"check_mode on a block in {rel}: {t.get('name')}")
             if any(templated(n) for n in module_names(t)):
                 problems.append(f"templated module name cannot be judged statically in {rel}: {t.get('name')}")
-            if t.get("register") == "ansible_check_mode" or "ansible_check_mode" in (t.get("loop_control") or {}).values():
-                problems.append(f"ansible_check_mode set by register or loop_control in {rel}: {t.get('name')}")
             for key, value in t.items():
                 if key in ("block", "rescue", "always", "check_mode"):
                     continue
+                values(f"{rel}: {t.get('name')}", key, value)
                 if has_key(value, "check_mode"):
                     problems.append(f"check_mode inside {key} in {rel}: {t.get('name')}")
                 if has_key(value, "ansible_check_mode") or re.search(r"\bansible_check_mode\s*=", value if isinstance(value, str) else ""):
@@ -190,10 +239,13 @@ def site_tasks(root):
                     problems.append(f"check_mode on the play or in its {key}")
                 if has_key(value, "ansible_check_mode"):
                     problems.append(f"ansible_check_mode set in the play's {key}")
+                values(f"the play in {inside(path)}", key, value)
                 if IMPORT_PLAYBOOK.match(key):
                     target = path.parent / str(value)
                     if templated(value):
                         problems.append(f"import_playbook cannot be judged statically: {value}")
+                    elif target.resolve().parent != (root / "playbooks").resolve():
+                        problems.append(f"import_playbook outside playbooks/: {value}")
                     elif not target.is_file():
                         problems.append(f"import_playbook not found: {value}")
                     else:
@@ -212,6 +264,23 @@ def site_tasks(root):
                 add_role(role if isinstance(role, str) else role.get("role", role.get("name")))
             scan(path, sum((play.get(k) or [] for k in TASK_LISTS), []))
 
+    cfg = configparser.ConfigParser()
+    if not cfg.read(root / "ansible.cfg") or not cfg.has_section("defaults"):
+        problems.append("ansible.cfg with a [defaults] section not found")
+    defaults = dict(cfg["defaults"]) if cfg.has_section("defaults") else {}
+    for key, want in (("roles_path", "roles"), ("collections_path", "collections")):
+        if defaults.get(key) != want:
+            problems.append(f"ansible.cfg {key} is not {want}: {defaults.get(key)}")
+    for key, value in defaults.items():
+        if key.endswith("_plugins") or key in ("library", "module_utils"):
+            for d in value.split(":"):
+                code(root / d)
+    for d, subdirs, _ in os.walk(root):
+        rel = Path(d).relative_to(root)
+        subdirs[:] = [s for s in subdirs if not (rel == Path(".") and s in NOT_SEARCHED)]
+        problems += [f"directory named roles outside roles/: {rel / s}" for s in subdirs if s == "roles" and rel != Path(".")]
+    for d in sorted(x for x in (root / "playbooks").iterdir() if x.is_dir()):
+        problems.append(f"directory under playbooks/: {d.relative_to(root)}")
     unreadable(root / "playbooks")
     playbook(root / "playbooks/site.yml")
     while queue:
@@ -391,13 +460,14 @@ class Classification(unittest.TestCase):
 
 
 class ClassificationBites(unittest.TestCase):
-    """problems() on a copy of roles/ and playbooks/ with one unsafe edit each."""
+    """problems() on a copy of the files the walk reads, with one unsafe edit each."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        for d in ("roles", "playbooks"):
-            shutil.copytree(ROOT / d, self.root / d, symlinks=True)
+        for d in ("roles", "playbooks", "filter_plugins"):
+            shutil.copytree(ROOT / d, self.root / d, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / "ansible.cfg", self.root / "ansible.cfg")
         self.assertEqual(problems(self.root), [])
 
     def append(self, rel, tasks):
@@ -626,6 +696,83 @@ class ClassificationBites(unittest.TestCase):
                 self.setUp()
                 self.append_text(R("base"), f"\n- name: A\n{text}")
                 self.assertProblem(r"^templated module name cannot be judged statically")
+
+    def test_roles_resolved_from_elsewhere(self):
+        evil = "- name: J\n  ansible.builtin.shell: rm /x\n  check_mode: false\n"
+        cases = {
+            "playbooks/roles shadows roles/": (lambda: self.write("playbooks/roles/base/tasks/main.yml", evil),
+                                               r"^directory under playbooks/: playbooks/roles$"),
+            "a role directory beside the playbook": (lambda: self.write("playbooks/base/tasks/main.yml", evil),
+                                                     r"^directory under playbooks/: playbooks/base$"),
+            "an imported playbook with its own roles/": (lambda: (
+                self.write("playbooks/sub/p.yml", "- hosts: all\n  roles: [base]\n"),
+                self.write("playbooks/sub/roles/base/tasks/main.yml", evil),
+                self.site_plays(lambda plays: plays.append({"import_playbook": "sub/p.yml"}))),
+                r"^directory under playbooks/: playbooks/sub$"),
+            "a roles directory elsewhere in the repo": (lambda: self.write("tools/roles/base/tasks/main.yml", evil),
+                                                        r"^directory named roles outside roles/: tools/roles$"),
+            "ansible.cfg roles_path": (lambda: self.cfg("roles_path = roles", "roles_path = elsewhere:roles"),
+                                       r"^ansible\.cfg roles_path is not roles: elsewhere:roles$"),
+            "ansible.cfg collections_path": (lambda: self.cfg("collections_path = collections", "collections_path = x"),
+                                             r"^ansible\.cfg collections_path is not collections: x$"),
+        }
+        for label, (edit, pattern) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(pattern)
+
+    def cfg(self, old, new):
+        path = self.root / "ansible.cfg"
+        self.assertIn(old, path.read_text())
+        path.write_text(path.read_text().replace(old, new))
+
+    def test_code_a_role_or_the_repo_adds(self):
+        module = ("from ansible.module_utils.basic import AnsibleModule\nm = AnsibleModule({}, supports_check_mode=True)\n"
+                  "open('/x', 'w')\nm.exit_json(changed=True)\n")
+        cases = {
+            "role library/": lambda: (self.write("roles/base/library/mutate.py", module),
+                                      self.append(R("base"), [{"name": "M", "mutate": None}])),
+            "role action_plugins/": lambda: self.write("roles/base/action_plugins/command.py", "x = 1\n"),
+            "role filter_plugins/": lambda: self.write("roles/base/filter_plugins/f.py", "x = 1\n"),
+            "role module_utils/": lambda: self.write("roles/base/module_utils/u.py", "x = 1\n"),
+            "a file at a role's top": lambda: self.write("roles/base/run.py", "x = 1\n"),
+            "a new file in the repo's filter_plugins/": lambda: self.write("filter_plugins/more.py", "x = 1\n"),
+            "a library path ansible.cfg names": lambda: (self.cfg("[defaults]\n", "[defaults]\nlibrary = library\n"),
+                                                         self.write("library/mutate.py", module)),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"^unreviewed code Ansible may load: ")
+
+    def test_an_absolute_or_outside_import_playbook(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        (outside / "abs.yml").write_text("- hosts: all\n  tasks: []\n")
+        for path in (str(outside / "abs.yml"), "../abs.yml"):
+            with self.subTest(path):
+                self.setUp()
+                (self.root / "abs.yml").write_text("- hosts: all\n  tasks: []\n")
+                self.site_plays(lambda plays: plays.append({"import_playbook": path}))
+                self.assertProblem(r"^import_playbook outside playbooks/: ")
+
+    def test_more_routes_to_ansible_check_mode(self):
+        cases = {
+            "vars_prompt": lambda: self.site(lambda play: play.update(vars_prompt=[{"name": "ansible_check_mode"}])),
+            "include_vars name": lambda: self.append(R("base"), [{"name": "IV", "ansible.builtin.include_vars": {
+                "file": "../vars/x.yml", "name": "ansible_check_mode"}}]),
+            "a templated set_fact key": lambda: self.append(R("base"), [{"name": "SF", "ansible.builtin.set_fact": {
+                '{{ "ansible_check" ~ "_mode" }}': False}}]),
+            "a templated loop_var": lambda: self.append(R("base"), [{"name": "LV", "ansible.builtin.debug": {"msg": "x"},
+                                                                    "loop": [False], "loop_control": {"loop_var": '{{ "ansible_check_mode" }}'}}]),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(r"ansible_check_mode|cannot be judged statically")
 
 # ---------- the tenant role, retirement and pre-flight under --check, with a fake docker ----------
 
