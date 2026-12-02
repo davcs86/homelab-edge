@@ -15,10 +15,10 @@ This document designs **stage 1** only. The whole programme, agreed with the own
 |---|---|---|
 | 1 | Tenant manifest, schema, generic `tenant` role; happybabytracker, webhooks-mcp and commsgun migrated | this repo |
 | 2 | One matrix bump workflow driven by the tenant registry replaces the three `bump-*` workflows | this repo |
-| 3 | Config boundary: every personal value in inventory, policy and SOPS (split per owner); CI runs on a fixture inventory | this repo |
+| 3 | Config boundary: every personal value in inventory, policy and SOPS (split per owner); the edge's home-facing features switchable; CI runs on a fixture inventory | this repo |
 | 4 | Fresh public platform repo (clean history), private config repo calling reusable workflows at a pinned ref, cutover, this repo archived | new repos |
 | 5 | Tenant template repo, edge kind; then phase 2: database choice (local to the tenant, or a workload on the home Postgres) and the home-VM app kind | new repo |
-| 6 | Home side (Proxmox, DB host, app VMs) in its own repo, with an explicit contract for the shared PKI, heartbeats and policy | new repo |
+| 6 | Home side (Proxmox, DB host, app VMs) in its own repo, reading the same private config repo; the config template gains an optional home section | new repo |
 
 Each later stage gets its own design and plan. Stage 1 must not make any of them harder.
 

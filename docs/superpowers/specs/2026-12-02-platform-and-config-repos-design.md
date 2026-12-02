@@ -130,18 +130,24 @@ jobs:
     secrets: inherit
 ```
 
-- The `production` environment, its secrets (DigitalOcean tokens, deploy SSH key, SOPS key, push token) and the
-  branch ruleset live here and nowhere else.
+- The deploy secrets (DigitalOcean tokens, deploy SSH key, SOPS key) live here and nowhere else, in the form 6.9
+  settles.
 - The reusable workflow checks out two trees: the calling config repo, and the platform at the same commit the caller
   pinned. `check-instance` fails if the callers do not all name one commit.
 - State commits (`generated.yml`, `known_hosts`, the rotated auth keys, SOPS files written by `init-secrets`) are
-  pushed to the config repo with its own push token, exactly as `docs/runbooks/github-push-token.md` describes today.
+  pushed to the config repo by the workflow itself (6.9).
 
 ### 6.3 Config template repo
 
 It is a published copy of `examples/instance/` plus the caller workflows. It refreshes itself: a scheduled workflow in
 the template repo copies the example instance from the newest platform release using its own workflow token, and
-Dependabot moves its caller pins. The platform repo therefore needs no token for it and stays free of secrets. Creating an instance is: use the template (as a private repo), fill in the values
+Dependabot moves its caller pins. The platform repo therefore needs no token for it and stays free of secrets.
+
+The template covers the edge, including the edge's own settings about home peers (backup host, heartbeats, the
+pgBackRest repo, app VM upstreams). Home node configuration proper (DB host settings and workloads, the app VM group,
+the home SOPS file) is added at stage 6: the home repo ships its own example fragment and the template's refresh job
+pulls from both. That section is optional, so an edge-only instance leaves it empty. This relies on stage 3 making
+the edge's home-facing features switchable. Creating an instance is: use the template (as a private repo), fill in the values
 the schema requires, add the environment secrets, run `init-secrets`, then `deploy` in `provision` and `bootstrap`
 modes, which is today's rebuild-from-scratch path.
 
@@ -194,7 +200,7 @@ Only one repository may be able to deploy at any moment.
 1. Freeze: disable `deploy`, `init-secrets`, `node-admin` and the bump workflows in `homelab-edge`.
 2. Create the private config repo from the template. Copy in the inventory, policy, SOPS files, `known_hosts`,
    `generated.yml` and vendored manifests. The age recipients do not change, so the same keys decrypt.
-3. The owner adds the `production` environment, its secrets, the branch ruleset and the push token.
+3. The owner adds the deploy secrets to the config repo.
 4. Run `check-instance`, then `deploy` in a new check mode that reports what would change and changes nothing.
    The pass condition is an empty change list.
 5. Run `deploy` (tailnet) and `verify` from the config repo.
@@ -206,10 +212,10 @@ Rollback before step 6: disable the config repo's workflows, copy the state file
 
 ### 6.8 What only the owner can do
 
-Create the repositories; set the config repo private; add environment secrets and the push token; set rulesets and
-the `production` environment's branch restriction; enable the template flag on the two template repos.
+Create the repositories; set the config repo private; add the deploy secrets; enable the template flag on the two
+template repos.
 
-### 6.9 GitHub plan for the private config repo (owner to decide)
+### 6.9 GitHub plan for the private config repo
 
 Today's protections exist because `homelab-edge` is public. For a private repository on a personal account, GitHub's
 documentation (read 2026-12-02) says:
@@ -229,7 +235,14 @@ So the model of `docs/runbooks/github-push-token.md` cannot be copied as it is:
 - On Free, secrets become repository secrets readable by a workflow on any branch, and `main` cannot be protected.
   The only writers are the owner and the bump jobs, but the push token would no longer be confined to `main`.
 
-Pro is the recommendation.
+**Owner's decision: the Free plan.** As the sole developer, the owner does not treat these protections as hard
+requirements in a private repository. Consequences, accepted:
+
+- The deploy secrets are repository secrets. There is no `production` environment in the config repo.
+- `main` is unprotected, so state commits are pushed with the workflow's own token and the separate push token is no
+  longer needed. `docs/runbooks/github-push-token.md` does not carry over.
+- `deploy` asks for a typed confirmation input in place of the reviewer click.
+- If a second person ever gets write access, this section is revisited first.
 
 ## 7. Pass conditions
 
