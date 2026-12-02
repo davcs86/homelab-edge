@@ -94,16 +94,26 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `edge_links` entry with `core_service: lldap` that only lldap and that `api` join. Verified LDAPS for tenants; Authelia
   stays on plain LDAP on its own network. The account is in `lldap_strict_readonly` only and can read every person and
   group (accepted); sessions of a person removed from the directory last until their next sign-in attempt (accepted).
-  The account is the deploy's only when its email is the marker `svc-<tenant>@ldap.invalid`: a person or a hand-made user
-  holding the name is refused, never adopted, and an unmarked `svc-` user is never deleted. LDAPS is on only while a
+  A user is the deploy's account only when it has the derived name and is in `lldap_strict_readonly` and no other
+  group: lldap lets any user change their own email, so an email cannot mark ownership (a person could have made the
+  deploy delete them, or block it); the email `svc-<tenant>@ldap.invalid` is set on every run, never trusted. Any other
+  holder of the name (a person, a leftover in no group) is refused, never adopted, and never deleted; a marker email
+  held by someone else is a refusal naming them. LDAPS is on only while a
   tenant asks, so an edge without one renders what it did before. The certificate is a `tls_set` of its own (a
   dedicated CA: no other CA's certificate is trusted for the directory), for the name `lldap`, the Compose service name
   Docker resolves on every network lldap joins. **Ports 3890 and 17170 stay reachable from that `api` on its link**
-  (decision, 2026-12-02, pending the owner's review): lldap binds LDAP and LDAPS to one address and Docker networks have
-  no per-port rule, so keeping them off needs host packet filtering or a TLS-passthrough proxy (a new image), and
-  neither port gives the API anything LDAPS does not (it can bind as anyone whose password it holds either way; its
-  account reads the same over HTTP; no third container is on the link to see plaintext). `sso-stack-test.py` pins the
-  fact, so blocking them later flips that assertion on purpose. Runbook: `docs/runbooks/sso.md` § 9.10.
+  (decision, 2026-12-02, accepted and documented, pending the owner's review): lldap binds LDAP and LDAPS to one address
+  and Docker networks have no per-port rule, so keeping them off needs host packet filtering or a TLS-passthrough proxy
+  (a new image). What the API can do with them, verified on the pinned image: with its bind password, lldap's
+  self-service on 17170 lets the account change its own email, display name and password (its password can also be
+  changed by an LDAP password change, over LDAPS too); it cannot change another user, any group membership (its own
+  included), create or delete a user (itself included), or change attributes over LDAP. Its reads over 17170 equal its
+  LDAP reads (every person and group, no password). With other people's passwords it can sign in as them on any of the
+  three ports, LDAPS included. Plain 3890 carries cleartext only between lldap and that one API. So a compromised tenant
+  can at most change its own account's email or password, which breaks only its own directory sign-in until the next
+  deploy puts both back; the owner recovers by deploying, and rotates `lldap_bind_password_<tenant>` if the API is
+  suspect. `sso-stack-test.py` pins the reachability and the self-service rights, so blocking them later flips those
+  assertions on purpose. Runbook: `docs/runbooks/sso.md` § 9.10.
 - **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
   the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
   tenant (`docker compose -p <directory name> down`, never `-v`), then removes the directory, whose

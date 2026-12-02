@@ -785,22 +785,6 @@ class TestBindAccountCannotWrite(unittest.TestCase):
     def lldap(cls):
         return sso_sync.Lldap(LLDAP_URL, cls.secrets["lldap_admin_password"])
 
-    @classmethod
-    def add_person(cls, uid, groups):
-        ld = cls.lldap()
-        ld.gql("mutation($u: CreateUserInput!) { createUser(user: $u) { id } }", {"u": {"id": uid, "email": f"{uid}@example.test"}})
-        ids = {g["displayName"]: g["id"] for g in ld.state()["groups"]}
-        for g in groups:
-            ld.gql("mutation($u: String!, $g: Int!) { addUserToGroup(userId: $u, groupId: $g) { ok } }", {"u": uid, "g": ids[g]})
-        ld.logout()
-        password = "-" + secrets.token_urlsafe(24)
-        ld = cls.lldap()
-        subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap",
-                        "/app/lldap_set_password", "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", uid],
-                       env={**os.environ, "LLDAP_USER_PASSWORD": password}, capture_output=True, check=True, timeout=60)
-        ld.logout()
-        return password
-
     def setUp(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr + self.compose("logs", "--no-color", check=False).stdout)
         self.assertEqual(self.ensure_out.returncode, 0, self.ensure_out.stderr)
@@ -924,14 +908,97 @@ class TestBindAccountCannotWrite(unittest.TestCase):
             self.assertEqual(back.returncode, 0, back.stderr)
         self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], old)[1])
 
+    @classmethod
+    def add_person(cls, uid, groups, email=None):
+        ld = cls.lldap()
+        ld.gql("mutation($u: CreateUserInput!) { createUser(user: $u) { id } }", {"u": {"id": uid, "email": email or f"{uid}@example.test"}})
+        ids = {g["displayName"]: g["id"] for g in ld.state()["groups"]}
+        for g in groups:
+            ld.gql("mutation($u: String!, $g: Int!) { addUserToGroup(userId: $u, groupId: $g) { ok } }", {"u": uid, "g": ids[g]})
+        ld.logout()
+        password = "-" + secrets.token_urlsafe(24)
+        ld = cls.lldap()
+        subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap",
+                        "/app/lldap_set_password", "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", uid],
+                       env={**os.environ, "LLDAP_USER_PASSWORD": password}, capture_output=True, check=True, timeout=60)
+        ld.logout()
+        return password
+
+    def self_service(self, uid, password, query, variables):
+        """What a user may do through lldap's HTTP API (17170) with only their own password."""
+        login = urllib.request.Request(f"{LLDAP_URL}/auth/simple/login", json.dumps({"username": uid, "password": password}).encode(),
+                                       {"Content-Type": "application/json"})
+        with NO_PROXY.open(login, timeout=10) as r:
+            token = json.load(r)["token"]
+        req = urllib.request.Request(f"{LLDAP_URL}/api/graphql", json.dumps({"query": query, "variables": variables}).encode(),
+                                     {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        with NO_PROXY.open(req, timeout=10) as r:
+            return json.load(r)
+
+    def user(self, uid):
+        return {u["id"]: u for u in self.lldap().state()["users"]}.get(uid)
+
     def test_a_person_holding_the_account_name_is_refused_never_adopted(self):
         pw = self.add_person("svc-intruder", [])
-        before = {u["id"]: u for u in self.lldap().state()["users"]}["svc-intruder"]
+        before = self.user("svc-intruder")
         r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]], "svc-intruder": "-" + secrets.token_urlsafe(24)})
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn("svc-intruder", r.stderr)
-        self.assertEqual({u["id"]: u for u in self.lldap().state()["users"]}["svc-intruder"], before)
+        self.assertIn("svc-intruder exists in no group", r.stderr)
+        self.assertEqual(self.user("svc-intruder"), before)
         self.assertTrue(self.bind(self.person_dn("svc-intruder"), pw)[1])  # its password unchanged
+
+    def test_a_svc_person_in_sso_people_with_the_marker_email_is_neither_deleted_nor_adopted(self):
+        pw = self.add_person("svc-t9p", ["sso_people"], email="svc-t9p@ldap.invalid")
+        before = self.user("svc-t9p")
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("svc-t9p", out["deleted_ldap_accounts"])
+        self.assertIn("svc-t9p", out["left_ldap_accounts"])
+        self.assertEqual(self.user("svc-t9p"), before)
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]], "svc-t9p": "-" + secrets.token_urlsafe(24)})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("svc-t9p exists in group(s) sso_people", r.stderr)
+        self.assertEqual(self.user("svc-t9p"), before)
+        self.assertTrue(self.bind(self.person_dn("svc-t9p"), pw)[1])
+
+    def test_what_the_account_can_do_to_itself_and_that_a_deploy_puts_it_back(self):
+        """lldap's self-service with the bind password alone: its own email and display name over HTTP and its own
+        password over HTTP or LDAP, nothing about anyone else, no group and no deletion. The next ensure repairs both."""
+        name, pw = ACCOUNT["name"], self.secrets[ACCOUNT["key"]]
+        upd = "mutation($u: UpdateUserInput!) { updateUser(user: $u) { ok } }"
+        self.assertEqual(self.self_service(name, pw, upd, {"u": {"id": name, "email": "t9changed@example.test"}}),
+                         {"data": {"updateUser": {"ok": True}}})
+        self.assertEqual(self.user(name)["email"], "t9changed@example.test")
+        for query, variables in ((upd, {"u": {"id": "t9person", "email": "x@example.test"}}),
+                                 ("mutation($u: String!, $g: Int!) { addUserToGroup(userId: $u, groupId: $g) { ok } }",
+                                  {"u": name, "g": next(g["id"] for g in self.lldap().state()["groups"] if g["displayName"] == "ok-ldap")}),
+                                 ("mutation($u: String!) { deleteUser(userId: $u) { ok } }", {"u": name}),
+                                 ("mutation($u: CreateUserInput!) { createUser(user: $u) { id } }", {"u": {"id": "t9m", "email": "m@example.test"}})):
+            with self.subTest(query=query.split("(")[0]):
+                out = self.self_service(name, pw, query, variables)
+                self.assertIsNone(out.get("data"), out)
+                self.assertRegex(out["errors"][0]["message"], r"^Unauthorized ")
+        c, ok = self.bind(self.api_env["LDAP_BIND_DN"], pw)
+        self.assertTrue(ok)
+        self.assertTrue(c.extend.standard.modify_password(self.api_env["LDAP_BIND_DN"], None, "-own-" + secrets.token_urlsafe(12)))
+        self.assertFalse(self.bind(self.api_env["LDAP_BIND_DN"], pw)[1])  # its own password changed: the tenant's sign-in breaks
+        r = self.ensure({name: pw})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["repaired_ldap_emails"], [name])
+        self.assertEqual(self.user(name)["email"], ACCOUNT["email"])
+        self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], pw)[1])  # the deploy set it back
+        self.assertEqual([g["displayName"] for g in self.user(name)["groups"]], ["lldap_strict_readonly"])
+
+    def test_a_squatted_marker_email_is_a_readable_refusal(self):
+        squat_pw = self.add_person("t9squat", ["sso_people"])
+        upd = "mutation($u: UpdateUserInput!) { updateUser(user: $u) { ok } }"
+        self.assertEqual(self.self_service("t9squat", squat_pw, upd, {"u": {"id": "t9squat", "email": "svc-t9new@ldap.invalid"}}),
+                         {"data": {"updateUser": {"ok": True}}})  # a person may set their own email
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]], "svc-t9new": "-" + secrets.token_urlsafe(24)})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("the marker email of directory account svc-t9new is held by lldap user t9squat", r.stderr)
+        self.assertIsNone(self.user("svc-t9new"))
 
     def test_a_certificate_change_is_served_after_a_restart(self):
         fresh = init_secrets.tls_set_pki("lldap_ldaps", "lldap")

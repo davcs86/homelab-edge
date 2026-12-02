@@ -61,6 +61,8 @@ MAX_PATTERN_LENGTH = 256
 MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
 LLDAP_GROUP_NAME_MAX = 255
+# ... and a user's id and email in 255-character columns (users table, read on the pinned image 2026-12-02).
+LLDAP_USER_ID_MAX = 255
 
 
 def python_pattern(pattern: str) -> str:
@@ -383,7 +385,8 @@ def _sops_key(tenant: str, name: str) -> str:
 
 
 def ldap_account(tenant: str) -> dict:
-    """A tenant's read-only directory account and the email that marks it as the deploy's (scripts/sso_sync.py)."""
+    """A tenant's read-only directory account and the email scripts/sso_sync.py sets on it (a user may change their own,
+    so it never marks ownership: membership of lldap_strict_readonly alone does)."""
     name = f"{LDAP_ACCOUNT_PREFIX}{tenant}"
     return {"name": name, "email": f"{name}@{LDAP_MARKER_DOMAIN}"}
 
@@ -577,6 +580,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict, directory_li
         if any(c in base_dn for c in ENV_FORBIDDEN):
             raise fail("lldap_base_dn holds a character an env file cannot carry (', \\, CR or LF)")
         account = ldap_account(name)
+        if max(len(account["name"]), len(account["email"])) > LLDAP_USER_ID_MAX:
+            raise fail(f"ldap: directory account {account['name']} or its email is longer than lldap's {LLDAP_USER_ID_MAX} characters")
         key = f"lldap_bind_password_{name.replace('-', '_')}"
         secret_keys["ldap.bind_password"] = key
         generated.append({"key": key, "kind": "token", "params": {"length": 48}})

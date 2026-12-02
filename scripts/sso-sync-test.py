@@ -137,7 +137,9 @@ class FakeLldap:
             s["users"] = [u for u in s["users"] if u["id"] != v["user"]]
         elif op == "updateUser":
             u = next(u for u in s["users"] if u["id"] == v["user"]["id"])
-            for a in v["user"]["insertAttributes"]:
+            if "email" in v["user"]:
+                u["email"] = v["user"]["email"]
+            for a in v["user"].get("insertAttributes", []):
                 u["attributes"] = [x for x in u["attributes"] if x["name"] != a["name"]] + [a]
         return {"data": {op: {"ok": True}}}
 
@@ -510,8 +512,9 @@ def account(uid, groups=("lldap_strict_readonly",), email=None):
 
 
 class DirectoryAccounts(Base):
-    """A read-only account per LDAP tenant: created, kept in lldap_strict_readonly alone, its password set on every run,
-    deleted when no tenant asks for it; people, a `svc-` person included, are never changed."""
+    """A read-only account per LDAP tenant. The sync's own: the derived name, in lldap_strict_readonly and no other group
+    (only an administrator sets groups; a person can change their own email). Created, its marker email and password set
+    on every run, deleted when no tenant asks for it; a person or a leftover holding the name is refused, never adopted."""
 
     def ldap_ensure(self, accounts, *, bind=BIND, prefix=True):
         stdin = {"admin_password": ADMIN_PW, "bind_password": BIND_PW, "ldap_accounts": accounts}
@@ -520,20 +523,33 @@ class DirectoryAccounts(Base):
                              *extra, stdin=stdin)
 
     def settled(self, *users):
-        return lldap_state(groups=GROUPS, attr=GOOD_ATTR, users=[user(BIND, ["lldap_password_manager"]), *users])
+        return lldap_state(groups=[*GROUPS, "ok", "ok-admin"], attr=GOOD_ATTR, users=[user(BIND, ["lldap_password_manager"]), *users])
+
+    def refused(self, state, accounts, *needles, bind=BIND):
+        fake = self.serve(state)
+        r = self.ldap_ensure(accounts, bind=bind)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        for needle in needles:
+            self.assertIn(needle, r.stderr)
+        self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
+        self.assertNoValues(r, SVC_PW)
+        fake.close()
+        self.lldap = None
+        return r
 
     def test_a_missing_account_is_created_in_strict_readonly_alone_with_its_marker(self):
         fake = self.serve(self.settled())
         r = self.ldap_ensure({"svc-ok": SVC_PW})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), {"created_groups": [], "created_attribute": False, "created_bind_user": False,
-                                                "created_ldap_accounts": ["svc-ok"], "deleted_ldap_accounts": []})
+                                                "created_ldap_accounts": ["svc-ok"], "deleted_ldap_accounts": [],
+                                                "repaired_ldap_emails": [], "left_ldap_accounts": []})
         ro = next(g["id"] for g in fake.state["groups"] if g["displayName"] == "lldap_strict_readonly")
         self.assertEqual([(op, v) for op, v, _ in fake.mutations],
                          [("createUser", {"user": {"id": "svc-ok", "email": "svc-ok@ldap.invalid"}}),
                           ("addUserToGroup", {"user": "svc-ok", "group": ro})])
-        svc = next(u for u in fake.state["users"] if u["id"] == "svc-ok")
-        self.assertEqual(svc["groups"], [{"displayName": "lldap_strict_readonly"}])
+        self.assertEqual(next(u for u in fake.state["users"] if u["id"] == "svc-ok")["groups"],
+                         [{"displayName": "lldap_strict_readonly"}])
         self.assertEqual([c[-1] for c in self.docker_calls()], [BIND, "svc-ok"])
         self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW])
         self.assertNoValues(r, SVC_PW)
@@ -544,52 +560,47 @@ class DirectoryAccounts(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["created_ldap_accounts"], [])
         self.assertEqual(fake.mutations, [])
-        self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW])  # a changed SOPS value is the rotation
+        self.assertEqual(self.docker_env(), [BIND_PW, SVC_PW])  # a changed SOPS value, or one the account set itself, is put back
 
-    def test_an_account_missing_from_strict_readonly_is_added_back(self):
-        fake = self.serve(self.settled(account("svc-ok", groups=())))
-        self.assertEqual(self.ldap_ensure({"svc-ok": SVC_PW}).returncode, 0)
-        self.assertEqual([op for op, _, _ in fake.mutations], ["addUserToGroup"])
-
-    def test_a_person_or_foreign_user_holding_the_name_is_refused_never_adopted(self):
-        for existing in (user("svc-ok", ["sso_people"]), user("svc-ok"), account("svc-ok", email="svc-ok@example.test")):
-            with self.subTest(existing=existing):
-                fake = self.serve(self.settled(existing))
-                r = self.ldap_ensure({"svc-ok": SVC_PW})
-                self.assertEqual(r.returncode, 2, r.stderr)
-                self.assertIn("svc-ok", r.stderr)
-                self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
-                self.assertNoValues(r, SVC_PW)
-                fake.close()
-                self.lldap = None
-
-    def test_an_account_in_any_other_group_is_refused(self):
-        for group in ("sso_people", "ok", "ok-admin", "lldap_password_manager", "lldap_admin"):
-            with self.subTest(group=group):
-                fake = self.serve(lldap_state(groups=[*GROUPS, "ok", "ok-admin"], attr=GOOD_ATTR,
-                                              users=[user(BIND, ["lldap_password_manager"]),
-                                                     account("svc-ok", groups=("lldap_strict_readonly", group))]))
-                r = self.ldap_ensure({"svc-ok": SVC_PW})
-                self.assertEqual(r.returncode, 2, r.stderr)
-                self.assertIn(group, r.stderr)
-                self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
-                fake.close()
-                self.lldap = None
-
-    def test_an_account_that_is_the_bind_user_is_refused(self):
-        fake = self.serve(self.settled())
-        r = self.ldap_ensure({"svc-ok": SVC_PW}, bind="svc-ok")
-        self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
-
-    def test_an_account_no_tenant_asks_for_is_deleted_and_people_are_untouched(self):
-        people = [user("alice", ["sso_people"]), user("svc-person", ["sso_people"]), user("svc-plain"),
-                  account("svc-foreign", email="svc-foreign@example.test")]
-        fake = self.serve(self.settled(account("svc-ok"), account("svc-gone"), *people))
+    def test_an_email_the_account_changed_itself_is_put_back(self):
+        fake = self.serve(self.settled(account("svc-ok", email="me@example.test")))
         r = self.ldap_ensure({"svc-ok": SVC_PW})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["deleted_ldap_accounts"], ["svc-gone"])
-        self.assertEqual([(op, v) for op, v, _ in fake.mutations], [("deleteUser", {"user": "svc-gone"})])
+        self.assertEqual(json.loads(r.stdout)["repaired_ldap_emails"], ["svc-ok"])
+        self.assertEqual([(op, v) for op, v, _ in fake.mutations],
+                         [("updateUser", {"user": {"id": "svc-ok", "email": "svc-ok@ldap.invalid"}})])
+        self.assertEqual(next(u for u in fake.state["users"] if u["id"] == "svc-ok")["email"], "svc-ok@ldap.invalid")
+
+    def test_a_wanted_name_held_by_a_person_or_a_leftover_is_refused_never_adopted(self):
+        cases = ((user("svc-ok", ["sso_people"], email="svc-ok@ldap.invalid"), "sso_people"),  # a person, even with the marker
+                 (user("svc-ok", ["sso_people", "lldap_strict_readonly"]), "sso_people"),
+                 (account("svc-ok", groups=("lldap_strict_readonly", "lldap_admin")), "lldap_admin"),
+                 (account("svc-ok", groups=("lldap_strict_readonly", "ok-admin")), "ok-admin"),
+                 (account("svc-ok", groups=()), "in no group"),  # what a run interrupted between create and add leaves
+                 (user("svc-ok"), "in no group"))
+        for existing, needle in cases:
+            with self.subTest(existing=existing):
+                r = self.refused(self.settled(existing), {"svc-ok": SVC_PW}, "svc-ok", needle)
+                self.assertIn("lldap's UI", r.stderr)  # says what the owner does
+
+    def test_a_marker_email_held_by_another_user_is_refused_naming_that_user(self):
+        squatter = user("alice", ["sso_people"], email="SVC-OK@ldap.invalid")  # lldap compares emails lower-cased
+        self.refused(self.settled(squatter), {"svc-ok": SVC_PW}, "marker email of directory account svc-ok", "held by lldap user alice")
+        self.refused(self.settled(squatter, account("svc-ok", email="other@example.test")), {"svc-ok": SVC_PW}, "alice")
+
+    def test_an_account_that_is_the_bind_user_is_refused(self):
+        self.refused(self.settled(), {"svc-ok": SVC_PW}, "bind user", bind="svc-ok")
+
+    def test_only_the_syncs_own_accounts_no_tenant_asks_for_are_deleted(self):
+        people = [user("alice", ["sso_people"]), user("svc-person", ["sso_people"], email="svc-person@ldap.invalid"),
+                  user("svc-plain"), account("svc-leftover", groups=()), account("svc-admin", groups=("lldap_strict_readonly", "lldap_admin"))]
+        fake = self.serve(self.settled(account("svc-ok"), account("svc-gone"), account("svc-renamed", email="x@example.test"), *people))
+        r = self.ldap_ensure({"svc-ok": SVC_PW})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["deleted_ldap_accounts"], ["svc-gone", "svc-renamed"])
+        self.assertEqual(out["left_ldap_accounts"], ["svc-admin", "svc-leftover", "svc-person", "svc-plain"])
+        self.assertEqual(sorted((op, v["user"]) for op, v, _ in fake.mutations), [("deleteUser", "svc-gone"), ("deleteUser", "svc-renamed")])
         for p in people:
             self.assertIn(p, fake.state["users"])
 
@@ -628,7 +639,6 @@ class DirectoryAccounts(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(set(json.loads(r.stdout)), {"created_groups", "created_attribute", "created_bind_user"})
         self.assertEqual(fake.mutations, [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1954,6 +1954,14 @@ class DirectoryLdap(unittest.TestCase):
         with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-ldap: secret lldap_ldaps_ca_crt is missing$"):
             tenant_model.render(self.t, {k: v for k, v in LDAP_SECRETS.items() if k != "lldap_ldaps_ca_crt"}, LDAP_VARS)
 
+    def test_the_account_fits_lldaps_user_columns(self):
+        self.assertEqual(tenant_model.LLDAP_USER_ID_MAX, 255)
+        longest = "a" + "-b" * 15 + "c"  # 32 characters, the schema's longest tenant name
+        self.assertLessEqual(len(tenant_model.ldap_account(longest)["email"]), tenant_model.LLDAP_USER_ID_MAX)
+        from unittest import mock
+        with mock.patch.object(tenant_model, "LLDAP_USER_ID_MAX", 20):
+            self.refused(r"^ok-ldap: ldap: directory account svc-ok-ldap or its email is longer than lldap's 20 characters$")
+
     def test_the_ldaps_set_is_the_reserved_core_set(self):
         self.assertEqual(set(tenant_model._ldaps_keys().values()), set(tenant_model.core_secret_keys.LDAPS_KEYS))
 
