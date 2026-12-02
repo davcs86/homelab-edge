@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Checks scripts/plan-report.py on ansible.posix.json callback output, hand-made and (with ansible-playbook) real, and the
+committed plan-allow.txt."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+REPORT = ROOT / "scripts/plan-report.py"
+ALLOW = ROOT / "plan-allow.txt"
+SECRET = "s3cr3t-" + "x" * 33
+HOST, PLAY = "edge-sfo3-01", "Configure the edge"
+
+
+def result(changed=False, **kw):
+    return {"changed": changed, **kw}
+
+
+def task(name, path, hosts):
+    return {"task": {"name": name, "id": "t", "path": path, "duration": {"start": "x"}}, "hosts": hosts}
+
+
+def callback(tasks, stats=None):
+    return {"plays": [{"play": {"name": PLAY, "id": "p", "path": "/r/playbooks/site.yml:2", "duration": {"start": "x"}},
+                       "tasks": tasks}],
+            "stats": stats if stats is not None else {HOST: {"changed": 0, "failures": 0, "ignored": 0, "ok": 3, "rescued": 0,
+                                                             "skipped": 0, "unreachable": 0}},
+            "custom_stats": {}, "global_custom_stats": {}}
+
+
+CADDYFILE = task("stack : Caddyfile", "/home/runner/work/edge/edge/roles/stack/tasks/main.yml:255",
+                 {HOST: result(True, diff=[{"before": "old route\n", "after": f"new route {SECRET}\n"}])})
+SECRET_ENV = task("stack : Caddy secrets", "/home/runner/work/edge/edge/roles/stack/tasks/main.yml:61",
+                  {HOST: result(True, _ansible_no_log=True, censored="the output has been hidden", content=f"TOKEN={SECRET}")})
+UNCHANGED = task("base : Hostname", "/home/runner/work/edge/edge/roles/base/tasks/main.yml:2", {HOST: result(False)})
+LOOPED = task("tenant : Env files", "/home/runner/work/edge/edge/roles/tenant/tasks/tenant.yml:33",
+              {HOST: result(True, results=[result(True, item={"name": "a"}), result(False, item={"name": "b"})])})
+
+
+def report(data, allow=None, raw=None):
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "plan.json"
+        path.write_text(raw if raw is not None else json.dumps(data))
+        args = [sys.executable, str(REPORT), str(path)]
+        if allow is not None:
+            (Path(d) / "allow.txt").write_text(allow)
+            args[2:2] = ["--allow", str(Path(d) / "allow.txt")]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+
+
+class Report(unittest.TestCase):
+    def test_a_changed_task_is_named_and_exits_1(self):
+        rc, out = report(callback([UNCHANGED, CADDYFILE]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"CHANGED {HOST} | {PLAY} | stack : Caddyfile | roles/stack/tasks/main.yml:255", out)
+        self.assertNotIn("base : Hostname", out)
+
+    def test_an_allowed_task_exits_0(self):
+        rc, out = report(callback([UNCHANGED, CADDYFILE]), allow="stack : Caddyfile  # reason for it\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"ALLOWED {HOST} | {PLAY} | stack : Caddyfile | roles/stack/tasks/main.yml:255", out)
+
+    def test_no_change_exits_0(self):
+        rc, out = report(callback([UNCHANGED]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 changed", out)
+
+    def test_only_some_tasks_allowed_exits_1(self):
+        rc, out = report(callback([CADDYFILE, LOOPED]), allow="stack : Caddyfile  # reason\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("CHANGED", out)
+        self.assertEqual(len(re.findall(r"^(CHANGED|ALLOWED) ", out, re.M)), 2, out)  # a loop task is one line
+
+    def test_no_result_content_is_ever_printed(self):
+        """Neither a diff nor anything from a no_log result: only host, play, task name and path."""
+        for allow in (None, "stack : Caddyfile # r\nstack : Caddy secrets # r\n"):
+            with self.subTest(allow=allow):
+                rc, out = report(callback([CADDYFILE, SECRET_ENV]), allow=allow)
+                self.assertNotIn(SECRET, out)
+                for leaked in ("route", "TOKEN", "censored", "hidden", "diff", "before", "after"):
+                    self.assertNotIn(leaked, out)
+                self.assertIn("stack : Caddy secrets", out)
+
+    def test_task_names_match_exactly(self):
+        for entry in ("stack : caddyfile", "stack: Caddyfile", "Caddyfile", "stack : Caddyfile*", "stack : Caddy"):
+            with self.subTest(entry):
+                rc, out = report(callback([CADDYFILE]), allow=f"{entry}  # reason\n")
+                self.assertEqual(rc, 1, out)
+
+    def test_an_entry_without_a_reason_is_refused(self):
+        for line in ("stack : Caddyfile\n", "stack : Caddyfile #\n", "stack : Caddyfile #   \n", "# a comment\nstack : Caddyfile\n"):
+            with self.subTest(repr(line)):
+                rc, out = report(callback([CADDYFILE]), allow=line)
+                self.assertEqual(rc, 2, out)
+                self.assertRegex(out, r"allow-list line \d+: .*reason", out)
+
+    def test_comments_and_blank_lines_are_not_entries(self):
+        rc, out = report(callback([CADDYFILE]), allow="# header comment\n\n   \nstack : Caddyfile  # r\n")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_stale_entry_is_reported_and_exits_1(self):
+        rc, out = report(callback([UNCHANGED]), allow="stack : Gone  # was always changed\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("STALE stack : Gone (allow-list line 1)", out)
+
+    def test_failed_or_unreachable_hosts_exit_2(self):
+        for key in ("failures", "unreachable"):
+            with self.subTest(key):
+                stats = {HOST: {"changed": 0, "failures": 0, "ok": 1, "unreachable": 0, "rescued": 0, "skipped": 0, "ignored": 0}}
+                stats[HOST][key] = 1
+                rc, out = report(callback([UNCHANGED], stats=stats))
+                self.assertEqual(rc, 2, out)
+                self.assertIn("incomplete", out)
+                self.assertNotRegex(out, r"\b0 changed\b")
+
+    def test_a_rescued_failure_is_not_a_failed_plan(self):
+        boom = task("tenant : Boom", "/r/roles/tenant/tasks/tenant.yml:9", {HOST: result(False, failed=True, msg=SECRET)})
+        stats = {HOST: {"changed": 0, "failures": 0, "ok": 1, "unreachable": 0, "rescued": 1, "skipped": 0, "ignored": 0}}
+        rc, out = report(callback([boom], stats=stats))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(SECRET, out)
+
+    def test_malformed_input_exits_2(self):
+        for label, raw in (("empty", ""), ("not json", "PLAY [x] ****\n"), ("a list", "[]"),
+                           ("no stats", json.dumps({"plays": []})), ("no plays", json.dumps({"stats": {HOST: {}}})),
+                           ("no host ran", json.dumps(callback([], stats={}))),
+                           ("a task without a name", json.dumps(callback([{"task": {"path": "x"}, "hosts": {HOST: result(True)}}]))),
+                           ("a result that is not a mapping", json.dumps(callback([task("a : b", "x", {HOST: "changed"})]))),
+                           ("trailing text", json.dumps(callback([UNCHANGED])) + "\nPLAY RECAP\n")):
+            with self.subTest(label):
+                rc, out = report(None, raw=raw)
+                self.assertEqual(rc, 2, out)
+                self.assertNotIn("Traceback", out)
+
+    def test_a_missing_allow_list_file_exits_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "plan.json").write_text(json.dumps(callback([UNCHANGED])))
+            r = subprocess.run([sys.executable, str(REPORT), "--allow", str(Path(d) / "nope.txt"), str(Path(d) / "plan.json")],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_reads_standard_input(self):
+        r = subprocess.run([sys.executable, str(REPORT)], input=json.dumps(callback([CADDYFILE])), capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("stack : Caddyfile", r.stdout)
+
+
+def ansible_playbook():
+    found = shutil.which("ansible-playbook") or str(Path(sys.executable).parent / "ansible-playbook")
+    return found if Path(found).exists() else None
+
+
+@unittest.skipUnless(ansible_playbook(), "ansible-playbook is required")
+class RealCallback(unittest.TestCase):
+    """ansible-playbook --check --diff with the callback and variables the runbook names, piped to the report."""
+
+    def test_check_mode_output_names_changed_tasks_and_hides_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "roles/demo/tasks").mkdir(parents=True)
+            (d / "roles/demo/tasks/main.yml").write_text(yaml.safe_dump([
+                {"name": "Secret file", "ansible.builtin.copy": {"dest": str(d / "out/s.env"), "content": f"TOKEN={SECRET}\n"},
+                 "no_log": True},
+                {"name": "Plain file", "ansible.builtin.copy": {"dest": str(d / "out/p.txt"), "content": f"plain {SECRET}\n"}},
+                {"name": "Same file", "ansible.builtin.copy": {"dest": str(d / "out/same.txt"), "content": "same\n"}}]))
+            (d / "out").mkdir()
+            (d / "out/same.txt").write_text("same\n")
+            (d / "play.yml").write_text(yaml.safe_dump([{"name": "Demo", "hosts": "localhost", "gather_facts": False,
+                                                          "roles": ["demo"]}]))
+            env = {**os.environ, "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"),
+                   "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_ROLES_PATH": str(d / "roles"),
+                   "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_NOCOLOR": "1"}
+            play = subprocess.run([ansible_playbook(), "-i", "localhost,", "-c", "local", "-e",
+                                   f"ansible_python_interpreter={sys.executable}", "--check", "--diff", str(d / "play.yml")],
+                                  capture_output=True, text=True, env=env, cwd=d, timeout=300)
+            self.assertEqual(play.returncode, 0, play.stderr)
+            self.assertIn(SECRET, play.stdout)  # the diff is in the callback output, so the report must not print it
+            r = subprocess.run([sys.executable, str(REPORT)], input=play.stdout, capture_output=True, text=True, timeout=60)
+            self.assertFalse((d / "out/p.txt").exists())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        lines = [re.sub(r":\d+$", "", s) for s in re.findall(r"^CHANGED .*$", r.stdout, re.M)]
+        self.assertEqual(lines, ["CHANGED localhost | Demo | demo : Secret file | roles/demo/tasks/main.yml",
+                                 "CHANGED localhost | Demo | demo : Plain file | roles/demo/tasks/main.yml"], r.stdout)
+        self.assertNotIn(SECRET, r.stdout + r.stderr)
+
+
+class AllowList(unittest.TestCase):
+    """The committed list: every entry has a reason and names a task that exists, as `<role> : <task name>`."""
+
+    def entries(self):
+        out = []
+        for n, line in enumerate(ALLOW.read_text().splitlines(), 1):
+            if line.strip() and not line.lstrip().startswith("#"):
+                entry, _, reason = line.partition("#")
+                out.append((n, entry.strip(), reason.strip()))
+        return out
+
+    def test_the_committed_list_parses(self):
+        rc, out = report(callback([UNCHANGED]), allow=ALLOW.read_text())
+        self.assertIn(rc, (0, 1), out)  # 1 only for stale entries: this fixture changes nothing
+        self.assertNotRegex(out, r"allow-list line \d+:")  # a refused line; stale ones read "(allow-list line N)"
+
+    def test_every_entry_names_an_existing_task(self):
+        for n, entry, reason in self.entries():
+            with self.subTest(entry):
+                self.assertTrue(reason, n)
+                role, sep, name = entry.partition(" : ")
+                self.assertEqual(sep, " : ", entry)
+                names = []
+                for f in sorted((ROOT / "roles" / role).glob("*/*.yml")):
+                    names += [t.get("name") for t in walk(yaml.safe_load(f.read_text()) or [])]
+                self.assertIn(name, names, entry)
+
+
+def walk(tasks):
+    for t in tasks:
+        if isinstance(t, dict):
+            yield t
+            for key in ("block", "rescue", "always"):
+                yield from walk(t.get(key) or [])
+
+
+if __name__ == "__main__":
+    unittest.main()

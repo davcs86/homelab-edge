@@ -1,0 +1,3 @@
+# Tasks a plan (site.yml --check --diff) reports changed on every run: `<role> : <task name>  # reason`.
+# Read by scripts/plan-report.py --allow; an entry needs a reason, and one that matches nothing is reported as stale.
+tailscale : Tailscale apt key  # check mode compares an empty HEAD body, and pkgs.tailscale.com answers a conditional HEAD with 200
