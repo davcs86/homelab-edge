@@ -323,6 +323,25 @@ class Render(FixtureModel):
         with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*authelia_client_secret_ok.*missing"):
             tenant_model.render(tenant("ok"), missing, VARS)
 
+    def test_secret_problems_name_the_key_never_the_value(self):
+        token = "ok_internal_api_token"
+        cases = ((None, "ok_admin_login", "missing"), ("Bad Name!", "ok_admin_login", "pattern"),
+                 ("tiny1", token, "32"), ("t" * 40 + "'", token, "cannot carry"), ("t" * 40 + "\\x", token, "cannot carry"),
+                 ("t" * 40 + "\rx", token, "cannot carry"), ("t" * 40 + "\nx", token, "cannot carry"))
+        for value, key, reason in cases:
+            secrets = {**SECRETS, key: value} if value is not None else {k: v for k, v in SECRETS.items() if k != key}
+            with self.subTest(repr(value)):
+                problems = tenant_model.secret_problems(tenant("ok"), secrets, VARS)
+                self.assertTrue(problems)
+                self.assertRegex(" | ".join(problems), f"{key}.*{reason}")
+                if value is not None:
+                    self.assertNotIn(value, " | ".join(problems))
+                    self.assertNotIn("t" * 40, " | ".join(problems))
+                with self.assertRaises(tenant_model.TenantError):  # render refuses what secret_problems reports
+                    tenant_model.render(tenant("ok"), secrets, VARS)
+        self.assertEqual(tenant_model.secret_problems(tenant("ok"), SECRETS, VARS), [])
+        self.assertEqual(tenant_model.secret_problems(tenant("ok-files"), SECRETS, VARS), [])  # PEM files may hold LF
+
     def test_secret_files(self):
         files = render_with("ok-files")["files"]
         self.assertEqual(files[1], {"path": "files/api/server.key", "content": PEM, "uid": 10001, "mode": "0400",

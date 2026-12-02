@@ -125,15 +125,23 @@ def task(name):
     return next(t for t in role_tasks() if t.get("name") == name)
 
 
+AFTER_TENANT = "a role after tenant ran"
+
+
 def run_role(work: Path, edge_root: Path, model, secrets, env=None):
-    """The role as site.yml runs it, on localhost; returns (rc, output)."""
-    work.mkdir(parents=True, exist_ok=True)
+    """The role as site.yml runs it, on localhost, followed by a role and site.yml's post_tasks; returns (rc, output)."""
+    (work / "roles/after/tasks").mkdir(parents=True, exist_ok=True)
+    (work / "roles/after/tasks/main.yml").write_text(yaml.safe_dump([{"name": "After", "ansible.builtin.debug": {"msg": AFTER_TENANT}}]))
     extra = {"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": secrets,
              "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}
     (work / "vars.json").write_text(json.dumps(extra))
     (work / "vars.json").chmod(0o600)
-    (work / "play.yml").write_text("- name: Tenants\n  hosts: localhost\n  gather_facts: false\n  roles: [tenant]\n")
-    env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
+    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    play = [{"name": "Tenants", "hosts": "localhost", "gather_facts": False, "roles": ["tenant", "after"],
+             "post_tasks": site["post_tasks"]}]
+    (work / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+    env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": f"{ROOT / 'roles'}:{work / 'roles'}",
+           "ANSIBLE_CALLBACK_RESULT_FORMAT": "json",
            "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
            "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false", **(env or {})}
     cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "play.yml"),
@@ -142,9 +150,19 @@ def run_role(work: Path, edge_root: Path, model, secrets, env=None):
     return r.returncode, r.stdout + r.stderr
 
 
+def failures(output):
+    """The entries of the final message: "<tenant>" or "<tenant>: <key-only problems>"."""
+    m = re.search(r'"msg": "Tenants that failed to deploy: ((?:[^"\\]|\\.)*)"', output)
+    return json.loads(f'"{m.group(1)}"').split("; ") if m else []
+
+
 def failed_tenants(output):
-    m = re.search(r"Tenants that failed to deploy: ([a-z0-9, -]+)", output)
-    return m.group(1).split(", ") if m else []
+    return [entry.split(":")[0] for entry in failures(output)]
+
+
+def root_exists(path):
+    cmd, env = as_root(["test", "-e", str(path)], {})
+    return run(*cmd, env=env).returncode == 0
 
 
 SECRET_VALUES = [v for v in SECRETS.values() if isinstance(v, str) and len(v) >= 20]
@@ -266,6 +284,24 @@ class RoleTasks(unittest.TestCase):
         for t in touching:
             self.assertIs(t.get("no_log"), True, t["name"])
 
+    def test_secret_problems_are_computed_hidden_and_shown_by_key(self):
+        computed = task("Secret problems")
+        self.assertIs(computed.get("no_log"), True)
+        self.assertIn("tenant_secret_problems", json.dumps(computed))
+        shown = task("Secrets are usable")
+        self.assertNotIn("no_log", shown)
+        self.assertEqual(shown["when"], "_tenant_secret_problems | length > 0")
+        self.assertEqual(role_tasks()[1]["name"], "Secret problems")  # before any file is written
+
+    def test_restart_waits_for_a_recorded_hash(self):
+        """A first deploy (no applied-hash file) records the hash without a restart."""
+        env = jinja2.Environment()
+        restart, record = (task(n)["when"] for n in ("Restart a service whose secret files changed", "Record the applied secret files"))
+        self.assertEqual(task("The restarted service is up and healthy")["when"], restart)
+        for lines, want in ((["h1", "none"], (False, True)), (["h1", "h1"], (False, False)), (["h1", "h0"], (True, True))):
+            got = tuple(bool(env.compile_expression(w)(item={"stdout_lines": lines})) for w in (restart, record))
+            self.assertEqual(got, want, lines)
+
     def test_env_and_secret_files_are_private(self):
         self.assertEqual(task("Env files")["ansible.builtin.copy"]["mode"], "0600")
         self.assertEqual(task("Secret files")["ansible.builtin.copy"]["mode"], "{{ item.mode }}")
@@ -309,7 +345,56 @@ class RoleWithoutDaemon(unittest.TestCase):
         rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": []}, {})
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"localhost\s*: ok=\d+\s+changed=0\s+unreachable=0\s+failed=0", out)
+        self.assertIn(AFTER_TENANT, out)
         self.assertFalse((self.dir / "edge").exists())
+
+    def test_a_failed_tenant_lets_later_roles_run_and_fails_the_play_at_the_end(self):
+        model = standin_fixtures(self.dir / "fixtures")
+        rc, out = run_role(self.dir / "work", self.dir / "edge", model, SECRETS,
+                           env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
+        self.assertEqual(rc, 2, out)
+        self.assertIn(AFTER_TENANT, out)
+        self.assertLess(out.index(AFTER_TENANT), out.index("TASK [Every tenant is deployed]"), out)
+
+    def test_an_unusable_secret_names_the_key_and_writes_no_env_file(self):
+        model = standin_fixtures(self.dir / "fixtures")
+        for value in ("t" * 40 + "'", "t" * 40 + "\nx"):
+            with self.subTest(repr(value)):
+                edge = self.dir / f"edge-{len(value)}"
+                rc, out = run_role(self.dir / "work", edge, model, {**SECRETS, "ok_internal_api_token": value},
+                                   env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
+                self.assertNotEqual(rc, 0, out)
+                entry = next((e for e in failures(out) if e.startswith("ok:")), "")
+                self.assertIn("ok_internal_api_token", entry, out)
+                self.assertNotIn("t" * 40, out)
+                for name in ("ok-api.env", "ok-ui.env"):
+                    self.assertFalse(root_exists(edge / "tenants/ok" / name))
+
+    def test_networks_are_retired_only_when_they_exist(self):
+        """A fake docker: `present` and `busy` exist, `busy` cannot be removed, everything else fails."""
+        bin_dir, log = self.dir / "bin", self.dir / "docker.log"
+        bin_dir.mkdir()
+        (bin_dir / "docker").write_text(f"""#!/bin/bash
+echo "$*" >> {log}
+case "$1 $2" in
+  "network inspect") [ "$3" = present ] || [ "$3" = busy ]; exit $?;;
+  "network rm") [ "$3" = busy ] && {{ echo "Error response from daemon: network busy has active endpoints" >&2; exit 1; }}; exit 0;;
+esac
+echo "fake docker: no daemon" >&2
+exit 1
+""")
+        (bin_dir / "docker").chmod(0o755)
+        model = standin_fixtures(self.dir / "fixtures")
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        for retire, removed, passed in ((["present", "absent"], ["present"], True), (["busy"], ["busy"], False)):
+            with self.subTest(retire):
+                log.unlink(missing_ok=True)
+                ok = {**tenant_of(model, "ok"), "retire_networks": retire}
+                rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok]}, SECRETS, env=env)
+                calls = log.read_text().splitlines()
+                self.assertEqual(rc, 2, out)  # the fake has no compose, so the tenant fails in the end either way
+                self.assertEqual([c.split()[2] for c in calls if c.startswith("network rm")], removed, calls)
+                self.assertEqual(any(not c.startswith("network") for c in calls), passed, calls)
 
     def test_failures_are_collected_and_named_and_files_are_written_first(self):
         model = standin_fixtures(self.dir / "fixtures")

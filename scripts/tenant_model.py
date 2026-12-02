@@ -299,7 +299,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
-        "retire_networks": list(entry.get("retire_networks", [])), "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
+        "retire_networks": list(entry.get("retire_networks", [])),
+        "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
         "refs": refs,
     }
     _check_references(tenant, setting_decl)
@@ -488,29 +489,51 @@ class _Resolver:
         return REF.sub(one, text)
 
 
-def _check_secrets(tenant: dict, secrets: Mapping) -> None:
-    def fail(message: str):
-        return TenantError(tenant["name"], message)
-
+def _shape_problems(tenant: dict, secrets: Mapping):
+    """Each secret that is missing or does not fit its declaration, by key; never a value."""
     keys = tenant["secret_keys"]
     for sname, decl in tenant["secrets"].items():
         members = [keys[f"{sname}.{m}"] for m in TLS_MEMBERS] if decl.get("kind") == "tls_set" else [keys[sname]]
         for key in members:
             if key not in secrets:
-                raise fail(f"secret {key} is missing")
+                yield f"secret {key} is missing"
+                continue
             value = secrets[key]
             if decl.get("type") == "object":
                 if not isinstance(value, Mapping) or next(Draft202012Validator(decl["schema"]).iter_errors(value), None):
-                    raise fail(f"secret {key} does not match its schema")
-                continue
-            if not isinstance(value, str):
-                raise fail(f"secret {key} is not a string")
-            if len(value) < decl.get("min_length", 0):
-                raise fail(f"secret {key} is shorter than {decl['min_length']} characters")
-            if "pattern" in decl and not re.search(decl["pattern"], value):
-                raise fail(f"secret {key} does not match its pattern")
+                    yield f"secret {key} does not match its schema"
+            elif not isinstance(value, str):
+                yield f"secret {key} is not a string"
+            elif len(value) < decl.get("min_length", 0):
+                yield f"secret {key} is shorter than {decl['min_length']} characters"
+            elif "pattern" in decl and not re.search(decl["pattern"], value):
+                yield f"secret {key} does not match its pattern"
     if "oidc.web" in keys and not isinstance(secrets.get(keys["oidc.web"]), str):
-        raise fail(f"secret {keys['oidc.web']} is missing")
+        yield f"secret {keys['oidc.web']} is missing"
+
+
+def _check_secrets(tenant: dict, secrets: Mapping) -> None:
+    problem = next(_shape_problems(tenant, secrets), None)
+    if problem:
+        raise TenantError(tenant["name"], problem)
+
+
+def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
+    """What render() would refuse in the secrets, as messages that name keys only; empty when render() can proceed."""
+    problems = list(_shape_problems(tenant, secrets))
+    if problems:
+        return problems
+    r = _Resolver(tenant, secrets, vars)
+    for s in tenant["services"]:
+        for v in s["env"].values():
+            if isinstance(v, Mapping) and ("json" in v or tenant["settings"][v["when"].split(".", 1)[1]] is not True):
+                continue
+            try:
+                r.interpolate(v if isinstance(v, str) else v["value"], True, 0)
+            except TenantError as e:
+                if e.message not in problems:
+                    problems.append(e.message)
+    return problems
 
 
 def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:

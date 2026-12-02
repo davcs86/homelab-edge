@@ -4,6 +4,17 @@
   vars:
     _dir: "{{ edge_root }}/tenants/{{ tenant.name }}"
   block:
+    - name: Secret problems
+      ansible.builtin.set_fact:
+        _tenant_secret_problems: "{{ tenant | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+      no_log: true
+
+    # The list names keys only, so it is shown.
+    - name: Secrets are usable
+      ansible.builtin.fail:
+        msg: "{{ _tenant_secret_problems | join(', ') }}"
+      when: _tenant_secret_problems | length > 0
+
     - name: Tenant directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -13,12 +24,20 @@
       vars:
         _file_dirs: "{{ tenant.services | selectattr('files') | map(attribute='key') | map('regex_replace', '^', _dir ~ '/files/') | list }}"
 
-    - name: Retire networks this tenant replaces
-      ansible.builtin.command: docker network rm {{ item }}
+    - name: Networks this tenant retires
+      ansible.builtin.command: docker network inspect {{ item }}
       loop: "{{ tenant.retire_networks }}"
-      register: _retired
-      changed_when: _retired.rc == 0
-      failed_when: _retired.rc != 0 and 'not found' not in _retired.stderr
+      register: _retire_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: Retire networks this tenant replaces
+      ansible.builtin.command: docker network rm {{ item.item }}
+      loop: "{{ _retire_inspect.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc == 0
+      changed_when: true
 
     - name: Render env values and secret files
       ansible.builtin.set_fact:
@@ -63,6 +82,7 @@
         wait: true
         wait_timeout: 300
 
+    # A first deploy (no applied hash) only records: the container was just created with these files.
     - name: Secret files, on disk and as applied
       ansible.builtin.shell: |
         set -o pipefail
@@ -82,7 +102,7 @@
       loop: "{{ _tenant_file_hashes.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.stdout_lines[0] != item.stdout_lines[1]
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
       changed_when: true
 
     - name: The restarted service is up and healthy
@@ -91,7 +111,7 @@
       loop: "{{ _tenant_file_hashes.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.stdout_lines[0] != item.stdout_lines[1]
+      when: item.stdout_lines[1] not in ['none', item.stdout_lines[0]]
       register: _tenant_health
       until: _tenant_health.stdout.split() in [['running'], ['running', 'healthy']]
       retries: 60
@@ -111,4 +131,7 @@
   rescue:
     - name: Record the failed tenant
       ansible.builtin.set_fact:
-        _tenant_failures: "{{ (_tenant_failures | default([])) + [tenant.name] }}"
+        _tenant_failures: "{{ (_tenant_failures | default([])) + [tenant.name ~ _reason] }}"
+        _tenant_secret_problems: []
+      vars:
+        _reason: "{{ (': ' ~ _tenant_secret_problems | join(', ')) if _tenant_secret_problems | default([]) else '' }}"

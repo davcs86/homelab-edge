@@ -1,4 +1,5 @@
-"""Ansible filters over scripts/tenant_model.py: tenant_model builds the model, tenant_render one tenant's env and files."""
+"""Ansible filters over scripts/tenant_model.py: tenant_model builds the model, tenant_render one tenant's env and files,
+tenant_secret_problems what render would refuse in its secrets, by key."""
 import sys
 from pathlib import Path
 
@@ -22,6 +23,10 @@ def tenant_render(tenant, secrets, variables):
         raise AnsibleFilterError(f"tenant render: {e}") from None
 
 
+def tenant_secret_problems(tenant, secrets, variables):
+    return _model.secret_problems(tenant, secrets, variables)
+
+
 class FilterModule:
     def filters(self):
-        return {"tenant_model": tenant_model, "tenant_render": tenant_render}
+        return {"tenant_model": tenant_model, "tenant_render": tenant_render, "tenant_secret_problems": tenant_secret_problems}

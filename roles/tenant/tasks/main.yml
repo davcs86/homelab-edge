@@ -1,13 +1,8 @@
 ---
-# A tenant that fails is recorded and the loop goes on; the play fails at the end, naming tenants only.
+# A tenant that fails is recorded in _tenant_failures and the loop goes on; site.yml fails the play at its end.
 - name: Deploy each tenant
   ansible.builtin.include_tasks: tenant.yml
   loop: "{{ edge_tenant_model.tenants }}"
   loop_control:
     loop_var: tenant
     label: "{{ tenant.name }}"
-
-- name: Every tenant is deployed
-  ansible.builtin.fail:
-    msg: "Tenants that failed to deploy: {{ _tenant_failures | join(', ') }}"
-  when: _tenant_failures | default([]) | length > 0
