@@ -93,7 +93,12 @@ The owner picked X.
 | `<owner>/edge-kit` (public) | Go module (`/go`), npm packages `@<scope>/edge-ui` and `@<scope>/edge-server`, the kit's protobuf module, a pinned codegen image, the `edgekit` scaffolder, the skills |
 | `<owner>/edge-tenant-template` (public template) | Nothing; it is the starting point |
 
-One kit version covers all artifacts (a single tag), so a tenant pins one number.
+One kit version covers all artifacts, so a tenant pins one number. A release creates the tag pair `vX.Y.Z` and
+`go/vX.Y.Z`, which Go requires for a module in a subdirectory.
+
+Where artifacts are fetched from (author's calls): npm packages on the public npm registry, so installs need no token;
+the Go module through the public module proxy; the kit's protobuf files vendored into the tenant by `edgekit`, so
+codegen needs no registry.
 
 The template repo contains only: `AGENTS.md`, `edgekit.yaml` with defaults, the pinned kit version, the skills, and a
 README. Setup is `go run github.com/<owner>/edge-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
@@ -108,7 +113,7 @@ parts: [api, ui, mcp]          # api is always present; design system comes with
 store: sqlite                  # sqlite | postgres
 identity: [sso]                # non-empty subset of local, ldap, sso
 acl: {resource_grants: false}  # roles only, or roles plus per-resource grants
-service_auth: token            # token | mtls
+service_auth: token            # token; mtls only with the home-VM kind (6.9)
 exposure: private              # default zone suggested in the manifest: private | public
 ```
 
@@ -166,7 +171,18 @@ MCP client (OAuth access token) -> MCP +   1 authenticate -> Principal
   a principal that is already allowed and contain no transport code.
 - MCP is not a second API. The kit registers each RPC marked as a tool and dispatches a tool call through the same
   interceptor chain to the same service method. There is no per-tool handler to write.
-- An MCP caller's effective permissions are the user's role permissions intersected with the scopes in the access token.
+- An MCP caller's effective permissions are the user's role permissions intersected with the permissions of the scopes
+  in the access token.
+
+How an access token becomes a user principal (author's calls):
+
+- Part `mcp` requires `sso` among the identity sources, because the access token is issued by Authelia. A tenant with
+  only `local` or `ldap` cannot offer MCP; the scaffolder refuses that combination.
+- Roles are read from the issuer when the token is verified: the `groups` claim if the token carries it, otherwise the
+  issuer's userinfo endpoint, cached for a few minutes. They never come from a record left by an earlier UI login, so
+  a tenant with no UI works and a removed group takes effect quickly.
+- Scopes are coarse tiers, not permission strings. `roles.yaml` declares each scope and the permissions it covers
+  (for example `<name>.read`, `<name>.write`); the manifest's MCP client lists them, as stage 1 already allows.
 
 ### 6.6 Users and access control
 
@@ -198,6 +214,25 @@ Identity sources:
 Creating the first record on login differs from commsgun and happybabytracker, which refuse auto-provisioning and
 require an explicit link. Here the directory group is the grant, so a separate link would be a second, redundant
 approval. (Author's call; flagged for the owner in section 10.)
+
+When more than one source is configured (author's calls):
+
+- A user record is found by its `(issuer, subject)` identity, never by username.
+- A first directory login whose username matches an existing local user creates nothing and is refused with a prompt
+  to link. Linking is the existing flow: sign in locally, then re-authenticate at the directory. This is what a
+  local-to-SSO cutover uses, so no data or grant is orphaned.
+- Once a user has a directory identity, their roles come from directory groups only and their assignment rows are
+  ignored. Roles are never the union of both sources.
+
+Resource grants, when chosen at setup (author's calls):
+
+- A request field marked with the kit's resource option names the resource; the interceptor reads it.
+- A call is allowed if a role gives the permission globally, or if a grant on that resource gives a role that has it.
+  Grants add; they are never required on top of a global role.
+- A list RPC cannot be decided by allow or deny. The kit hands the service method the set of resources the caller may
+  see, and the query filters by it. This is the one place a service method takes access data from the kit.
+- Grants always live in the tenant's database and are managed by the admin screen and the CLI, whatever the identity
+  source, because they are about the tenant's own resources and not directory material.
 
 Bootstrap, with no user in code:
 
@@ -237,12 +272,22 @@ bounded refetch, and protected-resource metadata on the MCP listener.
 Listeners: an internal one for RPC from the UI server and other services (never published by the manifest), and, with
 part `mcp`, a second one that the manifest routes to.
 
-### 6.9 Service-to-service authentication
+### 6.9 Service callers
 
-- `token` (default): a shared bearer secret generated by the platform, as `INTERNAL_API_TOKEN` is today.
-- `mtls`: the Go standard library's TLS configuration on the same HTTP server and client, with certificates from files
-  the manifest mounts (the `tls_set` secret kind) and an allow-list of peer names checked in the interceptor. This adds
-  configuration, not an adapter: Connect runs unchanged over TLS.
+Two different callers exist, and they are handled differently:
+
+- **The tenant's own UI server** calls the internal listener with a shared bearer secret generated by the platform,
+  as `INTERNAL_API_TOKEN` is today. Nothing else can reach that listener.
+- **Another tenant or a home service** can only arrive through Caddy on a routed name, because stage 1 gives a tenant
+  no network but its own. A tenant that offers an API to others declares a third, routed listener. Each caller gets
+  its own platform-generated key, the generalised form of commsgun's per-app keys, and becomes a service principal
+  named after the caller. Permissions for service principals are declared in `roles.yaml` like any role.
+
+mTLS: on the edge every cross-tenant call ends at Caddy, so mutual TLS would only cover the hop to Caddy and would
+identify nobody to the tenant. The kit therefore keeps one hook, the standard library's TLS configuration on its HTTP
+server and client plus a peer-name allow-list in the interceptor, and `service_auth: mtls` is offered only with the
+home-VM kind, where services reach each other directly over the tailnet. No adapter is involved either way.
+(Author's call; for the owner in section 10.)
 
 ### 6.10 UI packages
 
@@ -311,6 +356,11 @@ Shown with output, for the kit's first release:
 
 ## 8. Order of work
 
+Dependencies on the platform: steps 1 to 5 need nothing from it and can run in parallel with stage 1. Pass condition 6
+and step 9 need stage 1's manifest schema to exist; the kit vendors that schema at a pinned platform ref and
+`edgekit upgrade` refreshes it. Steps 6 to 8 each need one amendment of 6.13, made in whichever platform repository
+is live at that time.
+
 1. Kit protobuf module, codegen image and the `rpc` chain with a reference service.
 2. `store`, `migrate`, `identity` (local), `session`, `acl`, `admincli` on SQLite.
 3. Scaffolder with part API; kit CI on the covering set.
@@ -339,3 +389,6 @@ for a read-only bind account and group search; Authelia's configuration for rele
 1. **First login creates the user record** for LDAP and SSO when the person holds a role group, with no separate
    linking step. This departs from commsgun and happybabytracker.
 2. **One kit version for all artifacts**, so the Go module, npm packages, codegen image and skills move together.
+3. **MCP requires SSO.** A tenant with only local or LDAP identity cannot offer MCP.
+4. **Cross-tenant calls use per-caller keys through Caddy; mTLS waits for the home-VM kind.**
+5. **Kit work may start in parallel with stage 1**, with only the template's manifest test waiting on it.
