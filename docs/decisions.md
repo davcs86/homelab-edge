@@ -108,7 +108,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
 - **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `EDGE_INSTANCE_DIR`,
   default `instance`, read by `scripts/instance.py`, its shell twin `scripts/instance.sh` (which also exports
-  `ANSIBLE_INVENTORY`; the setup action passes both to later steps) and `playbooks/group_vars/all/instance.yml`.
+  `ANSIBLE_INVENTORY`; `.github/actions/instance`, which the setup action and the other CI jobs use, passes both to
+  later steps) and `playbooks/group_vars/all/instance.yml`.
   `scripts/instance-paths-test.py` holds the three equal and fails on a path into the instance spelled anywhere else.
   The core pins reach the plays through `playbooks/group_vars/all/versions.yml`, a link to the root `versions.yml`:
   playbook `group_vars/all` ranks below the inventory's `group_vars/apps`, so the app VMs' `docker_packages` override
