@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Plan mode (`ansible-playbook playbooks/site.yml --check --diff`) is safe: every command, shell, raw and script task that
-site.yml reaches is classified as read-only (check_mode: false, provably read-only) or mutating (skipped in check mode,
-with a "Would run: <task>" debug that reports changed exactly when the real task would run); and, with a fake docker,
-the tenant role, the retirement of departed tenants and the secrets pre-flight run under --check without a mutating
-docker call or an undefined variable, printing what would run, and the JSON report of a plan after a deploy is empty.
-TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of ansible-playbook or root into a failure."""
+"""Plan mode (`ansible-playbook playbooks/site.yml --check --diff`) is safe. Walking site.yml (its plays, every role and
+task file they reach, every file under those roles' tasks/ and handlers/): every check_mode: false, on any module, is on the
+reviewed read-only list; every command, shell, raw or script task is on it or guarded by `not ansible_check_mode` (two
+listed `creates:` tasks aside); every "Would run: <task>" debug is gated on ansible_check_mode. With a fake docker, the
+tenant role, the retirement of departed tenants and the secrets pre-flight run under --check without a mutating docker call
+or an undefined variable, printing what would run, and the JSON report of a plan after a deploy is empty.
+The fake-docker classes need root (or sudo -n); TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns their skip into a failure."""
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -29,86 +31,127 @@ def _load(name, path):
 
 
 ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
-SITE_ROLES = ["base", "docker", "stack", "tenant", "tailscale", "monitoring", "backup", "pgbackrest_repo", "deploy_key"]
-COMMANDS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.raw", "ansible.builtin.script"}
+COMMAND = re.compile(r"^(ansible\.(builtin|legacy)\.)?(command|shell|raw|script)$")
+INCLUDE_ROLE = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_role$")
+INCLUDE_TASKS = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_tasks$")
+R = "roles/{}/tasks/main.yml".format
 
-# Runs in check mode too (check_mode: false): it only reads, and later tasks read its result.
+# The only tasks a plan runs for real (check_mode: false), each reviewed as read-only; later tasks read their results.
 READ_ONLY = {
-    ("base/tasks/main.yml", "Swap on"),
-    ("stack/tasks/main.yml", "Render policy without its tests block"),
-    ("stack/tasks/main.yml", "Staging VM node, as headscale knows it"),
-    ("stack/tasks/main.yml", "Images of the existing SSO containers"),
-    ("stack/tasks/main.yml", "Authelia configuration, on disk and as applied"),
-    ("stack/tasks/main.yml", "Does the running Caddy read the Caddyfile on disk?"),
-    ("stack/tasks/main.yml", "Headscale users"),
-    ("stack/tasks/main.yml", "Probe the certificates"),
-    ("stack/tasks/main.yml", "Every site presents a publicly trusted certificate"),
-    ("stack/tasks/main.yml", "Headscale answers over HTTPS"),
-    ("stack/tasks/main.yml", "Egress addresses as seen from outside"),
-    ("stack/tasks/main.yml", "Caddy TLS/ACME log lines"),
-    ("stack/tasks/main.yml", "The portal answers on its public name"),
-    ("stack/tasks/main.yml", "The portal's discovery names its public issuer exactly"),
-    ("tenant/tasks/tenant.yml", "Adopted volumes, as Docker knows them"),
-    ("tenant/tasks/tenant.yml", "Secret files, on disk and as applied"),
-    ("tailscale/tasks/main.yml", "Current tailscale state"),
-    ("tailscale/tasks/main.yml", "Edge tailnet addresses"),
-    ("backup/tasks/main.yml", "Restore-test public key"),
-    ("backup/tasks/main.yml", "Backup host node, as headscale knows it"),
-    ("pgbackrest_repo/tasks/main.yml", "Database host node, as headscale knows it"),
-    ("deploy_key/tasks/main.yml", "Existing deploy keys"),
+    (R("base"), "Swap on"): "swapon --show lists active swap",
+    (R("stack"), "Render policy without its tests block"): "on the controller: hujson2json.py prints JSON",
+    (R("stack"), "Staging VM node, as headscale knows it"): "headscale nodes list",
+    (R("stack"), "Images of the existing SSO containers"): "docker ps and docker inspect",
+    (R("stack"), "Authelia configuration, on disk and as applied"): "cat and sha256sum",
+    (R("stack"), "Does the running Caddy read the Caddyfile on disk?"): "sha256sum inside and outside the container",
+    (R("stack"), "Headscale users"): "headscale users list",
+    (R("stack"), "Probe the certificates"): "tls-check.py: TLS handshakes only",
+    (R("stack"), "Every site presents a publicly trusted certificate"): "tls-check.py: TLS handshakes only",
+    (R("stack"), "Headscale answers over HTTPS"): "curl GET",
+    (R("stack"), "Egress addresses as seen from outside"): "curl GET to ipify",
+    (R("stack"), "Caddy TLS/ACME log lines"): "compose ps and logs, a GET of Caddy's admin API",
+    (R("stack"), "The portal answers on its public name"): "curl GET",
+    (R("stack"), "The portal's discovery names its public issuer exactly"): "curl GET",
+    ("roles/tenant/tasks/tenant.yml", "Adopted volumes, as Docker knows them"): "docker volume inspect",
+    ("roles/tenant/tasks/tenant.yml", "Secret files, on disk and as applied"): "cat and sha256sum",
+    (R("tailscale"), "Current tailscale state"): "tailscale status",
+    (R("tailscale"), "Edge tailnet addresses"): "tailscale ip",
+    (R("backup"), "Restore-test public key"): "age-keygen -y prints the public key",
+    (R("backup"), "Backup host node, as headscale knows it"): "headscale nodes list",
+    (R("pgbackrest_repo"), "Database host node, as headscale knows it"): "headscale nodes list",
+    (R("deploy_key"), "Existing deploy keys"): "headscale preauthkeys list",
 }
 # Skipped in check mode, followed by "Would run: <name>".
 MUTATING = {
-    ("base/tasks/main.yml", "Activate swap"),
-    ("stack/tasks/main.yml", "Build the Caddy image (needed to validate the Caddyfile)"),
-    ("stack/tasks/main.yml", "Back up before the digest change"),
-    ("stack/tasks/main.yml", "Stop Authelia before the digest change"),
-    ("stack/tasks/main.yml", "Create the SSO containers and their volumes"),
-    ("stack/tasks/main.yml", "Start lldap first"),
-    ("stack/tasks/main.yml", "Ensure lldap's SSO groups, its sso-sub attribute and Authelia's bind account"),
-    ("stack/tasks/main.yml", "Reconcile each sub between Authelia and lldap"),
-    ("stack/tasks/main.yml", "Restart Authelia"),
-    ("stack/tasks/main.yml", "Restart Caddy"),
-    ("stack/tasks/main.yml", "Create missing headscale users"),
-    ("stack/tasks/main.yml", "Restart Caddy to restart issuance"),
-    ("tenant/tasks/retire.yml", "Bring down tenants that left the registry"),
-    ("tenant/tasks/tenant.yml", "Create an adopted volume that is missing"),
-    ("tenant/tasks/tenant.yml", "Restart a service whose secret files changed"),
-    ("tailscale/tasks/main.yml", "Mint pre-auth key"),
-    ("tailscale/tasks/main.yml", "Tailscale up"),
-    ("deploy_key/tasks/main.yml", "Mint"),
-    ("deploy_key/tasks/main.yml", "Expire superseded deploy keys"),
+    (R("base"), "Activate swap"),
+    (R("stack"), "Build the Caddy image (needed to validate the Caddyfile)"),
+    (R("stack"), "Back up before the digest change"),
+    (R("stack"), "Stop Authelia before the digest change"),
+    (R("stack"), "Create the SSO containers and their volumes"),
+    (R("stack"), "Start lldap first"),
+    (R("stack"), "Ensure lldap's SSO groups, its sso-sub attribute and Authelia's bind account"),
+    (R("stack"), "Reconcile each sub between Authelia and lldap"),
+    (R("stack"), "Restart Authelia"),
+    (R("stack"), "Restart Caddy"),
+    (R("stack"), "Create missing headscale users"),
+    (R("stack"), "Restart Caddy to restart issuance"),
+    ("roles/tenant/tasks/retire.yml", "Bring down tenants that left the registry"),
+    ("roles/tenant/tasks/tenant.yml", "Create an adopted volume that is missing"),
+    ("roles/tenant/tasks/tenant.yml", "Restart a service whose secret files changed"),
+    (R("tailscale"), "Mint pre-auth key"),
+    (R("tailscale"), "Tailscale up"),
+    (R("deploy_key"), "Mint"),
+    (R("deploy_key"), "Expire superseded deploy keys"),
 }
 # Read-only checks of a restart that check mode skips: skipped with it, no debug of their own.
 AFTER_A_SKIPPED_RESTART = {
-    ("stack/tasks/main.yml", "Authelia answers after the restart"),
-    ("stack/tasks/main.yml", "Caddy now reads the Caddyfile on disk"),
-    ("tenant/tasks/tenant.yml", "The restarted service is up and healthy"),
+    (R("stack"), "Authelia answers after the restart"),
+    (R("stack"), "Caddy now reads the Caddyfile on disk"),
+    ("roles/tenant/tasks/tenant.yml", "The restarted service is up and healthy"),
 }
 # The command module never runs these in check mode and reports changed exactly when `creates` is missing.
-CREATES = {("base/tasks/main.yml", "Swapfile"), ("backup/tasks/main.yml", "Restore-test identity")}
+CREATES = {(R("base"), "Swapfile"): "creates: /swapfile", (R("backup"), "Restore-test identity"): "creates: the key file"}
 # Modules that read a result check mode leaves empty: skipped with what they depend on.
-DEPENDENT_MODULES = {("deploy_key/tasks/main.yml", "Encrypt into the repo (recipients come from .sops.yaml)")}
+DEPENDENT_MODULES = {(R("deploy_key"), "Encrypt into the repo (recipients come from .sops.yaml)")}
 # A failed run's guard on a result check mode leaves empty: the guard is skipped with the run.
-GUARDS = {("stack/tasks/main.yml", "Stop on a failed lldap ensure"), ("stack/tasks/main.yml", "Stop on a failed sub reconcile")}
+GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile")}
 
 
 def walk(tasks):
     for t in tasks or []:
-        yield t
-        for key in ("block", "rescue", "always"):
-            yield from walk(t.get(key))
+        if isinstance(t, dict):
+            yield t
+            for key in ("block", "rescue", "always"):
+                yield from walk(t.get(key))
 
 
-def site_task_files():
-    for role in SITE_ROLES:
-        for f in sorted((ROOT / "roles" / role).glob("*/*.yml")):
-            if f.parent.name in ("tasks", "handlers"):
-                yield f
+def site_tasks(root):
+    """[(file relative to root, task)] for every task site.yml can run: its plays' task lists, and every file under tasks/
+    and handlers/ (any depth) of each role it reaches through roles:, include_role/import_role and role dependencies, plus
+    task files included by path; with the problems found on the way (a role or task file that does not exist)."""
+    site = root / "playbooks/site.yml"
+    out, problems, roles, seen, queue = [], [], set(), set(), []
+
+    def add_role(name):
+        if name in roles:
+            return
+        roles.add(name)
+        if not (root / "roles" / name).is_dir():
+            problems.append(f"role {name} not found")
+            return
+        for sub in ("tasks", "handlers"):
+            queue.extend(sorted((root / "roles" / name / sub).rglob("*.yml")))
+        meta = root / "roles" / name / "meta/main.yml"
+        for dep in ((yaml.safe_load(meta.read_text()) or {}).get("dependencies") or []) if meta.exists() else []:
+            add_role(dep if isinstance(dep, str) else dep.get("role", dep.get("name")))
+
+    def scan(f, tasks):
+        for t in walk(tasks):
+            out.append((str(f.relative_to(root)), t))
+            for key, value in t.items():
+                if INCLUDE_ROLE.match(key):
+                    add_role(value if isinstance(value, str) else value["name"])
+                elif INCLUDE_TASKS.match(key):
+                    path = f.parent / (value if isinstance(value, str) else value.get("file"))
+                    if path.exists():
+                        queue.append(path)
+                    else:
+                        problems.append(f"{f.relative_to(root)}: included task file {path.name} not found")
+
+    for play in yaml.safe_load(site.read_text()):
+        for role in play.get("roles") or []:
+            add_role(role if isinstance(role, str) else role.get("role", role.get("name")))
+        scan(site, sum((play.get(k) or [] for k in ("pre_tasks", "tasks", "post_tasks", "handlers")), []))
+    while queue:
+        f = queue.pop(0).resolve()
+        if f not in seen:
+            seen.add(f)
+            scan(f, yaml.safe_load(f.read_text()) or [])
+    return out, problems
 
 
-def tasks_of(path):
-    return list(walk(yaml.safe_load(path.read_text())))
+def command_of(t):
+    return next((k for k in t if COMMAND.match(k)), None)
 
 
 def whens(t):
@@ -120,39 +163,61 @@ def skipped_in_check_mode(t):
     return any(re.search(r"(^|\band )not ansible_check_mode$", str(w)) for w in whens(t))
 
 
+def gated_on_check_mode(t):
+    return any(re.search(r"(^|\band )ansible_check_mode$", str(w)) and not re.search(r"\bnot ansible_check_mode$", str(w))
+               for w in whens(t))
+
+
+def problems(root):
+    """What keeps a plan from being safe: an unreviewed check_mode: false, a command that would run in check mode, a
+    "Would run" debug that a deploy would run."""
+    tasks, found = site_tasks(root)
+    real = set()
+    for f, t in tasks:
+        key = (f, t.get("name"))
+        if t.get("check_mode") is False:
+            real.add(key)
+            if key not in READ_ONLY:
+                found.append(f"unreviewed check_mode: false: {key}")
+        if command_of(t) and key not in READ_ONLY and not skipped_in_check_mode(t) and not (
+                key in CREATES and "creates" in (t.get("args") or {})):
+            found.append(f"command runs in check mode: {key}")
+        if str(t.get("name", "")).startswith("Would run: ") and not gated_on_check_mode(t):
+            found.append(f"not gated on ansible_check_mode: {key}")
+    found += [f"reviewed read-only task missing or without check_mode: false: {key}" for key in READ_ONLY if key not in real]
+    return found
+
+
 def text(t):
-    body = next(t[k] for k in COMMANDS if k in t)
+    body = t[command_of(t)]
     return body if isinstance(body, str) else json.dumps(body)
 
 
 class Classification(unittest.TestCase):
-    def test_every_command_task_site_reaches_is_classified(self):
-        found = set()
-        for f in site_task_files():
-            for t in tasks_of(f):
-                if COMMANDS & set(t):
-                    key = (str(f.relative_to(ROOT / "roles")), t["name"])
-                    if f.parent.name == "handlers":
-                        with self.subTest(handler=key):
-                            self.assertTrue(skipped_in_check_mode(t), key)
-                    else:
-                        found.add(key)
-        self.assertEqual(found, READ_ONLY | MUTATING | AFTER_A_SKIPPED_RESTART | CREATES)
+    def test_site_is_check_safe(self):
+        self.assertEqual(problems(ROOT), [])
 
-    def test_site_yml_itself_has_no_command_task(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
-        for t in walk(site["pre_tasks"] + site["post_tasks"]):
-            self.assertFalse(COMMANDS & set(t), t.get("name"))
+    def test_every_reviewed_entry_says_why(self):
+        for key, why in {**READ_ONLY, **CREATES}.items():
+            self.assertTrue(why.strip(), key)
+
+    def test_the_walk_reaches_every_role_and_included_file(self):
+        files = {f for f, _ in site_tasks(ROOT)[0]}
+        for f in ("playbooks/site.yml", "roles/tenant/tasks/preflight.yml", "roles/tenant/tasks/retire.yml",
+                  "roles/tenant/tasks/edge_root.yml", "roles/tenant/tasks/tenant.yml", "roles/stack/handlers/main.yml",
+                  "roles/deploy_key/tasks/main.yml"):
+            self.assertIn(f, files)
+        self.assertNotIn(R("db_host"), files)  # not reached by site.yml
 
     def by_key(self):
-        return {(str(f.relative_to(ROOT / "roles")), t.get("name")): t for f in site_task_files() for t in tasks_of(f)}
+        return {(f, t.get("name")): t for f, t in site_tasks(ROOT)[0]}
 
     def test_read_only_tasks_run_in_check_mode_and_only_read(self):
         tasks = self.by_key()
         for key in READ_ONLY:
             with self.subTest(key):
                 t = tasks[key]
-                self.assertIs(t.get("check_mode"), False)
+                self.assertIsNotNone(command_of(t))
                 self.assertFalse(skipped_in_check_mode(t))
                 self.assertEqual(t.get("changed_when"), False)
                 body = text(t)
@@ -184,16 +249,56 @@ class Classification(unittest.TestCase):
             with self.subTest(key):
                 self.assertTrue(skipped_in_check_mode(tasks[key]), whens(tasks[key]))
 
-    def test_creates_guards_the_check_aware_commands(self):
-        tasks = self.by_key()
-        for key in CREATES:
-            self.assertIn("creates", tasks[key].get("args", {}), key)
-
     def test_no_secret_reaches_a_would_run_line(self):
         for (f, name), t in self.by_key().items():
             if str(name).startswith("Would run: "):
                 with self.subTest(name):
                     self.assertNotRegex(json.dumps(t), r"edge_secrets|_key\.stdout|_tenant_rendered|stdin")
+
+
+class ClassificationBites(unittest.TestCase):
+    """problems() on a copy of roles/ and playbooks/ with one unsafe edit each."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for d in ("roles", "playbooks"):
+            shutil.copytree(ROOT / d, self.root / d, symlinks=True)
+        self.assertEqual(problems(self.root), [])
+
+    def append(self, rel, tasks):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = (yaml.safe_load(path.read_text()) or []) if path.exists() else []
+        path.write_text(yaml.safe_dump(old + tasks, sort_keys=False))
+
+    def test_a_new_role_in_site_with_an_unguarded_command(self):
+        self.append("roles/extra/tasks/main.yml", [{"name": "Touch", "ansible.builtin.command": "touch /x"}])
+        site = yaml.safe_load((self.root / "playbooks/site.yml").read_text())
+        site[0]["roles"].append("extra")
+        (self.root / "playbooks/site.yml").write_text(yaml.safe_dump(site, sort_keys=False))
+        self.assertIn("command runs in check mode: ('roles/extra/tasks/main.yml', 'Touch')", problems(self.root))
+
+    def test_a_task_file_in_a_subdirectory(self):
+        self.append("roles/base/tasks/sub/more.yml", [{"name": "Touch", "shell": "touch /x"}])
+        self.assertIn("command runs in check mode: ('roles/base/tasks/sub/more.yml', 'Touch')", problems(self.root))
+
+    def test_a_legacy_command(self):
+        self.append(R("base"), [{"name": "Touch", "ansible.legacy.command": "touch /x"}])
+        self.assertIn(f"command runs in check mode: ('{R('base')}', 'Touch')", problems(self.root))
+
+    def test_check_mode_false_on_any_module(self):
+        self.append(R("base"), [{"name": "Post", "ansible.builtin.uri": {"url": "http://x", "method": "POST"}, "check_mode": False}])
+        self.assertIn(f"unreviewed check_mode: false: ('{R('base')}', 'Post')", problems(self.root))
+
+    def test_a_would_run_debug_a_deploy_would_run(self):
+        self.append(R("base"), [{"name": "Would run: x", "ansible.builtin.debug": {"msg": "would run: x"}, "when": "not ansible_check_mode"}])
+        self.assertIn(f"not gated on ansible_check_mode: ('{R('base')}', 'Would run: x')", problems(self.root))
+
+    def test_a_reviewed_task_that_loses_check_mode_false(self):
+        path = self.root / R("backup")
+        path.write_text(path.read_text().replace("  check_mode: false\n", "", 1))
+        self.assertTrue([p for p in problems(self.root) if p.startswith("reviewed read-only task missing")], problems(self.root))
 
 
 # ---------- the tenant role, retirement and pre-flight under --check, with a fake docker ----------
