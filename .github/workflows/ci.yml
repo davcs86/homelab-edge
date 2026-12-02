@@ -99,10 +99,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/setup
-      - name: init-secrets fill-missing (pinned sops, throwaway ssh key)
+      - name: init-secrets fill-missing and its workflow steps on the instance (pinned sops, throwaway ssh key)
         env:
           INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
         run: python3 scripts/init-secrets-test.py
+      - name: SOPS call sites against the instance, at the default place and outside the checkout (pinned sops, throwaway key)
+        env:
+          SOPS_CALL_SITES_TEST_REQUIRE: "1"
+        run: python3 scripts/sops-call-sites-test.py
 
   caddy:
     runs-on: ubuntu-24.04
