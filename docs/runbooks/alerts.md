@@ -14,8 +14,10 @@ Two independent paths. Set up both: the second one rides on the edge it is watch
 2. Period **5 min**, grace **10 min**.
 3. **Integrations**: an email integration enabled on this check, address verified. Send a test from the integration.
 
-`edge-deadman.timer` pings every 5 min only while every service in `compose.yml` is running and none is unhealthy,
-so a stopped headscale emails within ~15 min.
+`edge-deadman.timer` pings every 5 min only while every service of the core project (`/opt/edge/compose.yml`) and of
+every tenant project (`/opt/edge/tenants/<name>/compose.yml`) is running and none is unhealthy, so a stopped headscale emails
+within ~15 min. A tenant whose compose file is missing, or whose `docker compose`/`docker ps` call fails, counts as not
+running; the unit's log names it (`journalctl -u edge-deadman.service`).
 
 ## ntfy on the phone (everything else)
 

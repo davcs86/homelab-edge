@@ -85,6 +85,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     (option A, SSO spec § 4.8; Known traps, "SSO P1").
   - Authelia's, lldap's and commsgun's databases are in the twice-daily edge backup; the storage encryption key is in SOPS. A
     deploy runs the backup before an Authelia or lldap digest change, because both migrate their storage on start.
+- **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
+  the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
+  tenant (`docker compose down`, by project name if its compose file is gone, never `-v`), then removes the directory, whose
+  env files hold secrets. Without it a reverted migration fails: the departed project still holds its loopback ports when
+  the core starts the same service. Data stays in the volume, which the next owner adopts. Mechanism:
+  `roles/tenant/tasks/retire.yml`, called from `playbooks/site.yml`'s pre_tasks.
 
 ## Known traps
 

@@ -92,6 +92,22 @@ in the rule until the next deploy.
 
 The Gatus endpoint named `xstockstrat-staging-ui-vm` is a probe label; it probes the node name, not the public name.
 
+### Edge tenants: volumes, leftovers and leaving the registry
+
+An edge service described by a manifest and an `edge_tenants` entry (`inventories/prod/group_vars/all/tenants.yml`) runs as
+its own Compose project under `/opt/edge/tenants/<name>/`.
+
+- `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
+  when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
+  holds no data, so restore it from the backup.
+- `retire_paths` lists paths under the edge root that the tenant replaces (a hand-wired service's directory and its env
+  files). The deploy removes them only after the tenant's project is up and healthy, and refuses a path that is a core
+  directory, under `tenants/`, or that resolves outside the edge root on the server (a symlink).
+- A tenant that leaves the registry is stopped and its directory removed, its volumes kept: before the core starts, the
+  deploy runs `docker compose down` (never `-v`) for each directory under `/opt/edge/tenants/` whose name is not a
+  registered tenant, by its compose file or, if that is gone, by project name. Reverting a tenant's migration and deploying
+  therefore needs no manual step; its data stays in its volume.
+
 ## 5. SSO (only if people log in)
 
 The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 there is the contract the app implements
