@@ -1,3 +1,8 @@
 # Tasks a plan (site.yml --check --diff) reports changed on every run: `<role> : <task name>  # reason`.
 # Read by scripts/plan-report.py --allow; an entry needs a reason, and one that matches nothing is reported as stale.
+stack : Would run: Build the Caddy image (needed to validate the Caddyfile)  # runs every deploy; a new Dockerfile, version or build arg shows as "Caddy build context" or "Compose file"
+stack : Would run: Create the SSO containers and their volumes  # runs every deploy; --no-recreate leaves existing containers as they are
+stack : Would run: Start lldap first  # runs every deploy; a changed lldap shows as "Compose file" or "Lldap environment"
+stack : Would run: Ensure lldap's SSO groups, its sso-sub attribute and Authelia's bind account  # runs every deploy and only adds what is missing
+stack : Would run: Reconcile each sub between Authelia and lldap  # runs every deploy; what it copies is user data, not configuration
 tailscale : Tailscale apt key  # check mode compares an empty HEAD body, and pkgs.tailscale.com answers a conditional HEAD with 200

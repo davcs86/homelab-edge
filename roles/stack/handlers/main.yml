@@ -2,23 +2,29 @@
 - name: Restart headscale
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart headscale
   changed_when: true
+  when: not ansible_check_mode
 
 - name: Reload headscale policy
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml kill -s HUP headscale
   changed_when: true
+  when: not ansible_check_mode
 
 - name: Reload caddy
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile
   changed_when: true
+  when: not ansible_check_mode
 
 - name: Restart caddy
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart caddy
   changed_when: true
+  when: not ansible_check_mode
 
 - name: Restart gatus
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart gatus
   changed_when: true
+  when: not ansible_check_mode
 
 - name: Restart ntfy
   ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart ntfy
   changed_when: true
+  when: not ansible_check_mode

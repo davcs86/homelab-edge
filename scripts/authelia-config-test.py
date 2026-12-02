@@ -587,7 +587,7 @@ def flat(tasks):
 
 
 FLAT = list(flat(TASKS))
-ORDER = [t.get("name") for t in FLAT]
+ORDER = [t.get("name") for t in FLAT if not str(t.get("name")).startswith("Would run: ")]  # plan mode only: not a deploy step
 YAML_TASK, IMAGES_TASK = "PyYAML for the SSO sync (pinned)", "Images of the existing SSO containers"
 DIGEST_BLOCK = "Back up, then stop Authelia, before an Authelia or lldap digest change"
 BACKUP_TASK, STOP_TASK = "Back up before the digest change", "Stop Authelia before the digest change"
@@ -632,7 +632,7 @@ class DeployOrder(unittest.TestCase):
         self.assertIn(".Config.Image", script)
         self.assertEqual((images["register"], images["changed_when"]), ("_sso_images", False))
         block = find_task(TASKS, DIGEST_BLOCK)
-        self.assertEqual([t["name"] for t in block["block"]], [BACKUP_TASK, STOP_TASK])
+        self.assertEqual([t["name"] for t in block["block"] if t["name"] in ORDER], [BACKUP_TASK, STOP_TASK])
         self.assertEqual(find_task(TASKS, BACKUP_TASK)["ansible.builtin.command"], "systemctl start edge-backup.service")
         stop = find_task(TASKS, STOP_TASK)
         self.assertEqual(stop["ansible.builtin.command"], COMPOSE_CMD + "stop authelia")
@@ -690,7 +690,7 @@ class DeployOrder(unittest.TestCase):
             self.assertNotIn("no_log", dbg)
             fail = find_task(TASKS, stop)
             self.assertIn("ansible.builtin.fail", fail)
-            self.assertEqual(fail["when"], f"{reg}.rc | default(1) != 0")
+            self.assertEqual(fail["when"], f"{reg}.rc | default(1) != 0 and not ansible_check_mode")
             self.assertNotIn("edge_secrets", yaml.safe_dump([dbg, fail]))
         steps.append(START)
         self.assertEqual([n for n in ORDER if n in steps], steps)
@@ -721,7 +721,7 @@ class DeployOrder(unittest.TestCase):
         self.assertIs(when_holds(block, _authelia_config_hash={"stdout_lines": ["a" * 64, "none"]}), True)
         self.assertIs(when_holds(block, _authelia_config_hash={"stdout_lines": ["a" * 64, "b" * 64]}), True)
         self.assertIs(when_holds(block, _authelia_config_hash={"stdout_lines": ["a" * 64, "a" * 64]}), False)
-        restart, wait, record = block["block"]
+        restart, wait, record = [t for t in block["block"] if t["name"] in ORDER]
         self.assertEqual(restart["ansible.builtin.command"], COMPOSE_CMD + "restart authelia")
         self.assertIs(restart["changed_when"], True)  # EDGE-03
         self.assertEqual(wait["ansible.builtin.command"], "curl -fsS --max-time 5 http://127.0.0.1:{{ authelia_port }}/api/health")
