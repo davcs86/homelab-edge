@@ -117,7 +117,7 @@ COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; 
 CG = next(t for t in cfg.V["edge_tenant_model"]["tenants"] if t["name"] == "commsgun")
 [LINK] = cfg.V["edge_tenant_model"]["links"]
 CG_API_ADDRESS = next(x for x in CG["services"] if x["key"] == "api")["addresses"]["default"]
-CG_SMTP_ADDRESS, CG_SERVER_NAME = LINK["address"], CG["secrets"]["smtp_tls"]["server_name"]
+CG_SMTP_ADDRESS, CG_SERVER_NAME = LINK["address"], init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"]  # the set init_secrets generates
 SSO_GROUPS = cfg.V["sso_groups"] + cfg.V["edge_tenant_model"]["sso_groups"]  # the deploy's --groups
 HEALTH_URLS = {"authelia": f"http://127.0.0.1:{cfg.V['authelia_port']}/api/health",
                "lldap": f"http://127.0.0.1:{cfg.V['lldap_ui_port']}/health"}
@@ -154,8 +154,8 @@ class HardenedStart(unittest.TestCase):
         cls.dir.chmod(0o750)
         s = stack_test_secrets()
         pki = smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
-        c = mt.Commsgun().secrets(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
-        s["commsgun_app_key_authelia"] = c["commsgun_app_key_authelia"]
+        cg_values = mt.Commsgun().fixture_values(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
+        s["commsgun_app_key_authelia"] = cg_values["commsgun_app_key_authelia"]
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)
         (cls.dir / "authelia/config/certs").mkdir(mode=0o755)
@@ -163,7 +163,7 @@ class HardenedStart(unittest.TestCase):
         cls.smtp_ca.write_text(pki["commsgun_smtp_tls_ca_crt"])
         cls.smtp_ca.chmod(0o644)
         (cls.dir / "lldap").mkdir(mode=0o750)
-        tenant = cls.write_commsgun(c)
+        tenant = cls.write_commsgun(cg_values)
         conf = cls.dir / "authelia/config/configuration.yml"
         conf.write_text(cfg.render(s))
         conf.chmod(0o644)
@@ -197,24 +197,30 @@ class HardenedStart(unittest.TestCase):
             print(f"\ncompose up failed:\n{up.stdout}{up.stderr}\n{cls.compose('logs', '--no-color', check=False).stdout}",
                   file=sys.stderr)
 
+    @staticmethod
+    def write_owner_only(path, text):
+        """Created owner-only (0600) from the start, never written first and narrowed after."""
+        path.unlink(missing_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(text)
+
     @classmethod
-    def write_commsgun(cls, c):
+    def write_commsgun(cls, fixture_values):
         """The tenant role's env files, secret files and compose file; the only test changes are the fake provider, so
         nothing leaves the runner, and the project's own volume in place of the adopted one. Returns the compose file."""
         text, _ = snapshot.environments({})
         ctx = {"authelia_public_hostname": cfg.V["authelia_public_hostname"], "ansible_managed": "sso-stack-test"}
-        rendered = tenant_model.render(CG, c, cfg.V)
+        rendered = tenant_model.render(CG, fixture_values, cfg.V)
         files = snapshot.tenant_files(text, ctx, CG, rendered)
         assert files["commsgun-api.env"].count('"name":"resend"') == 1
         files["commsgun-api.env"] = files["commsgun-api.env"].replace('"name":"resend"', '"name":"fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
         tenant = yaml.safe_load(files.pop("compose.yml"))
         assert tenant["volumes"] == {"data": {"external": True, "name": "edge_commsgun-data"}}
         for name, content in files.items():
-            (cls.dir / name).write_text(content)
-            (cls.dir / name).chmod(0o600)
+            cls.write_owner_only(cls.dir / name, content)
         for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
             (cls.dir / f["path"]).parent.mkdir(parents=True, exist_ok=True, mode=0o750)
-            (cls.dir / f["path"]).write_text(f["content"])
+            cls.write_owner_only(cls.dir / f["path"], f["content"])
             subprocess.run(["sudo", "-n", "chown", f"{f['uid']}:{f['uid']}", str(cls.dir / f["path"])], check=True)
             subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.dir / f["path"])], check=True)
         return tenant

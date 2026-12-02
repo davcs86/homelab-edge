@@ -418,12 +418,9 @@ def capture() -> dict:
     secrets = ctx["edge_secrets"]
     tenants = {}
     for t in model["tenants"]:
-        for key in t["secret_keys"].values():
-            secrets.setdefault(key, fake(key))
-        for sname in (n for n, decl in t["secrets"].items() if decl.get("kind") == "tls_set"):  # the model checks the PEM shape
-            for m in tenant_model.TLS_MEMBERS:
-                key = t["secret_keys"][f"{sname}.{m}"]
-                secrets[key] = f"-----BEGIN FAKE-----\n{fake(key)}\n-----END FAKE-----\n"
+        for logical, key in t["secret_keys"].items():  # a tls_set member ("<name>.<member>") must look like a PEM
+            pem = logical.rpartition(".")[2] in tenant_model.TLS_MEMBERS
+            secrets[key] = f"-----BEGIN FAKE-----\n{fake(key)}\n-----END FAKE-----\n" if pem else secrets.get(key, fake(key))
         tenants[t["name"]] = tenant_files(text, ctx, t, tenant_model.render(t, secrets, ctx))
     oidc = authelia(ctx, text)
     return {
