@@ -10,6 +10,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -909,6 +911,106 @@ class ValuesStayData(unittest.TestCase):
         for adopted in ("123", "1_0", "Yes", "NULL", "0x1f", "1.5", "True"):
             with self.subTest(adopted=adopted), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: adopted volume {adopted} .*YAML"):
                 build_with(registry_edit=lambda v, a=adopted: v["edge_tenants"][0].update(adopt_volumes={"data": a}))
+
+
+# Patterns the shape check let through (re-review), each with a value it backtracks on for far longer than the budget.
+SLOW = (("^(a{,5})+$", "a" * 31 + "!"), ("(?x)^(a+) +$", "a" * 30 + "!"), ("(?x)^(a+# )\n)+$", "a" * 30 + "!"),
+        ("^a*a*a*a*a*$", "a" * 1000 + "!"))
+
+
+def children():
+    """This process's live child pids."""
+    return {int(p) for f in Path("/proc/self/task").glob("*/children") for p in f.read_text().split()}
+
+
+class TimeBudget(unittest.TestCase):
+    """A declared pattern runs in a child process killed at MATCH_SECONDS: the bound is the match itself, whatever its
+    shape; the shape check only answers early."""
+    MARGIN = 1.5  # starting, killing and reaping the child
+
+    def refusal(self, label):
+        return f"{label} could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s"
+
+    def timed(self, fn):
+        start = time.monotonic()
+        result = fn()
+        self.assertLess(time.monotonic() - start, tenant_model.MATCH_SECONDS + self.MARGIN)
+        return result
+
+    def test_a_slow_match_is_refused_within_the_budget(self):
+        for pattern, value in SLOW:
+            with self.subTest(pattern):
+                self.assertFalse(tenant_model._repeated_group_repeats(pattern))  # the shape check lets each through
+                problem = self.timed(lambda: tenant_model._pattern_problem(pattern, value))
+                self.assertEqual(problem, f"could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s")
+
+    def test_the_dialect_gaps_are_refused_by_shape(self):
+        """`{,n}` is a literal in ECMA-262 and a quantifier in Python; an inline flag group is no ECMA-262 syntax."""
+        for pattern in ("^(a{,5})+$", "^a{,3}$", "(?x)^(a+) +$", "(?i)^a$", "^(?s:a.)$", "^(?-i:a)$", "^(?aiLmsux)a$"):
+            with self.subTest(pattern), self.assertRaisesRegex(tenant_model.TenantError, r"^ok: secrets\.admin_username\.pattern: "):
+                build_with(manifest_edit=lambda m, p=pattern: m["secrets"]["admin_username"].update(pattern=p))
+        for pattern in ("^(?:ab)+$", "^(?=a)a$", "^(?!b)a$", "^a{0,3}$", "^a{2,}$"):
+            with self.subTest(accepted=pattern):
+                build_with(manifest_edit=lambda m, p=pattern: m["secrets"]["admin_username"].update(pattern=p))
+
+    def test_each_place_a_declared_pattern_runs_is_bounded_and_names_no_value(self):
+        pattern, value = SLOW[-1]
+        secret = next(t for t in build_with(manifest_edit=lambda m: m["secrets"]["admin_username"].update(pattern=pattern))["tenants"]
+                      if t["name"] == "ok")
+        problems = self.timed(lambda: tenant_model.secret_problems(secret, {**SECRETS, "ok_admin_login": value}, VARS))
+        self.assertEqual(problems, [self.refusal("secret ok_admin_login")])
+
+        def mode(m):
+            m["settings"]["mode"] = {"type": "string", "pattern": pattern}
+        with self.assertRaises(tenant_model.TenantError) as e:
+            self.timed(lambda: build_with(manifest_edit=mode, registry_edit=lambda v: v["edge_tenants"][0]["settings"].update(mode=value)))
+        self.assertEqual(str(e.exception), "ok: " + self.refusal("setting mode"))
+
+        def key_pattern(m):
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {
+                "type": "object", "properties": {"key": {"type": "string", "pattern": pattern}}}
+        files = next(t for t in build_with("ok-files", manifest_edit=key_pattern)["tenants"] if t["name"] == "ok-files")
+        problems = self.timed(lambda: tenant_model.secret_problems(files, {**SECRETS, "ok_files_app_key_a": value}, VARS))
+        self.assertEqual(problems, [self.refusal("setting config at apps.0.key")])
+        with self.assertRaisesRegex(tenant_model.TenantError, re.escape(self.refusal("setting config at apps.0.key"))):
+            tenant_model.render(files, {**SECRETS, "ok_files_app_key_a": value}, VARS)
+        for text in [*problems, str(e.exception)]:
+            self.assertNotIn("a" * 20, text)
+
+    def test_the_value_reaches_the_child_on_stdin_only_and_no_child_outlives_a_timeout(self):
+        pattern, value = SLOW[0]
+        secret = "s3cr3t-" + value
+        tenant_model._pattern_problem("^a$", "a")  # the child is running
+        pid = tenant_model._MATCHER.proc.pid
+        seen = {}
+
+        def look():
+            time.sleep(0.3)
+            seen["cmdline"] = Path(f"/proc/{pid}/cmdline").read_bytes()
+            seen["environ"] = Path(f"/proc/{pid}/environ").read_bytes()
+        watcher = threading.Thread(target=look)
+        watcher.start()
+        tenant_model._pattern_problem("^s3cr3t-" + pattern[1:], secret)
+        watcher.join()
+        for name, text in seen.items():
+            self.assertNotIn(b"s3cr3t", text, name)
+        self.assertFalse(Path(f"/proc/{pid}").exists())  # killed and reaped: no zombie, no orphan
+        self.assertNotIn(pid, children())
+        self.assertEqual(tenant_model._pattern_problem("^a$", "a"), None)  # a fresh child answers the next one
+
+    def test_a_child_that_dies_mid_match_is_a_refusal(self):
+        pattern, value = SLOW[0]
+        tenant_model._pattern_problem("^a$", "a")
+        pid = tenant_model._MATCHER.proc.pid
+        threading.Timer(0.2, os.kill, (pid, 9)).start()
+        start = time.monotonic()
+        self.assertEqual(tenant_model._pattern_problem(pattern, value),
+                         f"could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s")
+        self.assertLess(time.monotonic() - start, tenant_model.MATCH_SECONDS)
+
+    def test_the_real_registry_and_fixtures_build(self):
+        tenant_test_vars.with_fixtures_beside_real(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),
+                                                   tenant_test_vars.FIXTURE_REGISTRY)
 
 
 class Render(FixtureModel):

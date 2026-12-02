@@ -175,6 +175,19 @@ def root_exists(path):
     return run(*cmd, env=env).returncode == 0
 
 
+def matcher_children():
+    """Pids of running pattern-matcher children (tenant_model._CHILD) other than this process's."""
+    found = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"import json, re, sys" in (proc / "cmdline").read_bytes():
+                if int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1]) != os.getpid():  # not this test's own
+                    found.append(int(proc.name))
+        except OSError:  # gone while listed
+            pass
+    return found
+
+
 def apps_min_items(m):
     """An ok-files manifest edit: its config setting's apps need two entries, and the fixture gives one."""
     m["settings"]["config"]["schema"]["$defs"] = {"apps": {"type": "array", "minItems": 2}}
@@ -619,6 +632,22 @@ class Preflight(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("ok-files: ok_files_senders has no b.senders", out)
         self.assertNotIn(AFTER_PREFLIGHT, out)
+
+    def test_a_slow_pattern_is_refused_inside_ansible_naming_the_key_and_leaving_no_child(self):
+        """The bound holds in Ansible's worker; the value is in no output, and no matcher child outlives the play."""
+        model = mt.build_with(manifest_edit=lambda m: m["secrets"]["admin_username"].update(pattern="^a*a*a*a*a*$"))
+        start = time.monotonic()
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, {**FIXTURE_VALUES, "ok_admin_login": "a" * 1000 + "!"})
+        self.assertLess(time.monotonic() - start, 60)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(f"ok: secret ok_admin_login could not be checked against its pattern within {tenant_model.MATCH_SECONDS:g} s", out)
+        self.assertNotIn("a" * 20, out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+        # A worker ends with os._exit (no atexit): its idle child reads EOF on stdin and exits on its own, at once.
+        deadline = time.monotonic() + 5
+        while matcher_children() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(matcher_children(), [])
 
     def test_a_setting_that_fails_its_schema_is_named_before_the_core_changes(self):
         rc, out = run_preflight(self.dir / "work", self.dir / "edge", mt.build_with("ok-files", manifest_edit=apps_min_items),

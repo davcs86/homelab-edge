@@ -2,10 +2,14 @@
 """Validates tenant manifests and the registry (edge_tenants, edge_links) and builds the tenant model; render() resolves
 one tenant's env values and secret files. Manifests are data: nothing in them is run or templated."""
 import argparse
+import atexit
 import ipaddress
 import json
+import os
 import posixpath
 import re
+import select
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -37,7 +41,8 @@ CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 LINK_CORE_SERVICES = ("authelia",)
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
-# Python's re backtracks, so a manifest pattern and the value it runs on are bounded (see _repeated_group_repeats).
+# A declared pattern runs in a child killed after MATCH_SECONDS (the guarantee); lengths and shape only refuse early.
+MATCH_SECONDS = 1.0
 MAX_PATTERN_LENGTH = 256
 MAX_CHECKED_LENGTH = 1024
 # lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
@@ -72,8 +77,8 @@ def python_pattern(pattern: str) -> str:
 
 
 def _quantifier_at(pattern: str, i: int) -> tuple[bool, bool]:
-    """(repeats, varies) for a quantifier starting at pattern[i]: whether it can match more than once, and whether the
-    number of times it matches is not fixed (`?`, `*`, `+`, `{n,}`, `{n,m}` with m > n; a fixed `{n}` neither varies)."""
+    """(repeats, varies) for a quantifier at pattern[i]: can it match more than once; is its count not fixed (`?`, `*`,
+    `+`, `{n,}`, `{n,m}` with m > n)."""
     if pattern[i:i + 1] in ("*", "+"):
         return True, True
     if pattern[i:i + 1] == "?":
@@ -87,9 +92,8 @@ def _quantifier_at(pattern: str, i: int) -> tuple[bool, bool]:
 
 
 def _repeated_group_repeats(pattern: str) -> bool:
-    """Whether a group that repeats holds an atom matched a variable number of times (`?` and `{0,n}` included) or an
-    alternation: `(a+)+`, `(aa?)+`, `(a|aa)*`, whose backtracking grows exponentially with the value. Overlapping
-    repeats side by side (`a*a*a*$`), outside any repeated group, grow polynomially and pass."""
+    """Whether a repeated group holds an alternation or a variably counted atom (`(a+)+`, `(aa?)+`, `(a|aa)*`): an early,
+    readable refusal of exponential shapes; MATCH_SECONDS bounds every shape, these and the rest."""
     stack, i, in_class = [False], 0, False
     while i < len(pattern):
         c = pattern[i]
@@ -118,24 +122,92 @@ def _repeated_group_repeats(pattern: str) -> bool:
     return False
 
 
+# Reads (pattern, value) pairs as JSON lines on stdin and answers 1, 0 or E; it imports nothing of the model or a manifest.
+_CHILD = """import json, re, sys
+sys.stdout.write("ready\\n"); sys.stdout.flush()
+for line in iter(sys.stdin.readline, ""):
+    pattern, value = json.loads(line)
+    try:
+        answer = "1" if re.search(pattern, value) else "0"
+    except Exception:
+        answer = "E"
+    sys.stdout.write(answer + "\\n"); sys.stdout.flush()
+"""
+
+
+class _Matcher:
+    """One child process per model process: a value reaches it on stdin, never argv or the environment, and a match
+    that outlasts MATCH_SECONDS, or a child that dies, is killed, reaped and answered None (refused)."""
+
+    def __init__(self):
+        self.proc, self.owner = None, None
+
+    def stop(self):
+        if self.proc is not None and self.owner == os.getpid():  # a forked copy leaves its parent's child alone
+            self.proc.kill()
+            self.proc.wait()
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+        self.proc = None
+
+    def _answer(self, seconds):
+        ready, _, _ = select.select([self.proc.stdout], [], [], seconds)
+        return self.proc.stdout.readline().decode().strip() if ready else None
+
+    def search(self, pattern: str, value: str) -> bool | None:
+        if self.proc is None or self.owner != os.getpid() or self.proc.poll() is not None:
+            self.stop() if self.owner == os.getpid() else None
+            self.proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _CHILD], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
+            self.owner = os.getpid()
+            if self._answer(10) != "ready":
+                self.stop()
+                return None
+        try:
+            self.proc.stdin.write((json.dumps([pattern, value]) + "\n").encode())
+            self.proc.stdin.flush()
+        except OSError:
+            self.stop()
+            return None
+        answer = self._answer(MATCH_SECONDS)
+        if answer in ("1", "0"):
+            return answer == "1"
+        self.stop()
+        return None
+
+
+_MATCHER = _Matcher()
+atexit.register(_MATCHER.stop)
+_SLOW = "a string could not be checked"
+
+
 def _pattern_problem(pattern: str, value: str) -> str | None:
+    """Runs a manifest-declared pattern on a value under MATCH_SECONDS; the problem never holds the value."""
     if len(value) > MAX_CHECKED_LENGTH:
         return f"is longer than {MAX_CHECKED_LENGTH} characters, the most a pattern is checked against"
-    return None if re.search(python_pattern(pattern), value) else "does not match its pattern"
+    found = _MATCHER.search(python_pattern(pattern), value)
+    if found is None:
+        return f"could not be checked against its pattern within {MATCH_SECONDS:g} s"
+    return None if found else "does not match its pattern"
 
 
 def _pattern(validator, pattern, instance, schema):
+    """The repo's own schemas' patterns, run in process: they are this repo's, not a manifest's."""
+    if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+def _declared_pattern(validator, pattern, instance, schema):
     if validator.is_type(instance, "string"):
         problem = _pattern_problem(pattern, instance)
-        if problem and len(instance) > MAX_CHECKED_LENGTH:
-            yield ValidationError(f"a string of {len(instance)} characters {problem}")
-        elif problem:
-            yield ValidationError(f"{instance!r} does not match {pattern!r}")
+        if problem:
+            yield ValidationError(f"a string {problem}")
 
 
 # Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`; `patternProperties`
 # is not translated, so the manifest schema refuses it in a declared schema.
 Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
+DeclaredValidator = validators.extend(Draft202012Validator, {"pattern": _declared_pattern})
 
 
 def _core_compose() -> dict:
@@ -291,6 +363,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for where, pattern in _patterns(manifest, ""):
         if len(pattern) > MAX_PATTERN_LENGTH:
             raise fail(f"{where}: a pattern of {len(pattern)} characters is longer than {MAX_PATTERN_LENGTH}")
+        if "{," in pattern or re.search(r"\(\?[aiLmsux-]+[:)]", pattern):
+            raise fail(f"{where}: {pattern!r}: `{{,` and inline flags read differently in ECMA-262 and Python's re")
         if _repeated_group_repeats(pattern):
             raise fail(f"{where}: {pattern!r}: a repeated group holds an alternation or a variably counted atom (exponential backtracking)")
         try:
@@ -856,7 +930,12 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 continue
             value = secrets[key]
             if decl.get("type") == "object":
-                if not isinstance(value, Mapping) or next(Validator(decl["schema"]).iter_errors(value), None):
+                errors = list(DeclaredValidator(decl["schema"]).iter_errors(value)) if isinstance(value, Mapping) else [None]
+                slow = next((e for e in errors if e is not None and e.message.startswith(_SLOW)), None)
+                if slow is not None:
+                    where = ".".join(map(str, slow.absolute_path))
+                    yield f"secret {key} at {where} could not be checked against its pattern within {MATCH_SECONDS:g} s"
+                elif errors:
                     yield f"secret {key} does not match its schema"
             elif not isinstance(value, str):
                 yield f"secret {key} is not a string"
@@ -864,8 +943,8 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 yield f"secret {key} is not a PEM"
             elif len(value) < decl.get("min_length", 0):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
-            elif "pattern" in decl and _pattern_problem(decl["pattern"], value):
-                yield f"secret {key} {_pattern_problem(decl['pattern'], value)}"
+            elif "pattern" in decl and (problem := _pattern_problem(decl["pattern"], value)):
+                yield f"secret {key} {problem}"
     if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
 
@@ -881,13 +960,16 @@ def _setting_problems(tenant: dict, r: _Resolver):
     hold a secret's)."""
     for sname, schema in tenant["setting_schemas"].items():
         try:
-            error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
+            errors = list(DeclaredValidator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
         except TenantError as e:
             yield e.message
             continue
+        slow = next((e for e in errors if e.message.startswith(_SLOW)), None)
+        error = slow or best_match(errors)
         if error is not None:
             where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
-            yield f"setting {sname} does not match its schema at {where} ({error.validator})"
+            yield (f"setting {sname} at {where} could not be checked against its pattern within {MATCH_SECONDS:g} s" if slow
+                   else f"setting {sname} does not match its schema at {where} ({error.validator})")
 
 
 def secret_problems(tenant: dict, secrets: Mapping, vars: dict) -> list[str]:
