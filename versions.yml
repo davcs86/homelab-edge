@@ -1,7 +1,6 @@
 ---
-# Every pin is a release at least two weeks old on 2026-10-14 (database host pins: on 2026-10-25), except the owner's own
-# webhooks-mcp, commsgun and happybabytracker images, pinned as soon as they are published, and the Caddy, Gatus and ntfy pins
-# raised on 2026-11-22 for known CVEs. Rationale per pin lives in docs/versions.md.
+# Every pin is a release at least two weeks old on 2026-10-14, except the Caddy, Gatus and ntfy pins raised on
+# 2026-11-22 for known CVEs. Rationale per pin lives in docs/versions.md.
 ubuntu_image: ubuntu-26-04-x64
 
 headscale_image: "ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
@@ -15,11 +14,6 @@ caddy_ratelimit_commit: 5625512f24f6f59d6f64fb3aafe5eecff0b286db
 
 gatus_image: "twinproduction/gatus:v5.38.0@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415"
 ntfy_image: "binwiederhier/ntfy:v2.38.1@sha256:038da2be5e668fee6d36a62884eea48975e1b71c29a56964e5298c1b9165a573"
-webhooks_mcp_image: "ghcr.io/davcs86/webhooks-mcp@sha256:a06d19e932d11b206f90f62fa3f5c2c3d61f218f07635f5e70bd302dea481e87"
-commsgun_api_image: "ghcr.io/davcs86/commsgun-api@sha256:6dd21f02ba41aa08b8a05bded092da7b736d15f8b9c6357c7b6708aef409e900"
-commsgun_ui_image: "ghcr.io/davcs86/commsgun-ui@sha256:aa8d3d0d2805f910cc2d7af31c0c80660bdfa3d70ec0f8cd8d602f348eeb39ca"
-happybabytracker_api_image: "ghcr.io/davcs86/happybabytracker-api@sha256:f03564050283d0a53aa8bcb98d4a8e78610589ad6e752c743b471f3876a95f74"
-happybabytracker_ui_image: "ghcr.io/davcs86/happybabytracker-ui@sha256:cd1f7d185ce6f18c0cc12ccf683e583a4addebd222e57232e773f343fdb5a2ac"
 authelia_image: "authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54"
 lldap_image: "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"
 # Runbook-only: the app VM DB probe (deploy-compose-app.md §4.1); major must match the DB host.
@@ -51,14 +45,6 @@ pgdg_apt_key_sha256: 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564
 
 # Ubuntu archive build for the edge's release (resolute); PyYAML for the SSO sync.
 python3_yaml_package_version: "6.0.3-1build1"
-
-# Database host (Debian 13 LXC). The edge is Ubuntu, hence its own pgBackRest suffix; both are upstream 2.59.2.
-db_postgresql_package_version: "18.6-1.pgdg13+2"
-db_pgbouncer_package_version: "1.26.0-4.pgdg13+1"
-db_pgbackrest_package_version: "2.59.2-1.pgdg13+1"
-# Apache-licensed build ("oss"); compression needs the community build and waits for the DigitalOcean cutover.
-db_timescaledb_version: "2.30.2"
-db_timescaledb_package_version: "2.30.2~debian13-1806"
 
 sops_version: v3.13.3
 sops_linux_amd64_sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b

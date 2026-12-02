@@ -1,13 +1,13 @@
 # Letting workflows commit to main (push token)
 
 `main` only accepts pull requests (a repository ruleset). Three workflows must still commit state they generate:
-`init-secrets` (`secrets/edge.sops.yaml`), `node-admin` → `mint-ci-key` (`secrets/ci-authkey.sops.yaml`) and `deploy`
-(`generated.yml`, `known_hosts`, the rotated `secrets/deploy-authkey.sops.yaml`). The built-in `GITHUB_TOKEN` cannot be put on a
+`init-secrets` (`instance/secrets/edge.sops.yaml`), `node-admin` → `mint-ci-key` (`instance/secrets/ci-authkey.sops.yaml`) and `deploy`
+(`generated.yml`, `known_hosts`, the rotated `instance/secrets/deploy-authkey.sops.yaml`). The built-in `GITHUB_TOKEN` cannot be put on a
 ruleset's bypass list, so they push with a fine-grained personal access token of the repository owner, who can. The error without
 it is `GH013: Changes must be made through a pull request`.
 
-Three more workflows, `bump-webhooks-mcp`, `bump-commsgun` and `bump-happybabytracker`, do not commit to `main`: each
-force-pushes its own branch (`bump/webhooks-mcp`, `bump/commsgun`, `bump/happybabytracker`) with the workflow token.
+One more workflow, `bump-tenants`, does not commit to `main`: for each tenant it force-pushes that tenant's own branch
+(`bump/<tenant>`, such as `bump/commsgun`) with the workflow token.
 
 ## One-time setup (repository owner)
 

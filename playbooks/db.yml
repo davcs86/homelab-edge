@@ -2,16 +2,21 @@
 # Database host (tag:db): PostgreSQL + TimescaleDB, PgBouncer, pgBackRest. docs/runbooks/db-host.md.
 #   bootstrap  once, by the operator, as root over the LAN: -e db_stage=bootstrap -e ansible_user=root -e ansible_host=<LAN IP>
 #   full       from CI over the tailnet (the db-host workflow)
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Configure the database host
   hosts: database
   become: "{{ ansible_user | default('root') != 'root' }}"
   gather_facts: false
   vars:
     db_stage: full
+  vars_files:
+    - ../roles/db_host/versions.yml
   pre_tasks:
     - name: Load secrets
       community.sops.load_vars:
-        file: ../secrets/edge.sops.yaml
+        file: "{{ instance_secrets_dir }}/edge.sops.yaml"
         name: edge_secrets
       delegate_to: localhost
       become: false

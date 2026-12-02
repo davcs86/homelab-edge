@@ -1,6 +1,9 @@
 ---
-# Edge-side evidence for STUN (3478/udp), run from the verify workflow's tailnet job. Read-only, never fails:
-# captures 3478/udp on the edge while the runner sends a STUN binding request to each public IPv4.
+# Edge-side evidence for STUN (3478/udp), run from the verify workflow's tailnet job. Read-only, never fails past the
+# instance check: captures 3478/udp on the edge while the runner sends a STUN binding request to each public IPv4.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: STUN diagnosis
   hosts: edge
   become: true

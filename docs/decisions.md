@@ -21,12 +21,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   healthchecks.io is the dead-man for the edge itself, independent of ntfy and the tailnet.
 - **Daily verify runs unattended.** Its external job has no `production` gate; its only secret is the
   `firewall:read` repo secret `DIGITALOCEAN_READ_TOKEN`. The tailnet job stays gated and manual-only.
-- **The webhooks-mcp, commsgun and happybabytracker bump PRs are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and
+- **The tenant bump PRs (webhooks-mcp, commsgun, happybabytracker) are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and
   Contents-only, so the daily schedule could not run unattended with it. PRs opened by `GITHUB_TOKEN` do not start `pull_request`
-  workflows, so `bump-webhooks-mcp` (and `bump-commsgun` and `bump-happybabytracker`, which do the same for their two images) dispatches `ci` on the branch instead. Merging still deploys nothing. The repo setting that allows this also lets a workflow with
+  workflows, so `bump-tenants` dispatches `ci` on each tenant's branch instead. Merging still deploys nothing. The repo setting that allows this also lets a workflow with
   `pull-requests: write` approve PRs, and the dispatched `ci` run tests the branch head, not the merge with `main`.
   The webhooks-mcp, commsgun and happybabytracker pins sit on adjacent lines, so merging one bump PR leaves the others unmergeable; the next run rebuilds
-  them (mechanism: `.github/workflows/bump-webhooks-mcp.yml`).
+  them (mechanism: `scripts/bump-tenant.sh`).
 - **TODO(verify): MCP source-range allowlist**, once Anthropic publishes stable connector egress ranges. Sketch for
   the `xstockstrat` site in the Caddyfile:
   ```
@@ -106,11 +106,47 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
   `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
+- **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `EDGE_INSTANCE_DIR`,
+  default `instance`, read by `scripts/instance.py`, its shell twin `scripts/instance.sh` (which also exports
+  `ANSIBLE_INVENTORY`; `.github/actions/instance`, which the setup action and the other CI jobs use, passes both to
+  later steps) and `playbooks/group_vars/all/instance.yml`.
+  `scripts/instance-paths-test.py` holds the three equal and fails on a path into the instance spelled anywhere else.
+  The core pins reach the plays through `playbooks/group_vars/all/versions.yml`, a link to the root `versions.yml`:
+  playbook `group_vars/all` ranks below the inventory's `group_vars/apps`, so the app VMs' `docker_packages` override
+  still wins, which play `vars_files` would not. Two consequences: an instance overrides a core pin only from a child
+  group's or a host's vars (its `group_vars/all` ranks below the playbooks'), and ad-hoc `ansible` or
+  `ansible-inventory` see the core pins only with `--playbook-dir playbooks`. The registry left `group_vars`;
+  `site.yml` and `diag-boot.yml` load it with an `include_vars` pre-task (a play `vars_files` templated with a group
+  variable warns on every run), and the model resolves the registry's `manifest` paths against the instance directory,
+  so the registry and manifests moved unchanged. Every playbook imports `instance-check.yml` first, which fails unless
+  the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`); it targets
+  `all:localhost` with a `run_once` assert delegated to localhost (no host's connection settings are evaluated) and the
+  tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
+  `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
+  Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+- **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
+  fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated
+  as hostile: a URL path is an allow-list (`'` and `,` had put a foreign redirect URI and a second audience into
+  Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
+  itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
+  or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). A declared pattern runs in a child process
+  killed after `MATCH_SECONDS` (1 s), within 5 s in all per build, pre-flight call or render (`PATTERN_SECONDS_TOTAL`),
+  and a timeout, a dead child or an answer out of turn is a refusal: that is the guarantee. Shape checks
+  could not converge (each re-review found a new exponential form: `(aa?)+`, Python's `{,n}`, `(?x)` comments, and
+  `a*a*a*a*$` at n^k), and neither a signal nor a thread interrupts a backtracking `re` call in Ansible's worker. The
+  shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
+  droplet's, an owner decision the registry review makes.
 
 ## Known traps
 
+- **sops finds `.sops.yaml` by walking up from its working directory, not from the file.** With `.sops.yaml` in
+  `instance/`, creating a SOPS file or running `updatekeys` from the repo root finds no creation rule. `community.sops`
+  runs sops in the file's directory and `scripts/init_secrets.py` does the same; by hand, run those from `instance/`.
+  Decrypting and editing an existing file (`sops set`, `sops unset`) use the file's own recipients.
+
 - **webhooks-mcp is the first custom-code service on the edge; its ingest side is unauthenticated by design.** Ingestion (container port 9101, host
-  route `ingest` of `tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
+  route `ingest` of `instance/tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
   tailnet-only. Minted URLs carry that name (`INGEST_BASE_URLS`). It is one URL on 443 for every environment:
   with `staging_vm: allow`, its handle in the `*.private` site sits after `import tailnet_only` and before `import deny_staging_vm`, so the
   staging VM reaches the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
@@ -155,7 +191,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served at all (owner, 2026-11-20): no redirect, no certificate,
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
 - **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (the tenant's route `enqueue`,
-  `comms.private.<domain>`, container port 9200; `tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
+  `comms.private.<domain>`, container port 9200; `instance/tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
   and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
   - Admin port 9201 is never published. The two containers sit on their tenant network (`commsgun`, 172.16.200.0/28), so no other
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
@@ -170,7 +206,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - The container is `read_only` and runs as uid 10001, so `/data` must be a named volume (`edge_commsgun-data`, adopted by the tenant). A bind mount would be root-owned and
     the container would exit at start. The store (SQLite, `/data/commsgun.db`) is in the twice-daily edge backup (SSO spec decision 17); queued
     messages still expire within 24 hours.
-  - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-commsgun` proposes a pair only when both
+  - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-tenants` proposes a pair only when both
     images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (the route `enqueue`'s `body_limit`,
     262144 bytes) must equal the API's own cap.
   - `resend_api_key` must be a full-access Resend key: bounce tracking reads email status, and a sending-only key makes every status poll fail.
@@ -191,11 +227,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - The dashboard (route `ui`, `commsgun.public.<domain>`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
     zone and two login zones on `POST /login` and `POST /account` (5 a minute, 30 an hour per address); in `local` and `both` its password
     login is internet-facing, so the login zones are the brute-force control (commsgun spec § 13, accepted by the owner 2026-11-27).
-  - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,
+  - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`instance/policy/policy.hujson`: `group:admins`,
     `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
 - **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
-  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `tenants/happybabytracker/manifest.yml` and its registry entry); the
+  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `instance/tenants/happybabytracker/manifest.yml` and its registry entry); the
   API (9210) is never published and shares its tenant network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
   - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
     the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is generated from that route in the `*.public` site,
@@ -230,7 +266,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     pattern covers every host in the zone, since per-host loggers match exact names only. Before P6, `private.access.log` and the Docker log kept the
     path; the owner accepted that, and those lines age out (720 h). No log shipper exists on the edge; any future one must scrub `/invite/*` and
     `/reset/*`, since the app's rule is that those tokens never reach OTEL.
-  - The two image pins move together: `bump-happybabytracker` proposes a pair only when both images carry the same revision label.
+  - The two image pins move together: `bump-tenants` proposes a pair only when both images carry the same revision label.
 - **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28
     reads no other name, and without it every template stays literal and `validate-config` fails. So `configuration.yml` holds
@@ -508,7 +544,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core
   2.22): a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken
   edge. A plan is supported for `site.yml` only. `scripts/check-mode-test.py` walks `site.yml`, the playbooks it imports
-  from `playbooks/`, their `vars_files`, and every role they reach (`roles:`, `include_role`/`import_role`, `meta/main.yml`
+  from `playbooks/` (`instance-check.yml` first), their `vars_files`, `playbooks/group_vars/`, the instance's inventory
+  with its `group_vars`/`host_vars` and its tenant registry (resolved by `scripts/instance.py`), and every role they reach (`roles:`, `include_role`/`import_role`, `meta/main.yml`
   or `meta/main.yaml` dependencies) with its `tasks/`, `handlers/`, `defaults/`, `vars/` and `templates/` files and the task
   files included by path, and fails closed on:
   - `ansible.cfg` with any section, key or value other than the ones listed in the test;
@@ -532,5 +569,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `action`/`local_action`) neither on the list nor guarded by `not ansible_check_mode` as a top-level `and` operand,
     except its two listed `creates:` tasks; a `Would run: <task>` debug not gated the same way on `ansible_check_mode`.
 
-  Outside the walk, and so trusted: the operator's shell and the workflow's `ANSIBLE_*` variables, `-e` extra vars, the
-  inventory and its `group_vars`, and the pinned collections (runbook: `recovery.md` § Plan a deploy).
+  In the playbooks' `group_vars` and the instance's inventory and registry, a lookup, `ansible_check_mode` or `check_mode`
+  fails by the same rules, and so does a file there that is not `.yml`/`.yaml`. Outside the walk, and so trusted: the
+  operator's shell and the workflow's `ANSIBLE_*` variables, `-e` extra vars, the values in SOPS files, the tenant
+  manifests (read by the model in Python, not templated by Ansible), and the pinned collections (runbook: `recovery.md`
+  § Plan a deploy).

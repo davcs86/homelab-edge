@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pins the newest published image digest in versions.yml and docs/versions.md; the bump-webhooks-mcp, bump-commsgun and bump-happybabytracker workflows run it."""
+"""Pins the newest published image digest in the instance's tenant-versions.yml and its docs row; scripts/bump-tenant.sh runs it for the bump-tenants workflow."""
 import argparse
 import datetime
 import http.client
@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import namedtuple
+
+import instance
 
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 REVISION_LABEL = "org.opencontainers.image.revision"
@@ -161,8 +163,8 @@ def main(argv=None, fetch=http_fetch, today=None):
     ap.add_argument("--image", required=True)
     ap.add_argument("--tag", default="main")
     ap.add_argument("--digest")
-    ap.add_argument("--versions", default="inventories/prod/group_vars/all/versions.yml")
-    ap.add_argument("--docs", default="docs/versions.md")
+    ap.add_argument("--versions", default=str(instance.tenant_versions()))
+    ap.add_argument("--docs", default=str(instance.tenant_versions_doc()))
     a = ap.parse_args(argv)
     try:
         versions = pathlib.Path(a.versions).read_text()

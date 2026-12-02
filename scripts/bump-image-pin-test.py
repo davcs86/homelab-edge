@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Checks scripts/bump_image_pin.py (offline, injected registry) and the bump-webhooks-mcp workflow that runs it."""
+"""Checks scripts/bump_image_pin.py (offline, injected registry), scripts/bump-tenant.sh and the bump-tenants workflow that runs them."""
 import contextlib
+import functools
 import http.client
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -19,8 +22,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
+import instance  # noqa: E402
+from child_env import child_env  # noqa: E402
 
-WF = ROOT / ".github/workflows/bump-webhooks-mcp.yml"
+WF = ROOT / ".github/workflows/bump-tenants.yml"
 VAR = "webhooks_mcp_image"
 IMAGE = "ghcr.io/davcs86/webhooks-mcp"
 OLD = "sha256:" + "09e1e5f2" + "0" * 56
@@ -116,8 +121,8 @@ class Edits(unittest.TestCase):
 
 class RepoFiles(unittest.TestCase):
     def test_the_real_docs_and_versions_files_are_accepted_by_the_edits(self):
-        docs = (ROOT / "docs/versions.md").read_text()
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
+        docs = instance.tenant_versions_doc().read_text()
+        versions = instance.tenant_versions().read_text()
         old = bump.current_pin(versions, VAR, IMAGE)
         self.assertNotEqual(bump.replace_docs_row(docs, VAR, IMAGE, NEW, REV, "2026-12-01"), docs)
         self.assertIn(NEW, bump.replace_pin(versions, VAR, IMAGE, NEW))
@@ -237,22 +242,29 @@ class Cli(unittest.TestCase):
 
     def run_cli(self, *extra, reg=None, env=True):
         argv = ["--var", VAR, "--image", IMAGE, "--versions", str(self.v), "--docs", str(self.d), *extra]
-        old = dict(os.environ)
-        if env:
-            os.environ["GITHUB_OUTPUT"] = str(self.out)
-        else:
-            os.environ.pop("GITHUB_OUTPUT", None)
         out, err = io.StringIO(), io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
-        finally:
-            os.environ.clear()
-            os.environ.update(old)
+        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
+            if env:
+                os.environ["GITHUB_OUTPUT"] = str(self.out)
+            else:
+                os.environ.pop("GITHUB_OUTPUT", None)
+            rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
         return rc, out.getvalue(), err.getvalue()
 
     def outputs(self):
         return dict(l.split("=", 1) for l in self.out.read_text().splitlines()) if self.out.exists() else {}
+
+    def test_the_defaults_are_the_instance_tenant_pin_file_and_its_docs(self):
+        inst = self.tmp / "inst"
+        for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("GITHUB_OUTPUT", None)
+            rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
+        self.assertEqual(rc, 0)
+        self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
+        self.assertIn(f"`{IMAGE}@{NEW[:15]}…`", instance.tenant_versions_doc(inst).read_text())
 
     def test_up_to_date_changes_nothing(self):
         self.v.write_text(VERSIONS.replace(OLD, NEW))
@@ -320,12 +332,20 @@ def load_wf():
     return yaml.safe_load(WF.read_text())
 
 
+def jobs():
+    return load_wf()["jobs"]
+
+
 def bump_job():
-    return load_wf()["jobs"]["bump"]
+    return jobs()["bump"]
 
 
-def runs():
-    return [s["run"] for s in bump_job()["steps"] if "run" in s]
+def matrix_step():
+    return next(s for s in jobs()["matrix"]["steps"] if "bump-matrix" in s.get("run", ""))
+
+
+def script_step():
+    return next(s for s in bump_job()["steps"] if "bump-tenant.sh" in s.get("run", ""))
 
 
 class Workflow(unittest.TestCase):
@@ -333,58 +353,139 @@ class Workflow(unittest.TestCase):
         on = load_wf()[True]  # PyYAML reads the key `on` as True
         self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
         self.assertEqual(on["schedule"], [{"cron": "23 15 * * *"}])
-        self.assertEqual(list(on["workflow_dispatch"]["inputs"]), ["digest"])
-        self.assertIs(on["workflow_dispatch"]["inputs"]["digest"].get("required", False), False)
+        inputs = on["workflow_dispatch"]["inputs"]
+        self.assertEqual(list(inputs), ["tenant", "digests"])
+        for name, i in inputs.items():
+            self.assertIs(i.get("required", False), False, name)
+            self.assertEqual(i.get("default", ""), "", name)
 
-    def test_permissions_are_read_by_default_and_write_only_in_the_job(self):
+    def test_permissions_are_read_by_default_and_write_only_in_bump(self):
         wf = load_wf()
         self.assertEqual(wf["permissions"], {"contents": "read"})
+        self.assertEqual(list(wf["jobs"]), ["matrix", "bump"])
+        self.assertNotIn("permissions", wf["jobs"]["matrix"])
         self.assertEqual(bump_job()["permissions"], {"contents": "write", "pull-requests": "write", "actions": "write"})
-        self.assertEqual(wf["concurrency"], {"group": "bump-webhooks-mcp", "cancel-in-progress": True})
-        self.assertEqual(list(wf["jobs"]), ["bump"])
 
-    def test_no_environment_and_only_the_workflow_token(self):
-        self.assertNotIn("environment", bump_job())
+    def test_the_matrix_comes_from_the_tenant_model_and_does_not_fail_fast(self):
+        m = jobs()["matrix"]
+        self.assertEqual(m["outputs"], {"include": "${{ steps.matrix.outputs.include }}"})
+        self.assertEqual(matrix_step()["id"], "matrix")
+        self.assertIn('"$(python3 scripts/tenant_model.py bump-matrix)"', matrix_step()["run"])
+        runs = [s.get("run") for s in m["steps"]]
+        self.assertLess(runs.index("pip install -r requirements.txt"), runs.index(matrix_step()["run"]))
+        self.assertEqual(bump_job()["needs"], "matrix")
+        self.assertEqual(bump_job()["strategy"], {"fail-fast": False, "matrix": {"include": "${{ fromJSON(needs.matrix.outputs.include) }}"}})
+
+    def test_concurrency_is_per_tenant(self):
+        self.assertNotIn("concurrency", load_wf())
+        self.assertNotIn("concurrency", jobs()["matrix"])
+        self.assertEqual(bump_job()["concurrency"], {"group": "bump-${{ matrix.tenant }}", "cancel-in-progress": True})
+
+    def test_no_environment_and_only_the_workflow_token_in_the_script_step(self):
+        for name, job in jobs().items():
+            self.assertNotIn("environment", job, name)
         text = WF.read_text()
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GITHUB_TOKEN"})
         self.assertNotIn("PUSH_TOKEN", text)
+        holders = [s for job in jobs().values() for s in job["steps"] if "secrets." in yaml.safe_dump(s)]
+        self.assertEqual(holders, [script_step()])
 
-    def test_job_runs_only_from_main_and_is_time_boxed(self):
-        self.assertEqual(bump_job()["if"], "github.ref == 'refs/heads/main'")
-        self.assertEqual(bump_job()["timeout-minutes"], 10)
+    def test_every_job_runs_only_from_main_and_is_time_boxed(self):
+        for name, job in jobs().items():
+            self.assertEqual(job["if"], "github.ref == 'refs/heads/main'", name)
+            self.assertEqual(job["timeout-minutes"], 10, name)
+            self.assertEqual(job["runs-on"], "ubuntu-24.04", name)
 
-    def test_checkout_keeps_no_credentials_and_the_token_is_never_echoed(self):
-        checkout = next(s for s in bump_job()["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
-        self.assertIs(checkout["with"]["persist-credentials"], False)
-        self.assertNotRegex(pr_step()["run"], r"(echo|printf|set -x)[^\n]*GH_TOKEN")
+    def test_checkout_comes_first_and_keeps_no_credentials(self):
+        for name, job in jobs().items():
+            checkout = job["steps"][0]
+            self.assertTrue(str(checkout.get("uses", "")).startswith("actions/checkout@"), name)
+            self.assertIs(checkout["with"]["persist-credentials"], False, name)
 
-    def test_every_action_is_pinned_to_a_full_sha(self):
-        uses = re.findall(r"uses:\s*(\S+)", WF.read_text())
-        self.assertTrue(uses)
-        for u in uses:
-            self.assertRegex(u, r"^[\w./-]+@[0-9a-f]{40}$")
-
-    def test_checkout_sha_matches_the_other_workflows(self):
+    def test_every_action_is_pinned_to_a_full_sha_with_its_version_as_in_ci(self):
+        uses = re.findall(r"uses:\s*(\S+)\s+#\s*(\S+)", WF.read_text())
+        local = re.findall(r"uses:\s*\./", WF.read_text())  # this repository's own actions carry no pin
+        self.assertEqual(local, ["uses: ./"] * 2)
+        self.assertEqual(len(uses) + len(local), len(re.findall(r"uses:", WF.read_text())))
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn(re.search(r"actions/checkout@\w{40}", WF.read_text()).group(0), ci)
+        for action, version in uses:
+            self.assertRegex(action, r"^[\w./-]+@[0-9a-f]{40}$")
+            self.assertRegex(version, r"^v\d+(\.\d+)*$")
+            self.assertIn(f"{action}  # {version}", ci)
 
-    def test_manual_input_reaches_the_script_only_through_env(self):
-        for run in runs():
-            self.assertNotIn("${{", run)
-        step = next(s for s in bump_job()["steps"] if "bump_image_pin.py" in s.get("run", ""))
-        self.assertEqual(step["env"], {"DIGEST": "${{ inputs.digest }}"})
-        self.assertIn('${DIGEST:+--digest "$DIGEST"}', step["run"])
+    def test_inputs_and_matrix_values_reach_shells_only_through_env(self):
+        for job in jobs().values():
+            for s in job["steps"]:
+                self.assertNotIn("${{", s.get("run", ""))
+        self.assertEqual(matrix_step()["env"], {"TENANT": "${{ inputs.tenant }}", "DIGESTS": "${{ inputs.digests }}"})
+        self.assertEqual(script_step()["run"], "scripts/bump-tenant.sh")
+        self.assertEqual(script_step()["env"], {"TENANT_JSON": "${{ toJSON(matrix) }}", "DIGESTS": "${{ inputs.digests }}",
+                                                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
+        self.assertEqual([s.get("uses", s.get("run")) for s in bump_job()["steps"]][1:], ["./.github/actions/instance", "scripts/bump-tenant.sh"])
+        self.assertIn("./.github/actions/instance", [s.get("uses") for s in jobs()["matrix"]["steps"]])  # the instance, resolved once
 
-    def test_pr_step_runs_only_when_changed_and_gets_its_data_through_env(self):
-        step = pr_step()
-        self.assertEqual(step["if"], "steps.bump.outputs.changed == 'true'")
-        self.assertEqual(step["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
-        for k, out in {"SHORT": "short", "NEW_DIGEST": "digest", "PREVIOUS": "previous", "REVISION": "revision"}.items():
-            self.assertEqual(step["env"][k], "${{ steps.bump.outputs.%s }}" % out)
+    def test_every_run_step_sets_shell_bash_so_pipefail_holds(self):
+        steps = [s for job in jobs().values() for s in job["steps"] if "run" in s]
+        self.assertEqual(len(steps), 3)
+        for s in steps:
+            self.assertEqual(s.get("shell"), "bash", s["run"])
+
+    def test_no_per_tenant_bump_workflow_remains(self):
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("bump-*")), ["bump-tenants.yml"])
 
 
-def pr_step():
-    return next(s for s in bump_job()["steps"] if "gh pr create" in s.get("run", ""))
+def run_matrix_step(tenant="", digests=""):
+    """The matrix job's step as Actions runs it, on the real registry, with GITHUB_OUTPUT captured."""
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        Path(d, "python3").chmod(0o755)
+        out = Path(d, "out")
+        out.write_text("")
+        env = child_env({"PATH": f"{d}:{os.environ['PATH']}", "TENANT": tenant, "DIGESTS": digests, "GITHUB_OUTPUT": str(out)})
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", matrix_step()["run"]], cwd=ROOT, env=env,
+                           capture_output=True, text=True, check=False)
+        return r, out.read_text()
+
+
+class MatrixStep(unittest.TestCase):
+    def included(self, out):
+        self.assertTrue(out.startswith("include=") and out.endswith("\n") and out.count("\n") == 1, out)
+        return json.loads(out[len("include="):])
+
+    def test_no_tenant_means_every_tenant_of_the_bump_matrix(self):
+        r, out = run_matrix_step()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.included(out), list(matrix().values()))
+        self.assertEqual(sorted(matrix()), ["commsgun", "happybabytracker", "webhooks-mcp"])
+
+    def test_a_tenant_selects_exactly_that_tenant(self):
+        for tenant, item in matrix().items():
+            r, out = run_matrix_step(tenant)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.included(out), [item])
+        r, out = run_matrix_step("commsgun", f"api={API_NEW},ui={UI_NEW}")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.included(out), [matrix()["commsgun"]])
+
+    def test_anything_but_an_exact_tenant_name_fails_and_lists_none(self):
+        for tenant in ("nosuch", "commsg", "gun", "commsgun-x", "bump-commsgun", "Commsgun", "commsgun ", " commsgun", "commsgun.*",
+                       ".*", "^commsgun$", "commsgun|webhooks-mcp", "commsgun,webhooks-mcp", "commsgun\nwebhooks-mcp",
+                       "x\n::warning::y", "$(touch pwned)", "*"):
+            with self.subTest(tenant=tenant):
+                r, out = run_matrix_step(tenant)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(out, "")
+                self.assertRegex(r.stdout, r"^::error::[^\n]*nothing proposed\.\n$")
+                self.assertFalse((ROOT / "pwned").exists())
+        r, _ = run_matrix_step("nosuch")
+        self.assertEqual(r.stdout, "::error::no tenant named nosuch in the bump matrix (happybabytracker, webhooks-mcp, commsgun); "
+                                   "nothing proposed.\n")
+
+    def test_digests_without_a_tenant_are_refused(self):
+        r, out = run_matrix_step("", f"api={API_NEW}")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(out, "")
+        self.assertEqual(r.stdout, "::error::digests names the images of one tenant: set tenant too; nothing proposed.\n")
 
 
 FAKE = """#!/usr/bin/env python3
@@ -425,206 +526,13 @@ def compares(calls):
     return [c["argv"] for c in calls if c["cmd"] == "gh" and c["argv"][:2] == ["api", COMPARE]]
 
 
-class OpenPrStep(unittest.TestCase):
-    """Runs the PR step with fake git and gh first in PATH."""
+def pr_json(state, number, title, fork=False):
+    return {"state": state, "number": number, "url": f"https://github.com/owner/repo/pull/{number}", "title": title,
+            "headRefOid": HEAD_SHA, "isCrossRepository": fork}
 
-    NEW_FULL = "sha256:" + "ab" * 32
-    BRANCH = "bump/webhooks-mcp"
-    TITLE = "Bump webhooks-mcp to sha256:abababababab…"
-    OTHER = "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…"
-    URL = f"https://x-access-token:{SECRET}@github.com/owner/repo.git"
 
-    @staticmethod
-    def pr(state, number, title, fork=False):
-        return {"state": state, "number": number, "url": f"https://github.com/owner/repo/pull/{number}", "title": title,
-                "headRefOid": HEAD_SHA, "isCrossRepository": fork}
-
-    @staticmethod
-    def dispatches(calls):
-        return [c["argv"] for c in calls if c["cmd"] == "gh" and c["argv"][:2] == ["workflow", "run"]]
-
-    def run_step(self, revision=REV, prs=None, fail=None, ci_runs=None, behind="0"):
-        with tempfile.TemporaryDirectory() as d:
-            for n in ("git", "gh"):
-                p = Path(d, n)
-                p.write_text(FAKE)
-                p.chmod(0o755)
-            log, summary = Path(d, "log"), Path(d, "summary")
-            env = {"PATH": f"{d}:{os.environ['PATH']}", "FAKE_LOG": str(log), "GH_TOKEN": SECRET,
-                   "FAKE_PR_LIST": json.dumps(prs or []), "FAKE_RUN_LIST": json.dumps(ci_runs or []), "GITHUB_REPOSITORY": "owner/repo",
-                   "SHORT": "abababababab", "NEW_DIGEST": self.NEW_FULL, "PREVIOUS": OLD, "REVISION": revision,
-                   "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": d, "GITHUB_SHA": MAIN_SHA, "FAKE_BEHIND_BY": behind}
-            if fail:
-                env["FAKE_FAIL_CMD"], env["FAKE_FAIL_VERB"] = fail
-            r = subprocess.run(["bash", "-e", "-c", pr_step()["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
-            calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
-            return r, calls, summary.read_text() if summary.exists() else ""
-
-    @staticmethod
-    def sub(calls, cmd, verb):
-        return [c for c in calls if c["cmd"] == cmd and verb in c["argv"]]
-
-    def assert_nothing_written(self, calls):
-        for verb in ("checkout", "commit", "push"):
-            self.assertEqual(self.sub(calls, "git", verb), [], verb)
-        self.assertEqual(self.sub(calls, "gh", "create"), [])
-        self.assertEqual(writes_by_gh_api(calls), [])
-
-    def assert_branch_rebuilt_and_ci_started(self, calls):
-        self.assertEqual(self.sub(calls, "git", "checkout")[0]["argv"], ["checkout", "-B", self.BRANCH])
-        commits = self.sub(calls, "git", "commit")
-        self.assertEqual(len(commits), 1)
-        self.assertIn("github-actions[bot]", " ".join(commits[0]["argv"]))
-        self.assertEqual(commits[0]["argv"][commits[0]["argv"].index("-m") + 1], self.TITLE)
-        self.assertEqual([c["argv"] for c in self.sub(calls, "git", "push")], [["push", "--force", self.URL, f"HEAD:refs/heads/{self.BRANCH}"]])
-        self.assertEqual(self.dispatches(calls), [["workflow", "run", "ci.yml", "--ref", self.BRANCH]])
-        kinds = [(c["cmd"], c["argv"][0]) for c in calls]
-        self.assertLess(kinds.index(("git", "push")), max(i for i, k in enumerate(kinds) if k in (("gh", "pr"), ("gh", "api"))))
-
-    def assert_created(self, calls):
-        self.assert_branch_rebuilt_and_ci_started(calls)
-        self.assertEqual(self.sub(calls, "gh", "api"), [])
-        prs = self.sub(calls, "gh", "create")
-        self.assertEqual(len(prs), 1)
-        argv = prs[0]["argv"]
-        self.assertEqual(argv[argv.index("--base") + 1], "main")
-        self.assertEqual(argv[argv.index("--head") + 1], self.BRANCH)
-        self.assertEqual(argv[argv.index("--title") + 1], self.TITLE)
-        return prs[0]
-
-    def test_pr_lookup_is_for_the_one_bump_branch_in_every_state(self):
-        _, calls, _ = self.run_step()
-        argv = self.sub(calls, "gh", "list")[0]["argv"]
-        self.assertEqual(argv[argv.index("--head") + 1], self.BRANCH)
-        self.assertEqual(argv[argv.index("--state") + 1], "all")
-        self.assertEqual(argv[argv.index("--json") + 1], "state,number,url,title,headRefOid,isCrossRepository")
-
-    def test_no_pr_yet_gets_one_commit_one_push_one_pr_and_a_ci_dispatch(self):
-        r, calls, summary = self.run_step()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        pr = self.assert_created(calls)
-        for needle in (OLD, self.NEW_FULL, f"https://github.com/davcs86/webhooks-mcp/commit/{REV}", "deploy", "not verified", "by hand are lost"):
-            self.assertIn(needle, pr["body"])
-        self.assertIn("Opened https://github.com/owner/repo/pull/7", summary)
-
-    def test_nothing_targets_main_or_leaks_the_token(self):
-        for prs in ([], [self.pr("OPEN", 3, self.OTHER)]):
-            r, calls, summary = self.run_step(prs=prs)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            for c in self.sub(calls, "git", "push"):
-                self.assertFalse(any(a in ("main", "refs/heads/main", "HEAD:main", "HEAD:refs/heads/main") for a in c["argv"]))
-            self.assertNotIn(SECRET, r.stdout + r.stderr + summary)
-
-    def test_unknown_revision_has_no_commit_link(self):
-        r, calls, _ = self.run_step(revision="unknown")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("/commit/", self.sub(calls, "gh", "create")[0]["body"])
-
-    def test_open_pr_for_this_digest_with_ci_on_its_head_means_nothing_to_do(self):
-        r, calls, summary = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], ci_runs=[{"headSha": HEAD_SHA}])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertEqual(self.dispatches(calls), [])
-        self.assertIn("https://github.com/owner/repo/pull/7", summary)
-        self.assertIn("https://github.com/owner/repo/pull/7", r.stdout)
-
-    def test_open_pr_for_this_digest_without_ci_on_its_head_gets_ci_started(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], ci_runs=[{"headSha": "0" * 40}])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertEqual(self.dispatches(calls), [["workflow", "run", "ci.yml", "--ref", self.BRANCH]])
-
-    def test_fork_prs_on_a_branch_of_the_same_name_are_ignored(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 4, self.OTHER, fork=True), self.pr("CLOSED", 5, self.TITLE, fork=True)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("::warning::", r.stdout)
-        self.assert_created(calls)
-
-    def test_open_pr_for_an_older_digest_is_reused_not_duplicated(self):
-        r, calls, summary = self.run_step(prs=[self.pr("OPEN", 3, self.OTHER), self.pr("MERGED", 2, "older")])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_branch_rebuilt_and_ci_started(calls)
-        self.assertEqual(self.sub(calls, "gh", "create"), [])
-        edits = self.sub(calls, "gh", "api")
-        self.assertEqual(len(edits), 1)
-        argv = edits[0]["argv"]
-        self.assertEqual(argv[:4], ["api", "-X", "PATCH", "repos/owner/repo/pulls/3"])
-        self.assertIn(f"title={self.TITLE}", argv)
-        self.assertIn(self.NEW_FULL, edits[0]["body"])
-        self.assertIn("Updated https://github.com/owner/repo/pull/3", summary)
-
-    def test_a_merged_or_closed_pr_for_another_digest_does_not_block_a_new_pr(self):
-        r, calls, _ = self.run_step(prs=[self.pr("MERGED", 8, self.OTHER), self.pr("CLOSED", 9, self.OTHER)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("::warning::", r.stdout)
-        self.assert_created(calls)
-
-    def test_a_closed_pr_for_this_digest_is_a_rejection_and_warns(self):
-        r, calls, summary = self.run_step(prs=[self.pr("CLOSED", 9, self.TITLE)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertIn("::warning::", r.stdout)
-        self.assertIn("rejected", summary)
-        self.assertIn("https://github.com/owner/repo/pull/9", summary)
-
-    def test_a_rejected_digest_does_not_overwrite_an_open_pr_for_another(self):
-        r, calls, _ = self.run_step(prs=[self.pr("CLOSED", 9, self.TITLE), self.pr("OPEN", 10, self.OTHER)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertIn("::warning::", r.stdout)
-
-    def test_an_open_pr_for_this_digest_wins_over_its_earlier_rejection(self):
-        r, calls, _ = self.run_step(prs=[self.pr("CLOSED", 1, self.TITLE), self.pr("OPEN", 2, self.TITLE)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("::warning::", r.stdout)
-        self.assert_nothing_written(calls)
-
-    def test_a_failing_pr_lookup_stops_before_anything_is_written(self):
-        r, calls, _ = self.run_step(fail=("gh", "list"))
-        self.assertNotEqual(r.returncode, 0)
-        self.assert_nothing_written(calls)
-        self.assertNotIn(SECRET, r.stdout + r.stderr)
-
-    def test_open_pr_for_this_digest_behind_main_is_rebuilt_and_updated_not_duplicated(self):
-        r, calls, summary = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], ci_runs=[{"headSha": HEAD_SHA}], behind="2")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(compares(calls), [["api", COMPARE, "--jq", ".behind_by"]])
-        self.assert_branch_rebuilt_and_ci_started(calls)
-        self.assertEqual(self.sub(calls, "gh", "create"), [])
-        edits = writes_by_gh_api(calls)
-        self.assertEqual(len(edits), 1)
-        self.assertEqual(edits[0]["argv"][:4], ["api", "-X", "PATCH", "repos/owner/repo/pulls/7"])
-        self.assertIn(f"title={self.TITLE}", edits[0]["argv"])
-        self.assertIn("Updated https://github.com/owner/repo/pull/7", summary)
-        self.assertNotIn(SECRET, r.stdout + r.stderr + summary)
-
-    def test_open_pr_for_this_digest_not_behind_main_is_left_alone(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], ci_runs=[{"headSha": HEAD_SHA}], behind="0")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(compares(calls), [["api", COMPARE, "--jq", ".behind_by"]])
-        self.assert_nothing_written(calls)
-        self.assertEqual(self.dispatches(calls), [])
-
-    def test_an_open_pr_behind_main_is_rebuilt_despite_an_earlier_rejection(self):
-        r, calls, _ = self.run_step(prs=[self.pr("CLOSED", 1, self.TITLE), self.pr("OPEN", 2, self.TITLE)], behind="1")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("::warning::", r.stdout)
-        self.assert_branch_rebuilt_and_ci_started(calls)
-
-    def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
-        for fail, behind in ((("gh", "api"), "0"), (None, ""), (None, "null"), (None, "3\n4")):
-            r, calls, _ = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], fail=fail, behind=behind)
-            self.assertNotEqual(r.returncode, 0, (fail, behind))
-            self.assert_nothing_written(calls)
-            self.assertEqual(self.dispatches(calls), [], (fail, behind))
-            self.assertIn("left as is", r.stdout, (fail, behind))
-
-    def test_a_failing_push_opens_no_pr_and_starts_no_ci(self):
-        r, calls, _ = self.run_step(fail=("git", "push"))
-        self.assertNotEqual(r.returncode, 0)
-        for verb in ("create", "api", "workflow"):
-            self.assertEqual(self.sub(calls, "gh", verb), [], verb)
-        self.assertNotIn(SECRET, r.stdout + r.stderr)
+def dispatches(calls):
+    return [c["argv"] for c in calls if c["cmd"] == "gh" and c["argv"][:2] == ["workflow", "run"]]
 
 
 API_OLD, UI_OLD = "sha256:" + "a1" * 32, "sha256:" + "b2" * 32
@@ -632,270 +540,19 @@ API_NEW, UI_NEW = "sha256:" + "c3" * 32, "sha256:" + "d4" * 32
 
 
 class App:
-    def __init__(self, name, cron, short, date):
-        self.name, self.cron, self.short, self.date = name, cron, short, date
-        self.wf = ROOT / f".github/workflows/bump-{name}.yml"
+    def __init__(self, name, short):
         self.api_var, self.ui_var = f"{name}_api_image", f"{name}_ui_image"
         self.api_img, self.ui_img = f"ghcr.io/davcs86/{name}-api", f"ghcr.io/davcs86/{name}-ui"
         self.rev = short + "0" * 33
-        self.title = f"Bump {name} to api sha256:{API_NEW[7:19]}… / ui sha256:{UI_NEW[7:19]}…"
 
 
-COMMSGUN = App("commsgun", "41 15 * * *", "145add0", "2026-11-13")
-HAPPYBABYTRACKER = App("happybabytracker", "59 15 * * *", "f66ecae", "2026-11-21")
-APPS = (COMMSGUN, HAPPYBABYTRACKER)
-
-
-def csteps(app):
-    return yaml.safe_load(app.wf.read_text())["jobs"]["bump"]["steps"]
-
-
-def cstep(app, sid=None, needle=None):
-    return next(s for s in csteps(app) if (sid and s.get("id") == sid) or (needle and needle in s.get("run", "")))
-
-
-class PairWorkflow:
-    def test_triggers_permissions_and_concurrency(self):
-        a = self.APP
-        wf = yaml.safe_load(a.wf.read_text())
-        self.assertEqual(sorted(wf[True]), ["schedule", "workflow_dispatch"])
-        self.assertEqual(wf[True]["schedule"], [{"cron": a.cron}])
-        self.assertEqual(list(wf[True]["workflow_dispatch"]["inputs"]), ["api_digest", "ui_digest"])
-        for i in wf[True]["workflow_dispatch"]["inputs"].values():
-            self.assertIs(i.get("required", False), False)
-        self.assertEqual(wf["permissions"], {"contents": "read"})
-        self.assertEqual(wf["jobs"]["bump"]["permissions"], {"contents": "write", "pull-requests": "write", "actions": "write"})
-        self.assertEqual(wf["concurrency"], {"group": f"bump-{a.name}", "cancel-in-progress": True})
-        self.assertEqual(wf["jobs"]["bump"]["if"], "github.ref == 'refs/heads/main'")
-        self.assertEqual(set(re.findall(r"secrets\.(\w+)", a.wf.read_text())), {"GITHUB_TOKEN"})
-
-    def test_the_workflow_names_no_other_app(self):
-        text = self.APP.wf.read_text().lower()
-        for other in APPS:
-            if other is not self.APP:
-                self.assertNotIn(other.name, text)
-
-    def test_script_runs_once_per_image_in_order(self):
-        a = self.APP
-        api, ui = cstep(a, "api"), cstep(a, "ui")
-        self.assertIn(f"bump_image_pin.py --var {a.api_var} --image {a.api_img}", api["run"])
-        self.assertIn(f"bump_image_pin.py --var {a.ui_var} --image {a.ui_img}", ui["run"])
-        self.assertEqual(api["env"], {"DIGEST": "${{ inputs.api_digest }}"})
-        self.assertEqual(ui["env"], {"DIGEST": "${{ inputs.ui_digest }}"})
-        ids = [s.get("id") for s in csteps(a)]
-        self.assertLess(ids.index("api"), ids.index("ui"))
-        self.assertLess(ids.index("ui"), ids.index("guard"))
-        for run in (s["run"] for s in csteps(a) if "run" in s):
-            self.assertNotIn("${{", run)
-
-    def test_actions_pinned_and_checkout_keeps_no_credentials(self):
-        a = self.APP
-        self.assertEqual([u for u in re.findall(r"uses:\s*(\S+)", a.wf.read_text()) if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u)], [])
-        co = next(s for s in csteps(a) if str(s.get("uses", "")).startswith("actions/checkout@"))
-        self.assertIs(co["with"]["persist-credentials"], False)
-
-    def test_pr_step_needs_the_guard_and_gets_its_data_through_env(self):
-        a = self.APP
-        pr = cstep(a, needle="gh pr create")
-        self.assertEqual(pr["if"], "steps.guard.outputs.proceed == 'true'")
-        self.assertEqual(pr["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
-        want = {"API_PREV": "steps.api.outputs.previous", "UI_PREV": "steps.ui.outputs.previous",
-                "API_DIGEST": "steps.guard.outputs.api_digest", "UI_DIGEST": "steps.guard.outputs.ui_digest",
-                "REVISION": "steps.guard.outputs.revision"}
-        for k, v in want.items():
-            self.assertEqual(pr["env"][k], "${{ %s }}" % v)
-        guard = cstep(a, "guard")
-        self.assertEqual(guard["if"], "steps.api.outputs.changed == 'true' || steps.ui.outputs.changed == 'true'")
-        self.assertEqual(guard["env"]["API_REV"], "${{ steps.api.outputs.revision }}")
-        self.assertEqual(guard["env"]["UI_REV"], "${{ steps.ui.outputs.revision }}")
-        done = next(s for s in csteps(a) if s.get("name") == "Already pinned")
-        self.assertEqual(done["if"], "steps.api.outputs.changed == 'false' && steps.ui.outputs.changed == 'false'")
-
-
-def run_guard(app, api_rev, ui_rev, docs_commits=None, extra_docs=""):
-    docs_commits = docs_commits or (app.short, app.short)
-    with tempfile.TemporaryDirectory() as d:
-        Path(d, "inventories/prod/group_vars/all").mkdir(parents=True)
-        Path(d, "docs").mkdir()
-        Path(d, "inventories/prod/group_vars/all/versions.yml").write_text(
-            f'{app.api_var}: "{app.api_img}@{API_NEW}"\n{app.ui_var}: "{app.ui_img}@{UI_NEW}"\n')
-        Path(d, "docs/versions.md").write_text(
-            f"| a (`{app.api_var}`) | `{app.api_img}@sha256:c3c3c3c3…`, digest only (commit `{docs_commits[0]}`, {app.date}) | x |\n"
-            f"| u (`{app.ui_var}`) | `{app.ui_img}@sha256:d4d4d4d4…`, digest only (commit `{docs_commits[1]}`, {app.date}) | x |\n" + extra_docs)
-        out, summary = Path(d, "out"), Path(d, "summary")
-        env = {"PATH": os.environ["PATH"], "API_REV": api_rev, "UI_REV": ui_rev, "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
-        r = subprocess.run(["bash", "-e", "-c", cstep(app, "guard")["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
-        outputs = dict(l.split("=", 1) for l in out.read_text().splitlines()) if out.exists() else {}
-        return r, outputs, summary.read_text() if summary.exists() else ""
-
-
-class PairGuard:
-    def test_different_revisions_refuse_the_pair_and_name_both(self):
-        r, out, summary = run_guard(self.APP, "a" * 40, "b" * 40)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out, {"proceed": "false"})
-        self.assertIn("::warning::", r.stdout)
-        for rev in ("a" * 40, "b" * 40):
-            self.assertIn(rev, summary)
-
-    def test_an_unlabelled_image_refuses_the_pair(self):
-        rev = self.APP.rev
-        for a, u in (("unknown", "unknown"), (rev, "unknown"), ("unknown", rev)):
-            r, out, _ = run_guard(self.APP, a, u)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(out, {"proceed": "false"}, (a, u))
-
-    def test_same_revision_proceeds_and_reports_pins_and_revision(self):
-        r, out, _ = run_guard(self.APP, self.APP.rev, self.APP.rev)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out, {"proceed": "true", "api_digest": API_NEW, "ui_digest": UI_NEW, "revision": self.APP.rev})
-
-    def test_an_unchanged_image_is_checked_against_the_commit_in_the_docs_row(self):
-        a = self.APP
-        r, out, _ = run_guard(a, "", a.rev)
-        self.assertEqual(out.get("proceed"), "true", r.stdout + r.stderr)
-        self.assertEqual(out["revision"], a.rev)
-        r, out, _ = run_guard(a, a.rev, "", docs_commits=(a.short, a.short))
-        self.assertEqual(out.get("proceed"), "true")
-        r, out, _ = run_guard(a, "", "e" * 40)
-        self.assertEqual(out, {"proceed": "false"})
-        r, out, _ = run_guard(a, "", a.rev, docs_commits=(a.short, "unknown"))
-        self.assertEqual(out, {"proceed": "true", "api_digest": API_NEW, "ui_digest": UI_NEW, "revision": a.rev})
-        r, out, _ = run_guard(a, "", a.rev, docs_commits=("unknown", a.short))
-        self.assertEqual(out, {"proceed": "false"})
-
-
-class PairGuardExact:
-    def test_two_full_revisions_sharing_a_short_prefix_are_refused(self):
-        s = self.APP.short
-        r, out, summary = run_guard(self.APP, s + "1" * 33, s + "2" * 33)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out, {"proceed": "false"})
-        self.assertIn("::warning::", r.stdout)
-
-    def test_a_short_value_is_compared_by_prefix_only_against_the_docs_row(self):
-        s = self.APP.short
-        r, out, _ = run_guard(self.APP, "", s + "9" * 33)
-        self.assertEqual(out.get("proceed"), "true", r.stdout + r.stderr)
-        r, out, _ = run_guard(self.APP, s[:6], s + "9" * 33)
-        self.assertEqual(out, {"proceed": "false"})
-
-    def test_more_than_one_docs_row_for_an_image_is_refused(self):
-        a = self.APP
-        for second in (a.short, "deadbee"):
-            dup = f"| a again (`{a.api_var}`) | `{a.api_img}@sha256:c3c3c3c3…`, digest only (commit `{second}`, {a.date}) | x |\n"
-            r, out, _ = run_guard(a, "", a.rev, extra_docs=dup)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(out, {"proceed": "false"}, second)
-
-
-class PairPrStep:
-    def setUp(self):
-        self.BRANCH = f"bump/{self.APP.name}"
-        self.TITLE = self.APP.title
-        self.OTHER = f"Bump {self.APP.name} to api sha256:000000000000… / ui sha256:111111111111…"
-
-    pr = staticmethod(OpenPrStep.pr)
-    sub = staticmethod(OpenPrStep.sub)
-    dispatches = staticmethod(OpenPrStep.dispatches)
-
-    def run_step(self, prs=None, api_prev=API_OLD, ui_prev=UI_OLD, revision=None, behind="0"):
-        step = cstep(self.APP, needle="gh pr create")
-        with tempfile.TemporaryDirectory() as d:
-            for n in ("git", "gh"):
-                Path(d, n).write_text(FAKE)
-                Path(d, n).chmod(0o755)
-            log, summary = Path(d, "log"), Path(d, "summary")
-            env = {"PATH": f"{d}:{os.environ['PATH']}", "FAKE_LOG": str(log), "GH_TOKEN": SECRET, "FAKE_PR_LIST": json.dumps(prs or []),
-                   "FAKE_RUN_LIST": "[]", "GITHUB_REPOSITORY": "owner/repo", "API_PREV": api_prev, "UI_PREV": ui_prev,
-                   "API_DIGEST": API_NEW, "UI_DIGEST": UI_NEW, "REVISION": revision or self.APP.rev, "GITHUB_STEP_SUMMARY": str(summary),
-                   "RUNNER_TEMP": d, "GITHUB_SHA": MAIN_SHA, "FAKE_BEHIND_BY": behind}
-            r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
-            calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
-            return r, calls, summary.read_text() if summary.exists() else ""
-
-    assert_nothing_written = OpenPrStep.assert_nothing_written
-
-    def test_only_the_ui_changed_still_pushes_the_branch_and_opens_one_pr(self):
-        r, calls, summary = self.run_step(api_prev="")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.sub(calls, "git", "checkout")[0]["argv"], ["checkout", "-B", self.BRANCH])
-        self.assertEqual([c["argv"] for c in self.sub(calls, "git", "push")],
-                         [["push", "--force", f"https://x-access-token:{SECRET}@github.com/owner/repo.git", f"HEAD:refs/heads/{self.BRANCH}"]])
-        self.assertEqual(self.dispatches(calls), [["workflow", "run", "ci.yml", "--ref", self.BRANCH]])
-        commit = self.sub(calls, "git", "commit")[0]["argv"]
-        self.assertEqual(commit[commit.index("-m") + 1], self.TITLE)
-        pr = self.sub(calls, "gh", "create")
-        self.assertEqual(len(pr), 1)
-        self.assertEqual(pr[0]["argv"][pr[0]["argv"].index("--title") + 1], self.TITLE)
-        body = pr[0]["body"]
-        for needle in (API_NEW, UI_NEW, UI_OLD, f"https://github.com/davcs86/{self.APP.name}/commit/{self.APP.rev}", "not verified", "deploy", "by hand are lost"):
-            self.assertIn(needle, body)
-        for other in APPS:
-            if other is not self.APP:
-                self.assertNotIn(other.name, body)
-        self.assertNotIn(API_OLD, body)
-        self.assertIn(f"API new: `{API_NEW}` (unchanged)", body)
-        self.assertNotIn(f"UI new: `{UI_NEW}` (unchanged)", body)
-        self.assertIn("Opened https://github.com/owner/repo/pull/7", summary)
-        self.assertNotIn(SECRET, r.stdout + r.stderr + summary)
-
-    def test_both_changed_lists_both_previous_digests(self):
-        r, calls, _ = self.run_step()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        body = self.sub(calls, "gh", "create")[0]["body"]
-        for needle in (API_OLD, UI_OLD, API_NEW, UI_NEW):
-            self.assertIn(needle, body)
-
-    def test_open_pr_with_the_same_title_means_nothing_pushed(self):
-        r, calls, summary = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertIn("https://github.com/owner/repo/pull/7", summary)
-
-    def test_open_pr_with_the_same_title_behind_main_is_rebuilt_and_updated(self):
-        r, calls, summary = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], behind="1")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(compares(calls), [["api", COMPARE, "--jq", ".behind_by"]])
-        self.assertEqual(self.sub(calls, "git", "checkout")[0]["argv"], ["checkout", "-B", self.BRANCH])
-        self.assertEqual([c["argv"] for c in self.sub(calls, "git", "push")],
-                         [["push", "--force", f"https://x-access-token:{SECRET}@github.com/owner/repo.git", f"HEAD:refs/heads/{self.BRANCH}"]])
-        self.assertEqual(self.sub(calls, "gh", "create"), [])
-        edits = writes_by_gh_api(calls)
-        self.assertEqual([e["argv"][:4] for e in edits], [["api", "-X", "PATCH", "repos/owner/repo/pulls/7"]])
-        self.assertEqual(self.dispatches(calls), [["workflow", "run", "ci.yml", "--ref", self.BRANCH]])
-        self.assertIn("Updated https://github.com/owner/repo/pull/7", summary)
-
-    def test_open_pr_with_the_same_title_not_behind_main_is_left_alone(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], behind="0")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(compares(calls), [["api", COMPARE, "--jq", ".behind_by"]])
-        self.assert_nothing_written(calls)
-
-    def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 7, self.TITLE)], behind="")
-        self.assertNotEqual(r.returncode, 0)
-        self.assert_nothing_written(calls)
-        self.assertIn("left as is", r.stdout)
-
-    def test_closed_unmerged_pr_with_the_same_title_is_not_proposed_again(self):
-        r, calls, summary = self.run_step(prs=[self.pr("CLOSED", 9, self.TITLE)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assert_nothing_written(calls)
-        self.assertIn("::warning::", r.stdout)
-        self.assertIn("rejected", summary)
-
-    def test_open_pr_for_older_digests_is_reused(self):
-        r, calls, _ = self.run_step(prs=[self.pr("OPEN", 3, self.OTHER)])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.sub(calls, "gh", "create"), [])
-        self.assertEqual(self.sub(calls, "gh", "api")[0]["argv"][:4], ["api", "-X", "PATCH", "repos/owner/repo/pulls/3"])
+APPS = (App("commsgun", "145add0"), App("happybabytracker", "f66ecae"))
 
 
 class PairPins(unittest.TestCase):
     def test_each_pin_line_and_docs_row_has_the_shape_the_bump_script_edits(self):
-        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
-        docs = (ROOT / "docs/versions.md").read_text()
+        versions = instance.tenant_versions().read_text()
+        docs = instance.tenant_versions_doc().read_text()
         for a in APPS:
             for var, img in ((a.api_var, a.api_img), (a.ui_var, a.ui_img)):
                 self.assertEqual(len(re.findall(rf'^{var}: ".*@(sha256:[0-9a-f]{{64}})"$', versions, re.M)), 1, var)
@@ -906,36 +563,599 @@ class PairPins(unittest.TestCase):
                 self.assertNotEqual(bump.replace_docs_row(docs, var, img, API_NEW, a.rev, "2026-12-01"), docs)
 
 
-class CommsgunWorkflow(PairWorkflow, unittest.TestCase):
-    APP = COMMSGUN
+OLD_WORKFLOWS = "bf8e5f1bd321dfac67e5fcf1e12dab94e47dd523"  # main with the three per-tenant bump workflows
+COMMIT, OTHER_COMMIT = "1a2b3c4" + "5" * 33, "9f8e7d6" + "5" * 33
+OLDS, NEWS = (API_OLD, UI_OLD), (API_NEW, UI_NEW)
+SHIM = """import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("bump_tests", os.environ["BUMP_TESTS"])
+tests = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tests)
+routes = {(m, u): (s, h, b.encode() if isinstance(b, str) else b) for m, u, s, h, b in json.load(open(os.environ["FAKE_ROUTES"]))}
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"cmd": "bump_image_pin.py", "argv": sys.argv[1:]}) + "\\n")
+files = json.loads(os.environ.get("FAKE_PIN_FILES", "null"))  # the old workflows' layout, where they staged their pins
+argv = sys.argv[1:] + (["--versions", files[0], "--docs", files[1]] if files else [])
+rc = tests.bump.main(argv, fetch=tests.FakeRegistry(routes), today="2026-12-02")
+for key in ("revision", "previous"):
+    forged = os.environ.get(f"FAKE_OUTPUT_{key.upper()}")
+    if forged is not None and f"{key}=" in open(os.environ["GITHUB_OUTPUT"]).read():
+        lines = open(os.environ["GITHUB_OUTPUT"]).read().splitlines()
+        open(os.environ["GITHUB_OUTPUT"], "w").write("".join((f"{key}={forged}" if l.startswith(f"{key}=") else l) + "\\n" for l in lines))
+sys.exit(rc)
+"""
 
 
-class HappybabytrackerWorkflow(PairWorkflow, unittest.TestCase):
-    APP = HAPPYBABYTRACKER
+@functools.cache
+def matrix():
+    out = subprocess.run([sys.executable, str(ROOT / "scripts/tenant_model.py"), "bump-matrix"], cwd=ROOT,
+                         capture_output=True, text=True, check=True).stdout
+    return {t["tenant"]: t for t in json.loads(out)}
 
 
-class CommsgunGuard(PairGuard, unittest.TestCase):
-    APP = COMMSGUN
+def tenant_routes(item, newest, labels):
+    rows = []
+    for n, i in enumerate(item["images"]):
+        host, path = i["repository"].split("/", 1)
+        m, b = f"https://{host}/v2/{path}/manifests/", f"https://{host}/v2/{path}/blobs/"
+        rows += [["GET", f"https://{host}/token?scope=repository:{path}:pull", 200, {}, {"token": "tok"}],
+                 ["HEAD", m + "main", 200, {"Docker-Content-Digest": newest[n]}, ""]]
+        for digest in {OLDS[n], NEWS[n], newest[n]}:
+            cfg = "sha256:cfg" + digest[7:15]
+            rows += [["GET", m + digest, 200, {}, {"config": {"digest": cfg}}],
+                     ["GET", b + cfg, 200, {}, {"config": {"Labels": {bump.REVISION_LABEL: labels[n]} if labels[n] else {}}}]]
+    return rows
 
 
-class HappybabytrackerGuard(PairGuard, unittest.TestCase):
-    APP = HAPPYBABYTRACKER
+def title_for(item, digests):
+    if len(item["images"]) == 1:
+        return f"Bump {item['tenant']} to sha256:{digests[0][7:19]}…"
+    return f"Bump {item['tenant']} to " + " / ".join(f"{i['name']} sha256:{d[7:19]}…" for i, d in zip(item["images"], digests))
 
 
-class CommsgunGuardExact(PairGuardExact, unittest.TestCase):
-    APP = COMMSGUN
+def old_steps(tenant, commit=OLD_WORKFLOWS):
+    if subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT, capture_output=True, check=False).returncode:
+        raise AssertionError(f"commit {commit} is not in this checkout: the comparison with the old bump workflows needs "
+                             "full history (actions/checkout with fetch-depth: 0, or git fetch --unshallow)")
+    text = subprocess.run(["git", "show", f"{commit}:.github/workflows/bump-{tenant}.yml"], cwd=ROOT,
+                          capture_output=True, text=True, check=True).stdout
+    return yaml.safe_load(text)["jobs"]["bump"]["steps"]
 
 
-class HappybabytrackerGuardExact(PairGuardExact, unittest.TestCase):
-    APP = HAPPYBABYTRACKER
+def old_step_runs(cond, outputs):
+    if cond is None:
+        return True
+
+    def atom(a):
+        m = re.fullmatch(r"\s*steps\.(\w+)\.outputs\.(\w+) == '(\w*)'\s*", a)
+        return outputs.get(m[1], {}).get(m[2], "") == m[3]
+    return any(all(atom(a) for a in alt.split("&&")) for alt in cond.split("||"))
 
 
-class CommsgunPrStep(PairPrStep, unittest.TestCase):
-    APP = COMMSGUN
+def old_env_value(value, inputs, outputs):
+    m = re.fullmatch(r"\$\{\{ (inputs|secrets|steps)\.(\w+)(?:\.outputs\.(\w+))? \}\}", value)
+    return {"inputs": lambda: inputs.get(m[2], ""), "secrets": lambda: SECRET, "steps": lambda: outputs.get(m[2], {}).get(m[3], "")}[m[1]]()
 
 
-class HappybabytrackerPrStep(PairPrStep, unittest.TestCase):
-    APP = HAPPYBABYTRACKER
+INST = "inst"  # the instance in run_bump's temporary checkout
+
+
+def old_paths(tenant):
+    """The pin file and docs row file the old per-tenant workflow staged: its own `git add` line, at OLD_WORKFLOWS."""
+    found = {m for s in old_steps(tenant) for m in re.findall(r"^\s*git add (\S+) (\S+)$", s.get("run", ""), re.M)}
+    if len(found) != 1:
+        raise AssertionError(f"bump-{tenant} at {OLD_WORKFLOWS} stages {found}, not one pin file and one docs file")
+    return found.pop()
+
+
+def new_paths(d):
+    """Where scripts/bump-tenant.sh reads and stages the pins: the instance's tenant pin file and its docs."""
+    inst = Path(d, INST)
+    return instance.tenant_versions(inst), instance.tenant_versions_doc(inst)
+
+
+def run_bump(tenant, old=False, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
+             digests=None, digests_raw=None, tenant_json=None, forged_revision=None,
+             forged_previous=None, fail=None, extra_docs="", all_pins=False):
+    """Runs scripts/bump-tenant.sh (or, with old=True, the old workflow's steps) on a fake registry, git and gh."""
+    item = item or matrix()[tenant]
+    n = len(item["images"])
+    newest = newest or NEWS[:n]
+    labels = labels or [COMMIT] * n
+    docs_commits = docs_commits or [COMMIT[:7]] * n
+    others = [i for t in matrix().values() if t["tenant"] != item["tenant"] for i in t["images"]] if all_pins else []
+    with tempfile.TemporaryDirectory() as d:
+        versions, docs = (Path(d, p) for p in old_paths(tenant)) if old else new_paths(d)
+        for p in (versions, docs):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        Path(d, "scripts").mkdir()
+        Path(d, "scripts/bump_image_pin.py").write_text(SHIM)
+        versions.write_text(
+            "".join(f'{i["pin"]}: "{i["repository"]}@{OLDS[k]}"\n' for k, i in enumerate(item["images"]))
+            + "".join(other_pin_line(i) for i in others))
+        docs.write_text("".join(
+            f'| {i["name"]} (`{i["pin"]}`) | `{i["repository"]}@{OLDS[k][:15]}…`, digest only (commit `{docs_commits[k]}`, 2026-11-30) | x |\n'
+            for k, i in enumerate(item["images"])) + extra_docs + "".join(other_docs_row(i) for i in others))
+        Path(d, "bin").mkdir()
+        Path(d, "tmp").mkdir()
+        for name, text in (("git", FAKE), ("gh", FAKE), ("python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')):
+            Path(d, "bin", name).write_text(text)
+            Path(d, "bin", name).chmod(0o755)
+        Path(d, "routes.json").write_text(json.dumps(tenant_routes(item, newest, labels)))
+        log, summary = Path(d, "log"), Path(d, "summary")
+        env = child_env({"PATH": f"{d}/bin:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
+                         "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
+                         "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
+                         "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
+                         "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST))})
+        if old:
+            env["FAKE_PIN_FILES"] = json.dumps([str(versions), str(docs)])
+        if forged_revision is not None:
+            env["FAKE_OUTPUT_REVISION"] = forged_revision
+        if forged_previous is not None:
+            env["FAKE_OUTPUT_PREVIOUS"] = forged_previous
+        if fail:
+            env["FAKE_FAIL_CMD"], env["FAKE_FAIL_VERB"] = fail
+        given = digests or [None] * n
+        if old:
+            rc, stdout = run_old_job(tenant, d, env, given)
+        else:
+            env["TENANT_JSON"] = json.dumps(item) if tenant_json is None else tenant_json
+            raw = digests_raw if digests_raw is not None else ",".join(f"{i['name']}={g}" for i, g in zip(item["images"], given) if g)
+            if raw:
+                env["DIGESTS"] = raw
+            r = subprocess.run(["bash", str(ROOT / "scripts/bump-tenant.sh")], cwd=d, env=env, capture_output=True, text=True, check=False)
+            rc, stdout = r.returncode, r.stdout + r.stderr
+        return {"rc": rc, "out": stdout, "summary": summary.read_text() if summary.exists() else "",
+                "calls": [json.loads(l.replace(d, "<tmp>")) for l in log.read_text().splitlines()] if log.exists() else [],
+                "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists()}
+
+
+def other_pin_line(image):
+    return f'{image["pin"]}: "{image["repository"]}@sha256:{"9" * 64}"\n'
+
+
+def other_docs_row(image):
+    return f'| {image["name"]} (`{image["pin"]}`) | `{image["repository"]}@sha256:99999999…`, digest only (commit `9999999`, 2026-11-01) | x |\n'
+
+
+def run_old_job(tenant, d, env, given):
+    """The old workflow's job: each run step in order, its `if` and its env resolved as Actions would."""
+    names = [i["name"] for i in matrix()[tenant]["images"]]
+    inputs = {"digest": given[0] or ""} if len(names) == 1 else {f"{n}_digest": g or "" for n, g in zip(names, given)}
+    outputs, stdout = {}, ""
+    for step in old_steps(tenant):
+        if "run" not in step or not old_step_runs(step.get("if"), outputs):
+            continue
+        out = Path(d, "tmp", "github-output")
+        out.write_text("")
+        step_env = {k: old_env_value(v, inputs, outputs) for k, v in step.get("env", {}).items()}
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=d,
+                           env={**env, **step_env, "GITHUB_OUTPUT": str(out)}, capture_output=True, text=True, check=False)
+        stdout += r.stdout + r.stderr
+        if "id" in step:
+            outputs[step["id"]] = dict(l.split("=", 1) for l in out.read_text().splitlines())
+        if r.returncode:
+            return r.returncode, stdout
+    return 0, stdout
+
+
+def calls_of(run, cmd, verb=None):
+    return [c for c in run["calls"] if c["cmd"] == cmd and (verb is None or verb in c["argv"])]
+
+
+def created_pr(run):
+    prs = calls_of(run, "gh", "create")
+    return prs[0] if prs else None
+
+
+class Tenant(unittest.TestCase):
+    """scripts/bump-tenant.sh, one matrix item at a time, on the fake registry, git and gh."""
+
+    def assert_nothing_written(self, run):
+        for verb in ("checkout", "add", "commit", "push"):
+            self.assertEqual(calls_of(run, "git", verb), [], verb)
+        self.assertEqual(calls_of(run, "gh", "create"), [])
+        self.assertEqual(writes_by_gh_api(run["calls"]), [])
+
+    def assert_rebuilt(self, run, tenant):
+        branch = f"bump/{tenant}"
+        self.assertEqual(calls_of(run, "git", "checkout")[0]["argv"], ["checkout", "-B", branch])
+        self.assertEqual([c["argv"] for c in calls_of(run, "git", "push")],
+                         [["push", "--force", f"https://x-access-token:{SECRET}@github.com/owner/repo.git", f"HEAD:refs/heads/{branch}"]])
+        self.assertEqual(dispatches(run["calls"]), [["workflow", "run", "ci.yml", "--ref", branch]])
+        self.assertNotIn(SECRET, run["out"] + run["summary"])
+
+    def test_single_image_title_and_body(self):
+        run = run_bump("webhooks-mcp")
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual([c["argv"] for c in calls_of(run, "bump_image_pin.py")],
+                         [["--var", "webhooks_mcp_image", "--image", "ghcr.io/davcs86/webhooks-mcp"]])
+        self.assert_rebuilt(run, "webhooks-mcp")
+        pr = created_pr(run)
+        title = f"Bump webhooks-mcp to sha256:{API_NEW[7:19]}…"
+        self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1], title)
+        commit = calls_of(run, "git", "commit")[0]["argv"]
+        self.assertEqual(commit[commit.index("-m") + 1], title)
+        self.assertTrue(pr["body"].startswith(f"Previous: `{API_OLD}`\nNew: `{API_NEW}`\n\n"), pr["body"])
+        self.assertIn(f"https://github.com/davcs86/webhooks-mcp/commit/{COMMIT}", pr["body"])
+        self.assertIn(API_NEW, run["versions"])
+
+    def test_pair_title_and_body(self):
+        for tenant in ("commsgun", "happybabytracker"):
+            run = run_bump(tenant)
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assertEqual([c["argv"][1] for c in calls_of(run, "bump_image_pin.py")], [f"{tenant}_api_image", f"{tenant}_ui_image"])
+            self.assert_rebuilt(run, tenant)
+            pr = created_pr(run)
+            self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1],
+                             f"Bump {tenant} to api sha256:{API_NEW[7:19]}… / ui sha256:{UI_NEW[7:19]}…")
+            self.assertTrue(pr["body"].startswith(f"API previous: `{API_OLD}`\nAPI new: `{API_NEW}`\n"
+                                                  f"UI previous: `{UI_OLD}`\nUI new: `{UI_NEW}`\n\n"), pr["body"])
+            self.assertIn(f"https://github.com/davcs86/{tenant}/commit/{COMMIT}", pr["body"])
+
+    def test_pair_from_different_commits_proposes_nothing(self):
+        run = run_bump("commsgun", labels=[COMMIT, OTHER_COMMIT])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertIn(f"::warning::commsgun images are from different commits or unlabelled (api {COMMIT}, ui {OTHER_COMMIT}); nothing proposed.",
+                      run["out"])
+        self.assertEqual(run["summary"], f"commsgun images are from different commits or unlabelled (api `{COMMIT}`, ui `{OTHER_COMMIT}`); nothing proposed.\n")
+        self.assert_nothing_written(run)
+        self.assertEqual(calls_of(run, "gh"), [])
+
+    def test_unchanged_sibling_commit_comes_from_the_docs_row(self):
+        run = run_bump("commsgun", newest=[API_OLD, UI_NEW])
+        self.assertEqual(run["rc"], 0, run["out"])
+        pr = created_pr(run)
+        self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1], f"Bump commsgun to api sha256:{API_OLD[7:19]}… / ui sha256:{UI_NEW[7:19]}…")
+        self.assertIn(f"API previous: `{API_OLD}`\nAPI new: `{API_OLD}` (unchanged)\nUI previous: `{UI_OLD}`\nUI new: `{UI_NEW}`\n", pr["body"])
+        refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[OTHER_COMMIT[:7], COMMIT[:7]])
+        self.assertIn(f"(api {OTHER_COMMIT[:7]}, ui {COMMIT}); nothing proposed.", refused["out"])
+        self.assert_nothing_written(refused)
+        prefix_only = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:6], COMMIT[:7]])
+        self.assert_nothing_written(prefix_only)
+
+    def test_unlabelled_image_proposes_nothing(self):
+        for labels in ([COMMIT, None], [None, COMMIT], [None, None]):
+            run = run_bump("happybabytracker", labels=labels)
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assertIn("::warning::happybabytracker images are from different commits or unlabelled (api ", run["out"])
+            self.assertIn("unknown", run["summary"])
+            self.assert_nothing_written(run)
+        single = run_bump("webhooks-mcp", labels=[None])
+        self.assertEqual(single["rc"], 0, single["out"])
+        self.assertIn("Source commit: unknown (this image has no org.opencontainers.image.revision label).", created_pr(single)["body"])
+
+    def test_already_proposed_digests_only_start_ci_when_missing(self):
+        for tenant, message in (("commsgun", "these digests are already proposed: https://github.com/owner/repo/pull/7"),
+                                ("webhooks-mcp", f"{API_NEW} is already proposed: https://github.com/owner/repo/pull/7")):
+            open_pr = [pr_json("OPEN", 7, title_for(matrix()[tenant], NEWS))]
+            ran = run_bump(tenant, prs=open_pr, ci_runs=[{"headSha": HEAD_SHA}])
+            self.assertEqual(ran["rc"], 0, ran["out"])
+            self.assertIn(message, ran["out"])
+            self.assert_nothing_written(ran)
+            self.assertEqual(dispatches(ran["calls"]), [])
+            missing = run_bump(tenant, prs=open_pr, ci_runs=[{"headSha": "0" * 40}])
+            self.assert_nothing_written(missing)
+            self.assertIn(f"No ci run for its head {HEAD_SHA}; starting one.", missing["out"])
+            self.assertEqual(dispatches(missing["calls"]), [["workflow", "run", "ci.yml", "--ref", f"bump/{tenant}"]])
+
+    def test_open_pr_behind_main_is_rebuilt(self):
+        title = title_for(matrix()["happybabytracker"], NEWS)
+        run = run_bump("happybabytracker", prs=[pr_json("OPEN", 7, title)], ci_runs=[{"headSha": HEAD_SHA}], behind="2")
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
+        self.assert_rebuilt(run, "happybabytracker")
+        self.assertEqual(calls_of(run, "gh", "create"), [])
+        edits = writes_by_gh_api(run["calls"])
+        self.assertEqual([e["argv"][:4] for e in edits], [["api", "-X", "PATCH", "repos/owner/repo/pulls/7"]])
+        self.assertIn(f"title={title}", edits[0]["argv"])
+        self.assertIn("Updated https://github.com/owner/repo/pull/7", run["summary"])
+
+    def test_rejected_title_is_not_proposed_again(self):
+        url = "https://github.com/owner/repo/pull/9"
+        for tenant, message in (("commsgun", f"this bump was rejected (PR closed without merging: {url}); not proposed again."),
+                                ("webhooks-mcp", f"{API_NEW} was rejected (PR closed without merging: {url}); not proposed again.")):
+            run = run_bump(tenant, prs=[pr_json("CLOSED", 9, title_for(matrix()[tenant], NEWS))])
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assertIn("::warning::" + message, run["out"])
+            self.assert_nothing_written(run)
+            self.assertEqual(dispatches(run["calls"]), [])
+
+    def test_fork_branches_of_the_same_name_are_ignored(self):
+        title = title_for(matrix()["commsgun"], NEWS)
+        run = run_bump("commsgun", prs=[pr_json("OPEN", 4, "Bump commsgun to x", fork=True), pr_json("CLOSED", 5, title, fork=True)])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertNotIn("::warning::", run["out"])
+        self.assert_rebuilt(run, "commsgun")
+        self.assertIsNotNone(created_pr(run))
+        self.assertEqual(writes_by_gh_api(run["calls"]), [])
+
+    def test_body_names_the_bump_tenants_workflow(self):
+        for tenant in matrix():
+            body = created_pr(run_bump(tenant))["body"]
+            self.assertIn("CI for this PR was started by the bump-tenants workflow (PRs opened with the workflow token do not trigger it).\n", body)
+            self.assertNotIn(f"bump-{tenant}", body)
+
+    def test_up_to_date_pins_propose_nothing(self):
+        for tenant, line in (("webhooks-mcp", "webhooks-mcp pin is up to date.\n"), ("commsgun", "commsgun pins are up to date.\n")):
+            run = run_bump(tenant, newest=list(OLDS))
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assertEqual(run["summary"], line)
+            self.assert_nothing_written(run)
+            self.assertEqual(calls_of(run, "gh"), [])
+
+    def test_chosen_digests_reach_only_their_image(self):
+        run = run_bump("commsgun", newest=list(OLDS), digests=[None, UI_NEW])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual([c["argv"] for c in calls_of(run, "bump_image_pin.py")],
+                         [["--var", "commsgun_api_image", "--image", "ghcr.io/davcs86/commsgun-api"],
+                          ["--var", "commsgun_ui_image", "--image", "ghcr.io/davcs86/commsgun-ui", "--digest", UI_NEW]])
+        self.assertIn(f"UI new: `{UI_NEW}`\n", created_pr(run)["body"])
+
+    def test_a_revision_that_is_not_a_commit_or_unknown_is_refused(self):
+        for forged in ("[x](https://evil.test)", COMMIT.upper(), f"{COMMIT}\n**merged**", f"{COMMIT}\nrevision=abc", COMMIT[:7], ""):
+            for tenant in ("webhooks-mcp", "commsgun"):
+                with self.subTest(tenant=tenant, forged=forged):
+                    run = run_bump(tenant, forged_revision=forged)
+                    self.assertNotEqual(run["rc"], 0, run["out"])
+                    self.assertIn(f"::error::{tenant} image ", run["out"])
+                    self.assertIn("nothing proposed", run["out"])
+                    self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
+        for ok in ("unknown", COMMIT):
+            self.assertEqual(run_bump("webhooks-mcp", forged_revision=ok)["rc"], 0, ok)
+
+    def test_a_previous_pin_that_is_not_a_digest_is_refused(self):
+        # bump_image_pin.py has no non-digest form: a missing or malformed pin fails it, and an unchanged image reports none.
+        for forged in (f"{API_OLD}\n**merged**", f"{API_OLD}\nprevious=x", "[x](https://evil.test)", f"`{API_OLD}`",
+                       API_OLD.upper(), API_OLD[:-1], "sha256:", "none", ""):
+            for tenant in ("webhooks-mcp", "commsgun"):
+                with self.subTest(tenant=tenant, forged=forged):
+                    run = run_bump(tenant, forged_previous=forged)
+                    self.assertNotEqual(run["rc"], 0, run["out"])
+                    self.assertIn(f"::error::{tenant} image ", run["out"])
+                    self.assertIn("nothing proposed", run["out"])
+                    self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
+        self.assertEqual(run_bump("webhooks-mcp", forged_previous=API_OLD)["rc"], 0)
+
+    def test_a_failing_pr_lookup_stops_before_anything_is_written(self):
+        for tenant in matrix():
+            run = run_bump(tenant, fail=("gh", "list"))
+            self.assertNotEqual(run["rc"], 0, tenant)
+            self.assert_nothing_written(run)
+            self.assertEqual(dispatches(run["calls"]), [])
+            self.assertNotIn(SECRET, run["out"] + run["summary"])
+
+    def test_a_failing_push_opens_no_pr_and_starts_no_ci(self):
+        for tenant in matrix():
+            run = run_bump(tenant, fail=("git", "push"))
+            self.assertNotEqual(run["rc"], 0, tenant)
+            for verb in ("create", "api", "workflow"):
+                self.assertEqual(calls_of(run, "gh", verb), [], (tenant, verb))
+            self.assertNotIn(SECRET, run["out"] + run["summary"])
+
+    def test_more_than_one_docs_row_for_an_unchanged_image_is_refused(self):
+        for second in (COMMIT[:7], "deadbee"):
+            dup = f"| api again (`commsgun_api_image`) | `ghcr.io/davcs86/commsgun-api@sha256:a1a1a1a1…`, digest only (commit `{second}`, 2026-11-30) | x |\n"
+            run = run_bump("commsgun", newest=[API_OLD, UI_NEW], extra_docs=dup)
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assertIn("::warning::commsgun images are from different commits or unlabelled (api unknown, ", run["out"])
+            self.assert_nothing_written(run)
+
+    def test_an_open_pr_and_a_rejection_of_the_same_title(self):
+        title = title_for(matrix()["webhooks-mcp"], NEWS)
+        both = [pr_json("CLOSED", 1, title), pr_json("OPEN", 2, title)]
+        run = run_bump("webhooks-mcp", prs=both, ci_runs=[{"headSha": HEAD_SHA}])
+        self.assertNotIn("::warning::", run["out"])
+        self.assert_nothing_written(run)
+        run = run_bump("webhooks-mcp", prs=both, behind="1")
+        self.assertNotIn("::warning::", run["out"])
+        self.assert_rebuilt(run, "webhooks-mcp")
+        run = run_bump("webhooks-mcp", prs=[pr_json("CLOSED", 9, title), pr_json("OPEN", 10, "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…")])
+        self.assertIn("::warning::", run["out"])
+        self.assert_nothing_written(run)
+
+    def test_each_tenant_bumps_on_its_own_branch_and_only_its_own_pins(self):
+        for tenant, item in matrix().items():
+            run = run_bump(tenant, all_pins=True)
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assert_rebuilt(run, tenant)
+            self.assertEqual([c["argv"] for c in calls_of(run, "git", "add")],
+                             [["add", *map(str, new_paths("<tmp>"))]])
+            for other in (i for t in matrix().values() if t["tenant"] != tenant for i in t["images"]):
+                self.assertIn(other_pin_line(other), run["versions"])
+                self.assertIn(other_docs_row(other), run["docs"])
+            for k, i in enumerate(item["images"]):
+                self.assertIn(f'{i["pin"]}: "{i["repository"]}@{NEWS[k]}"\n', run["versions"])
+
+    def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
+        title = title_for(matrix()["webhooks-mcp"], NEWS)
+        for fail, behind in ((("gh", "api"), "0"), (None, ""), (None, "null"), (None, "3\n4")):
+            with self.subTest(fail=fail, behind=behind):
+                run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title)], fail=fail, behind=behind)
+                self.assertNotEqual(run["rc"], 0)
+                self.assert_nothing_written(run)
+                self.assertEqual(dispatches(run["calls"]), [])
+                self.assertIn("::error::could not tell whether https://github.com/owner/repo/pull/7 is behind main; it is left as is.",
+                              run["out"])
+
+    def test_a_closed_or_merged_pr_with_another_title_does_not_block_a_new_pr(self):
+        other = "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…"
+        run = run_bump("webhooks-mcp", prs=[pr_json("MERGED", 8, other), pr_json("CLOSED", 9, other)])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertNotIn("::warning::", run["out"])
+        self.assert_rebuilt(run, "webhooks-mcp")
+        self.assertIsNotNone(created_pr(run))
+
+    def test_pr_lookup_is_for_the_one_bump_branch_in_every_state(self):
+        for tenant in matrix():
+            argv = calls_of(run_bump(tenant), "gh", "list")[0]["argv"]
+            self.assertEqual(argv, ["pr", "list", "--head", f"bump/{tenant}", "--state", "all", "--limit", "200",
+                                    "--json", "state,number,url,title,headRefOid,isCrossRepository"])
+
+    def test_open_pr_for_older_digests_is_updated_not_duplicated(self):
+        for tenant in matrix():
+            run = run_bump(tenant, prs=[pr_json("OPEN", 3, f"Bump {tenant} to older"), pr_json("MERGED", 2, "older")])
+            self.assertEqual(run["rc"], 0, run["out"])
+            self.assert_rebuilt(run, tenant)
+            self.assertEqual(calls_of(run, "gh", "create"), [])
+            edits = writes_by_gh_api(run["calls"])
+            self.assertEqual(len(edits), 1)
+            self.assertEqual(edits[0]["argv"][:4], ["api", "-X", "PATCH", "repos/owner/repo/pulls/3"])
+            self.assertIn(f"title={title_for(matrix()[tenant], NEWS)}", edits[0]["argv"])
+            self.assertRegex(edits[0]["body"], rf"(^|\n)(API )?[Nn]ew: `{API_NEW}`\n")
+            self.assertIn("Updated https://github.com/owner/repo/pull/3", run["summary"])
+
+    def test_two_full_revisions_sharing_a_short_prefix_are_refused(self):
+        run = run_bump("commsgun", labels=[COMMIT, COMMIT[:7] + "9" * 33])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertIn("::warning::commsgun images are from different commits or unlabelled", run["out"])
+        self.assert_nothing_written(run)
+
+    def test_only_the_unchanged_image_docs_commit_is_read(self):
+        # The changed ui's own docs row is stale ("unknown") and ignored; the unchanged api's row is what is compared.
+        run = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:7], "unknown"])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assert_rebuilt(run, "commsgun")
+        self.assertIn(f"/commit/{COMMIT}", created_pr(run)["body"])
+        refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=["unknown", COMMIT[:7]])
+        self.assertIn("(api unknown, ui ", refused["out"])
+        self.assert_nothing_written(refused)
+
+    def test_open_pr_for_this_digest_not_behind_main_is_checked_and_left_alone(self):
+        run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title_for(matrix()["webhooks-mcp"], NEWS))],
+                       ci_runs=[{"headSha": HEAD_SHA}], behind="0")
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
+        self.assert_nothing_written(run)
+        self.assertEqual(dispatches(run["calls"]), [])
+
+    def test_an_unreachable_comparison_commit_names_the_commit_and_full_history(self):
+        missing = "0" * 40
+        with self.assertRaisesRegex(AssertionError, f"commit {missing} is not in this checkout.*full history.*fetch-depth: 0"):
+            old_steps("commsgun", commit=missing)
+
+    def test_a_failed_lookup_stops_before_git_and_gh(self):
+        run = run_bump("commsgun", digests=["sha256:" + "f" * 64, None])
+        self.assertNotEqual(run["rc"], 0)
+        self.assertEqual(len(calls_of(run, "bump_image_pin.py")), 1)
+        self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
+        self.assertIn("not in the registry", run["out"])
+        self.assertEqual(run["versions"].count(OLDS[0]), 1)
+
+    def test_a_repository_off_ghcr_is_refused_naming_tenant_and_image(self):
+        item = json.loads(json.dumps(matrix()["commsgun"]))
+        item["images"][1]["repository"] = "registry.example.test/davcs86/commsgun-ui"
+        run = run_bump("commsgun", item=item)
+        self.assertNotEqual(run["rc"], 0)
+        self.assertIn("::error::commsgun image ui: registry.example.test/davcs86/commsgun-ui is not on ghcr.io", run["out"])
+        self.assertIn("nothing proposed", run["out"])
+        self.assertEqual(run["calls"], [])
+
+    def test_tenant_json_is_data_and_bad_values_are_refused(self):
+        good = matrix()["commsgun"]
+
+        def with_(path, value):
+            item = json.loads(json.dumps(good))
+            target = item
+            for p in path[:-1]:
+                target = target[p]
+            target[path[-1]] = value
+            return item
+
+        bad = {
+            "not json": "{", "two items": json.dumps(good) + json.dumps(good), "a list": json.dumps([good]), "empty": "",
+            "no images": json.dumps(with_(["images"], [])),
+            "tenant with a command": json.dumps(with_(["tenant"], "x$(touch pwned)")),
+            "tenant with a newline": json.dumps(with_(["tenant"], "commsgun\n::warning::x")),
+            "tenant leaving bump/": json.dumps(with_(["tenant"], "../main")),
+            "tenant upper-case": json.dumps(with_(["tenant"], "Commsgun")),
+            "empty tenant": json.dumps(with_(["tenant"], "")),
+            "source with a path": json.dumps(with_(["source"], "davcs86/commsgun/../x")),
+            "source dot-dot": json.dumps(with_(["source"], "davcs86/..")),
+            "image name with a space": json.dumps(with_(["images", 0, "name"], "api ui")),
+            "image name with a tab": json.dumps(with_(["images", 0, "name"], "api\tx")),
+            "empty image name": json.dumps(with_(["images", 0, "name"], "")),
+            "pin with a quote": json.dumps(with_(["images", 0, "pin"], 'commsgun_api_image"')),
+            "pin with a dash": json.dumps(with_(["images", 0, "pin"], "commsgun-api-image")),
+            "repository with a tag": json.dumps(with_(["images", 0, "repository"], "ghcr.io/davcs86/commsgun-api:main")),
+            "repository with a digest": json.dumps(with_(["images", 0, "repository"], f"ghcr.io/davcs86/commsgun-api@{API_NEW}")),
+            "repository without a path": json.dumps(with_(["images", 0, "repository"], "ghcr.io")),
+            "duplicate image": json.dumps(with_(["images", 1, "name"], "api")),
+            "duplicate pin": json.dumps(with_(["images", 1, "pin"], "commsgun_api_image")),
+            "number as tenant": json.dumps(with_(["tenant"], 7)),
+        }
+        for name, raw in bad.items():
+            with self.subTest(name):
+                run = run_bump("commsgun", tenant_json=raw)
+                self.assertNotEqual(run["rc"], 0, name)
+                self.assertIn("nothing proposed", run["out"])
+                self.assertEqual(run["calls"], [], name)
+                self.assertFalse(run["pwned"])
+                self.assertNotRegex(run["out"], r"(^|\n)::warning::x")
+
+    def test_digests_are_exact_pairs_for_known_images(self):
+        ok = f"api={API_NEW},ui={UI_NEW}"
+        run = run_bump("commsgun", newest=list(OLDS), digests_raw=ok)
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual([c["argv"][-1] for c in calls_of(run, "bump_image_pin.py")], [API_NEW, UI_NEW])
+        for raw in (f"api={API_NEW},", f",api={API_NEW}", "api=sha256:abc", f"api={API_NEW.upper()}", f"web={API_NEW}",
+                    f"api={API_NEW},api={API_NEW}", f"api={API_NEW}\nui={UI_NEW}", f"api={API_NEW};touch pwned", f"api= {API_NEW}",
+                    f"app={API_NEW}", f"api={API_NEW} ui={UI_NEW}", "=", "api"):
+            with self.subTest(raw):
+                run = run_bump("commsgun", digests_raw=raw)
+                self.assertNotEqual(run["rc"], 0, raw)
+                self.assertIn("nothing proposed", run["out"])
+                self.assertEqual(run["calls"], [], raw)
+                self.assertFalse(run["pwned"])
+        single = run_bump("webhooks-mcp", newest=[API_OLD], digests_raw=f"app={API_NEW}")
+        self.assertEqual(calls_of(single, "bump_image_pin.py")[0]["argv"][-2:], ["--digest", API_NEW])
+
+    # Migration check: once bump-tenants runs green on main, delete this test, OLD_WORKFLOWS, old_steps (and its test), old_step_runs,
+    # old_env_value, run_old_job, run_bump's old=True path, and fetch-depth: 0 in ci.yml's lint job.
+    def test_titles_match_the_old_workflows_byte_for_byte(self):
+        """Every outcome of the old per-tenant job and the script on the same fakes: only the body's workflow name differs."""
+        for tenant, item in matrix().items():
+            pair = len(item["images"]) > 1
+            same = title_for(item, NEWS)
+            scenarios = {
+                "all changed": {}, "unlabelled": {"labels": [COMMIT, None] if pair else [None]},
+                "up to date": {"newest": list(OLDS)}, "chosen digests": {"newest": list(OLDS), "digests": list(NEWS)},
+                "open, same title, ci ran": {"prs": [pr_json("OPEN", 7, same)], "ci_runs": [{"headSha": HEAD_SHA}]},
+                "open, same title, no ci": {"prs": [pr_json("OPEN", 7, same)]},
+                "open, same title, behind": {"prs": [pr_json("OPEN", 7, same)], "behind": "3"},
+                "open, compare unanswered": {"prs": [pr_json("OPEN", 7, same)], "behind": ""},
+                "rejected": {"prs": [pr_json("CLOSED", 9, same)]},
+                "open for older digests": {"prs": [pr_json("OPEN", 3, "Bump older"), pr_json("MERGED", 2, "older")]},
+                "forks": {"prs": [pr_json("OPEN", 4, "Bump older", fork=True), pr_json("CLOSED", 5, same, fork=True)]},
+            }
+            if pair:
+                scenarios.update({
+                    "different commits": {"labels": [COMMIT, OTHER_COMMIT]},
+                    "only ui changed": {"newest": [API_OLD, UI_NEW]},
+                    "only api changed, ui unknown in docs": {"newest": [API_NEW, UI_OLD], "docs_commits": [COMMIT[:7], "unknown"]},
+                    "sibling's docs row differs": {"newest": [API_OLD, UI_NEW], "docs_commits": [OTHER_COMMIT[:7], COMMIT[:7]]},
+                    "full revisions sharing a prefix": {"labels": [COMMIT, COMMIT[:7] + "9" * 33]},
+                })
+            for name, kw in scenarios.items():
+                with self.subTest(tenant=tenant, scenario=name):
+                    old, new = run_bump(tenant, old=True, **kw), run_bump(tenant, **kw)
+                    self.assertEqual(bool(old["rc"]), bool(new["rc"]))
+                    self.assertEqual(new["out"], old["out"])
+                    self.assertEqual(new["summary"], old["summary"])
+                    self.assertEqual((new["versions"], new["docs"]), (old["versions"], old["docs"]))
+                    line = f"CI for this PR was started by the bump-{tenant} workflow"
+                    old_calls = []
+                    for c in old["calls"]:
+                        if c["cmd"] == "git" and c["argv"][:1] == ["add"]:  # the move: the instance's files, not the repo's
+                            self.assertEqual(c["argv"], ["add", *old_paths(tenant)])
+                            c = {**c, "argv": ["add", *map(str, new_paths("<tmp>"))]}
+                        if "body" in c:
+                            self.assertEqual(c["body"].count(line), 1)
+                            c = {**c, "body": c["body"].replace(line, "CI for this PR was started by the bump-tenants workflow")}
+                        old_calls.append(c)
+                    self.assertEqual(new["calls"], old_calls)
+                    if name == "all changed":
+                        self.assertEqual(created_pr(new)["argv"][created_pr(new)["argv"].index("--title") + 1], same)
 
 
 class CiWorkflow(unittest.TestCase):

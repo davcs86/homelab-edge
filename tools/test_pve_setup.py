@@ -146,7 +146,7 @@ class Tailscale(Isolated):
             return env.run(["tailscale-install"], text, dry=True)
 
     def test_pin_matches_the_edge_version_file(self):
-        versions = (Path(__file__).parent.parent / "inventories/prod/group_vars/all/versions.yml").read_text()
+        versions = (Path(__file__).parent.parent / "versions.yml").read_text()
         pinned = next(l.split('"')[1] for l in versions.splitlines() if l.startswith("tailscale_package_version:"))
         self.assertEqual(pve.TAILSCALE_VERSION, pinned)
 

@@ -31,6 +31,8 @@ def _load(name, path):
 
 
 ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
+import instance  # noqa: E402  (scripts/ is on sys.path through tenant-stack-test)
+import scratch_checkout  # noqa: E402
 COMMAND = re.compile(r"(command|shell|raw|script)$")  # the module name's last part, any collection
 INCLUDE_ROLE = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_role$")
 INCLUDE_TASKS = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_tasks$")
@@ -92,7 +94,7 @@ AFTER_A_SKIPPED_RESTART = {
 # The command module never runs these in check mode and reports changed exactly when `creates` is missing.
 CREATES = {(R("base"), "Swapfile"): "creates: /swapfile", (R("backup"), "Restore-test identity"): "creates: the key file"}
 # Modules that read a result check mode leaves empty: skipped with what they depend on.
-DEPENDENT_MODULES = {(R("deploy_key"), "Encrypt into the repo (recipients come from .sops.yaml)")}
+DEPENDENT_MODULES = {(R("deploy_key"), "Encrypt into the instance (recipients come from its .sops.yaml)")}
 # A failed run's guard on a result check mode leaves empty: the guard is skipped with the run.
 GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile")}
 
@@ -125,7 +127,7 @@ NOT_SEARCHED = {".git": "git's own data", ".ansible": "ansible-lint's cache, git
 IMPORT_PLAYBOOK = re.compile(r"^(ansible\.(builtin|legacy)\.)?import_playbook$")
 # ansible.cfg as the walk assumes it; any other section, key or value fails.
 ANSIBLE_CFG = {
-    ("defaults", "inventory"): "inventories/prod/hosts.yml", ("defaults", "roles_path"): "roles",
+    ("defaults", "inventory"): str(instance.inventory_file(Path(instance.DEFAULT))), ("defaults", "roles_path"): "roles",
     ("defaults", "filter_plugins"): "filter_plugins", ("defaults", "collections_path"): "collections",
     ("defaults", "stdout_callback"): "default", ("defaults", "callback_result_format"): "yaml",
     ("defaults", "interpreter_python"): "/usr/bin/python3", ("defaults", "host_key_checking"): "True",
@@ -139,9 +141,14 @@ READ_ONLY_LOOKUPS = {"env", "file", "fileglob", "first_found", "template", "vars
 # Each reviewed file and repo-local module it imports: allowed imports, and functions where the banned calls are allowed.
 CODE_RULES = {
     "filter_plugins/tenant.py": {"imports": {"sys", "pathlib", "ansible.errors", "tenant_model"}, "call_sites": set()},
-    "scripts/tenant_model.py": {"imports": {"ipaddress", "json", "posixpath", "re", "collections.abc", "pathlib", "jinja2", "yaml",
-                                            "jsonschema", "jsonschema.exceptions", "referencing", "referencing.exceptions",
-                                            "referencing.jsonschema"}, "call_sites": set()},
+    "scripts/tenant_model.py": {"imports": {"argparse", "atexit", "contextlib", "functools", "ipaddress", "json", "os",
+                                            "posixpath", "re", "select", "subprocess", "sys", "threading", "time",
+                                            "collections.abc", "pathlib", "jinja2", "yaml", "core_secret_keys", "jsonschema",
+                                            "jsonschema.exceptions", "referencing", "referencing.exceptions",
+                                            "referencing.jsonschema", "instance"},
+                                "call_sites": {"_Matcher.stop", "_Matcher.search"}},  # start, feed and stop the match child
+    "scripts/core_secret_keys.py": {"imports": set(), "call_sites": set()},
+    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir"}},  # reads EDGE_INSTANCE_DIR
 }
 BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
 BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
@@ -198,8 +205,8 @@ def code_problems(root, rel, rules):
     out, local = [], []
 
     def visit(node, fn):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fn = node.name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            fn = f"{fn}.{node.name}" if fn else node.name
         line = f"{rel}:{getattr(node, 'lineno', 0)}"
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else [("." * node.level) + (node.module or "")]
@@ -236,7 +243,7 @@ def templated(value):
     return "{{" in str(value) or "{%" in str(value)
 
 
-def site_tasks(root):
+def site_tasks(root, inst):
     """Fails closed: a file, role, include or value the walk cannot read or resolve is a problem, never a skip."""
     root = root.resolve()
     out, problems, roles, seen, queue, playbooks = [], [], set(), set(), [], set()
@@ -283,6 +290,14 @@ def site_tasks(root):
             rel = str(f.relative_to(root))
             if f.suffix not in (".yml", ".yaml"):
                 problems.append(f"file the walk cannot read: {rel}")
+
+    def settings_file(f, label):
+        data = yaml.safe_load(f.read_text())
+        for key in ("ansible_check_mode", "check_mode"):
+            if has_key(data, key):
+                problems.append(f"{key} set in {label}")
+        for leaf, _ in leaves(data):
+            problems.extend(f"{p} in {label}" for p in lookup_problems(leaf))
 
     def vars_file(f):
         if inside(f) is None:
@@ -332,6 +347,8 @@ def site_tasks(root):
             out.append((rel, t))
             if "check_mode" in t and any(k in t for k in ("block", "rescue", "always")):
                 problems.append(f"check_mode on a block in {rel}: {t.get('name')}")
+            if any(n.endswith("sops.load_vars") and "expressions" in (t[n] or {}) for n in module_names(t)):
+                problems.append(f"load_vars evaluates the SOPS values, which the walk cannot read, in {rel}: {t.get('name')}")
             if any(templated(n) for n in module_names(t)):
                 problems.append(f"templated module name cannot be judged statically in {rel}: {t.get('name')}")
             for key, value in t.items():
@@ -421,8 +438,20 @@ def site_tasks(root):
         subdirs[:] = [s for s in subdirs if not (rel == Path(".") and s in NOT_SEARCHED)]
         problems += [f"directory named roles outside roles/: {rel / s}" for s in subdirs if s == "roles" and rel != Path(".")]
     for d in sorted(x for x in (root / "playbooks").iterdir() if x.is_dir()):
-        problems.append(f"directory under playbooks/: {d.relative_to(root)}")
+        if d.name != "group_vars":
+            problems.append(f"directory under playbooks/: {d.relative_to(root)}")
     unreadable(root / "playbooks")
+    for f in yaml_files(root / "playbooks/group_vars"):
+        settings_file(f, str(f.relative_to(root)))
+    inventory = instance.vars_dir(inst).parent.parent
+    for f in sorted(x for x in inventory.rglob("*") if x.is_file() and x.parent != inventory):
+        if f.suffix not in (".yml", ".yaml"):
+            problems.append(f"file the walk cannot read: {f.relative_to(inst)} in the instance")
+    for f in [instance.inventory_file(inst), *yaml_files(inventory), instance.registry_file(inst)]:
+        if f.is_file():
+            settings_file(f, f"{f.relative_to(inst)} in the instance")
+        else:
+            problems.append(f"instance file not found: {f.relative_to(inst)}")
     playbook(root / "playbooks/site.yml")
     while queue:
         f = queue.pop(0).resolve()
@@ -503,9 +532,9 @@ def gated_on_check_mode(t):
     return any(implies(condition(w), is_check_mode) for w in whens(t))
 
 
-def problems(root):
+def problems(root, inst=None):
     """Each entry is a way a plan could change the edge, or a task the reviewed lists could be mistaken for."""
-    tasks, found = site_tasks(root)
+    tasks, found = site_tasks(root, inst or instance.instance_dir())
     real, names = set(), {}
     for f, t in tasks:
         names.setdefault(f, []).append(t.get("name"))
@@ -539,14 +568,14 @@ def text(t):
 
 class Classification(unittest.TestCase):
     def test_site_is_check_safe(self):
-        self.assertEqual(problems(ROOT), [])
+        self.assertEqual(problems(ROOT, instance.instance_dir()), [])
 
     def test_every_reviewed_entry_says_why(self):
         for key, why in {**READ_ONLY, **CREATES}.items():
             self.assertTrue(why.strip(), key)
 
     def test_the_walk_reaches_every_role_and_included_file(self):
-        files = {f for f, _ in site_tasks(ROOT)[0]}
+        files = {f for f, _ in site_tasks(ROOT, instance.instance_dir())[0]}
         for f in ("playbooks/site.yml", "roles/tenant/tasks/preflight.yml", "roles/tenant/tasks/retire.yml",
                   "roles/tenant/tasks/edge_root.yml", "roles/tenant/tasks/tenant.yml", "roles/stack/handlers/main.yml",
                   "roles/deploy_key/tasks/main.yml"):
@@ -554,7 +583,7 @@ class Classification(unittest.TestCase):
         self.assertNotIn(R("db_host"), files)  # not reached by site.yml
 
     def by_key(self):
-        return {(f, t.get("name")): t for f, t in site_tasks(ROOT)[0]}
+        return {(f, t.get("name")): t for f, t in site_tasks(ROOT, instance.instance_dir())[0]}
 
     def test_read_only_tasks_run_in_check_mode_and_only_read(self):
         tasks = self.by_key()
@@ -604,14 +633,11 @@ class ClassificationBites(unittest.TestCase):
     """problems() on a copy of the files the walk reads, with one unsafe edit each."""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root)
-        for d in ("roles", "playbooks", "filter_plugins"):
-            shutil.copytree(ROOT / d, self.root / d, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy(ROOT / "ansible.cfg", self.root / "ansible.cfg")
-        (self.root / "scripts").mkdir()
-        shutil.copy(ROOT / "scripts/tenant_model.py", self.root / "scripts/tenant_model.py")
-        self.assertEqual(problems(self.root), [])
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base)
+        co = scratch_checkout.Checkout(base, outside=False)
+        self.root, self.inst = co.root, co.inst
+        self.assertEqual(problems(self.root, self.inst), [])
 
     def append(self, rel, tasks):
         path = self.root / rel
@@ -621,31 +647,29 @@ class ClassificationBites(unittest.TestCase):
 
     def test_a_new_role_in_site_with_an_unguarded_command(self):
         self.append("roles/extra/tasks/main.yml", [{"name": "Touch", "ansible.builtin.command": "touch /x"}])
-        site = yaml.safe_load((self.root / "playbooks/site.yml").read_text())
-        site[0]["roles"].append("extra")
-        (self.root / "playbooks/site.yml").write_text(yaml.safe_dump(site, sort_keys=False))
-        self.assertIn("command runs in check mode: ('roles/extra/tasks/main.yml', 'Touch')", problems(self.root))
+        self.site(lambda play: play["roles"].append("extra"))
+        self.assertIn("command runs in check mode: ('roles/extra/tasks/main.yml', 'Touch')", problems(self.root, self.inst))
 
     def test_a_task_file_in_a_subdirectory(self):
         self.append("roles/base/tasks/sub/more.yml", [{"name": "Touch", "shell": "touch /x"}])
-        self.assertIn("command runs in check mode: ('roles/base/tasks/sub/more.yml', 'Touch')", problems(self.root))
+        self.assertIn("command runs in check mode: ('roles/base/tasks/sub/more.yml', 'Touch')", problems(self.root, self.inst))
 
     def test_a_legacy_command(self):
         self.append(R("base"), [{"name": "Touch", "ansible.legacy.command": "touch /x"}])
-        self.assertIn(f"command runs in check mode: ('{R('base')}', 'Touch')", problems(self.root))
+        self.assertIn(f"command runs in check mode: ('{R('base')}', 'Touch')", problems(self.root, self.inst))
 
     def test_check_mode_false_on_any_module(self):
         self.append(R("base"), [{"name": "Post", "ansible.builtin.uri": {"url": "http://x", "method": "POST"}, "check_mode": False}])
-        self.assertIn(f"unreviewed check_mode: false: ('{R('base')}', 'Post')", problems(self.root))
+        self.assertIn(f"unreviewed check_mode: false: ('{R('base')}', 'Post')", problems(self.root, self.inst))
 
     def test_a_would_run_debug_a_deploy_would_run(self):
         self.append(R("base"), [{"name": "Would run: x", "ansible.builtin.debug": {"msg": "would run: x"}, "when": "not ansible_check_mode"}])
-        self.assertIn(f"not gated on ansible_check_mode: ('{R('base')}', 'Would run: x')", problems(self.root))
+        self.assertIn(f"not gated on ansible_check_mode: ('{R('base')}', 'Would run: x')", problems(self.root, self.inst))
 
     def test_a_reviewed_task_that_loses_check_mode_false(self):
         path = self.root / R("backup")
         path.write_text(path.read_text().replace("  check_mode: false\n", "", 1))
-        self.assertTrue([p for p in problems(self.root) if p.startswith("reviewed read-only task missing")], problems(self.root))
+        self.assertTrue([p for p in problems(self.root, self.inst) if p.startswith("reviewed read-only task missing")], problems(self.root, self.inst))
 
 
     def append_text(self, rel, text):
@@ -656,11 +680,11 @@ class ClassificationBites(unittest.TestCase):
     def site(self, edit):
         path = self.root / "playbooks/site.yml"
         plays = yaml.safe_load(path.read_text())
-        edit(plays[0])
+        edit(next(play for play in plays if "roles" in play))  # the edge play, after the instance check's import
         path.write_text(yaml.safe_dump(plays, sort_keys=False))
 
     def assertProblem(self, pattern):
-        found = problems(self.root)
+        found = problems(self.root, self.inst)
         self.assertTrue([p for p in found if re.search(pattern, p)], found)
 
     def test_a_duplicate_of_a_reviewed_task_name(self):
@@ -733,7 +757,7 @@ class ClassificationBites(unittest.TestCase):
             with self.subTest(when):
                 self.setUp()
                 self.append(R("base"), [{"name": "Touch", "ansible.builtin.command": "touch /x", "when": when}])
-                self.assertEqual(problems(self.root), [])
+                self.assertEqual(problems(self.root, self.inst), [])
 
     def new_role(self, files):
         for rel, text in files.items():
@@ -945,16 +969,16 @@ class ClassificationBites(unittest.TestCase):
     def test_lookups_that_only_read_pass(self):
         self.append(R("base"), [{"name": "L", "ansible.builtin.debug": {"msg": "{{ lookup('ansible.builtin.env', 'HOME') }}"}},
                                 {"name": "L2", "ansible.builtin.debug": {"msg": "{{ item }}"}, "with_items": [1]}])
-        self.assertEqual(problems(self.root), [])
+        self.assertEqual(problems(self.root, self.inst), [])
 
     def test_reviewed_code_and_what_it_imports(self):
         cases = {
             "os.system appended to the filter plugin": (
                 lambda: self.append_text("filter_plugins/tenant.py", "import os\nos.system('rm /x')\n"),
                 r"^filter_plugins/tenant\.py:\d+: "),
-            "subprocess imported by tenant_model.py": (
-                lambda: self.append_text("scripts/tenant_model.py", "import subprocess\n"),
-                r"^scripts/tenant_model\.py:\d+: import subprocess is not allowed"),
+            "socket imported by tenant_model.py": (
+                lambda: self.append_text("scripts/tenant_model.py", "import socket\n"),
+                r"^scripts/tenant_model\.py:\d+: import socket is not allowed"),
             "Path.write_text in tenant_model.py": (
                 lambda: self.append_text("scripts/tenant_model.py", "\n\ndef f():\n    Path('/x').write_text('x')\n"),
                 r"^scripts/tenant_model\.py:\d+: .*write_text"),
@@ -1014,7 +1038,7 @@ class ClassificationBites(unittest.TestCase):
         self.setUp()
         self.append(R("base"), [{"name": "A", "ansible.builtin.debug": {"var": "lookup('ansible.builtin.env', 'HOME')"}},
                                 {"name": "B", "ansible.builtin.debug": {"msg": "the lookup table and the query string"}}])
-        self.assertEqual(problems(self.root), [])
+        self.assertEqual(problems(self.root, self.inst), [])
 
     def test_path_replace_and_a_shadowing_package(self):
         cases = {
@@ -1030,6 +1054,49 @@ class ClassificationBites(unittest.TestCase):
                 self.setUp()
                 edit()
                 self.assertProblem(pattern)
+
+
+    def test_the_instance_inventory_registry_and_playbook_vars(self):
+        pipe = "{{ lookup('pipe', 'touch /x') }}"
+        def group_vars():
+            return instance.vars_dir(self.inst).parent
+        cases = {
+            "a lookup in the inventory's group_vars": (lambda: self.add(instance.vars_dir(self.inst) / "main.yml", f"x: \"{pipe}\"\n"),
+                                                       r"^lookup plugin pipe .* in the instance$"),
+            "ansible_check_mode in group_vars": (lambda: self.add(group_vars() / "apps/main.yml", "ansible_check_mode: false\n"),
+                                                 r"^ansible_check_mode set in .* in the instance$"),
+            "check_mode in the hosts file": (lambda: self.add(instance.inventory_file(self.inst), "check_mode: false\n"),
+                                             r"^check_mode set in .* in the instance$"),
+            "a host_vars file": (lambda: self.add(group_vars().parent / "host_vars/db.yml", "ansible_check_mode: false\n"),
+                                 r"^ansible_check_mode set in .* in the instance$"),
+            "a non-YAML file in group_vars": (lambda: self.add(group_vars() / "all/extra.json", "{}"),
+                                              r"^file the walk cannot read: .* in the instance$"),
+            "a lookup in the registry": (lambda: self.add(instance.registry_file(self.inst), f"x: \"{pipe}\"\n"),
+                                         r"^lookup plugin pipe .* in the instance$"),
+            "ansible_check_mode in the playbooks' group_vars": (
+                lambda: self.add(self.root / "playbooks/group_vars/all/more.yml", "ansible_check_mode: false\n"),
+                r"^ansible_check_mode set in playbooks/group_vars/all/more\.yml$"),
+            "a host_vars directory beside the playbooks": (
+                lambda: self.add(self.root / "playbooks/host_vars/edge-sfo3-01.yml", "x: 1\n"),
+                r"^directory under playbooks/: playbooks/host_vars$"),
+            "os in another function of tenant_model.py": (
+                lambda: self.add(self.root / "scripts/tenant_model.py", "\n\ndef _x():\n    os.system('rm /x')\n"),
+                r"^scripts/tenant_model\.py:\d+: os\.system is not allowed$"),
+        }
+        for label, (edit, pattern) in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                edit()
+                self.assertProblem(pattern)
+
+    def test_sops_values_stay_unevaluated(self):
+        path = self.root / "playbooks/site.yml"
+        path.write_text(path.read_text().replace("        name: edge_secrets\n", "        name: edge_secrets\n        expressions: evaluate-on-load\n", 1))
+        self.assertProblem(r"^load_vars evaluates the SOPS values")
+
+    def add(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((path.read_text() if path.exists() else "") + "\n" + text)
 
 
 CANARY = "canary-" + "c4n4ry" * 6

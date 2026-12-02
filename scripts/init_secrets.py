@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate secrets/edge.sops.yaml without plaintext ever touching disk.
+"""Generate the instance's edge.sops.yaml without plaintext ever touching disk.
 
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_DAVID_PASSWORD
@@ -23,15 +23,16 @@ from pathlib import Path
 import bcrypt
 import yaml
 
+import instance
 import tenant_model
-
-ROOT = Path(__file__).resolve().parent.parent
+from core_secret_keys import (CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, OPERATOR_KEYS,  # noqa: F401
+                              PGBACKREST_DB_KEYS, PKI_KEYS)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_DAVID_PASSWORD"]
 
 
-def run(*cmd: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run(cmd, input=stdin, check=True, capture_output=True).stdout
+def run(*cmd: str, stdin: bytes | None = None, cwd: Path | None = None) -> bytes:
+    return subprocess.run(cmd, input=stdin, check=True, capture_output=True, cwd=cwd).stdout
 
 
 def ntfy_token() -> str:
@@ -66,7 +67,8 @@ def rsa_private_key_pem() -> str:
     return run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048").decode()
 
 
-# Plain credentials that can be added to an existing file without touching anything else.
+# Plain credentials that can be added to an existing file without touching anything else; one per name in
+# core_secret_keys.CORE_GENERATED_KEYS, which the tenant model reads.
 CORE_GENERATED = {
     "ntfy_alerts_password_bcrypt": lambda: bcrypt_hash(secrets.token_urlsafe(32)),
     "ntfy_alerts_token": ntfy_token,
@@ -83,16 +85,6 @@ CORE_GENERATED = {
         "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password")},
     "authelia_oidc_jwks_key": rsa_private_key_pem,
 }
-# Each is created whole with its `<key>_pbkdf2` hash (Authelia's copy); fill-missing refuses half a pair.
-CORE_OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_client_secret_xstockstrat_staging_web"]
-OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_david_password_bcrypt"]
-PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
-# Values the owner adds with `sops set` (gate public keys, and the tenants' owner secrets); neither mode writes them,
-# fill-missing does not require them, and overwrite drops them (add them again).
-CORE_HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging", "production")]
-# Sets that are created whole, never completed: the TLS CA of the database host, and the certs the pull direction adds.
-DB_TLS_KEYS = [f"db_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
-PGBACKREST_DB_KEYS = ["pgbackrest_db_server_crt", "pgbackrest_db_server_key", "pgbackrest_edge_client_crt", "pgbackrest_edge_client_key"]
 
 
 def token(length: int) -> str:
@@ -115,7 +107,7 @@ def key_sets(model: dict) -> dict:
             "HAND_KEYS": CORE_HAND_KEYS + model["owner_secrets"], "TENANT_TLS_SETS": tls_sets}
 
 
-_KEY_SETS = key_sets(tenant_model.build(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"), ROOT))
+_KEY_SETS = key_sets(tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir()))
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 
@@ -134,13 +126,14 @@ def oidc_client_pairs(keys: list[str] | None = None) -> dict:
 
 
 def inventory_var(name: str) -> str:
-    return str(yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())[name])
+    return str(yaml.safe_load((instance.vars_dir() / "main.yml").read_text())[name])
 
 
 def encrypt_to(doc: dict, out: str) -> None:
-    plaintext = yaml.safe_dump(doc, sort_keys=True).encode()
+    # sops looks for .sops.yaml upwards from its working directory: the file's own, as community.sops runs it.
+    plaintext, target = yaml.safe_dump(doc, sort_keys=True).encode(), Path(out).resolve()
     encrypted = run("sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml",
-                    "--filename-override", out, "/dev/stdin", stdin=plaintext)
+                    "--filename-override", str(target), "/dev/stdin", stdin=plaintext, cwd=target.parent)
     tmp = out + ".tmp"
     try:
         with open(tmp, "wb") as f:

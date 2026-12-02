@@ -2,7 +2,9 @@
 """Checks how the workflows that commit to main do it: the `PUSH_TOKEN` PAT only when something changed, key confined to `production`, pins, staging shell."""
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
+from child_env import child_env  # noqa: E402
+
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # workflow file -> job
 
@@ -97,31 +103,39 @@ class PushStep(unittest.TestCase):
 
 
 class StageStep(unittest.TestCase):
-    """Runs each staging script in a throwaway repo: no change -> changed=false and exit 0; a change -> one commit and changed=true."""
+    """Runs each staging script in a throwaway repo, with the resolver and an instance in it: no change -> changed=false and
+    exit 0; a change -> one commit and changed=true. files are the instance's paths, as functions of its directory."""
 
     def run_stage(self, name, files, env=None, change=True):
         script = re.sub(r"\$\{\{[^}]*\}\}", "X", step_by_id(name, "stage")["run"])
         with tempfile.TemporaryDirectory() as d:
             sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True)  # noqa: E731
             sh("git", "init", "-q", "-b", "main")
-            for rel in files:
-                p = Path(d, rel)
+            Path(d, "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/instance.sh", Path(d, "scripts/instance.sh"))
+            inst = Path(d, "inst")
+            inst.mkdir()
+            paths = [f(inst) for f in files]
+            for p in paths:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("old\n")
             sh("git", "add", "-A")
             sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
             if change:
-                Path(d, files[0]).write_text("new\n")
+                paths[0].write_text("new\n")
             out = Path(d, "out")
             out.touch()
-            r = subprocess.run(["bash", "-e", "-c", script], cwd=d, env={**os.environ, "GITHUB_OUTPUT": str(out), **(env or {})},
+            r = subprocess.run(["bash", "-e", "-c", script], cwd=d,
+                               env=child_env({"GITHUB_OUTPUT": str(out), "EDGE_INSTANCE_DIR": str(inst), **(env or {})}),
                                capture_output=True, text=True, check=False)
             commits = sh("git", "rev-list", "--count", "HEAD").stdout.strip()
             return r, out.read_text().strip(), commits
 
     def test_each_workflow_commits_only_when_its_file_changed(self):
-        cases = {"init-secrets": ["secrets/edge.sops.yaml"], "node-admin": ["secrets/ci-authkey.sops.yaml"],
-                 "deploy": ["inventories/prod/group_vars/all/generated.yml"]}
+        cases = {"init-secrets": [lambda i: instance.secrets_dir(i) / "edge.sops.yaml"],
+                 "node-admin": [lambda i: instance.secrets_dir(i) / "ci-authkey.sops.yaml"],
+                 "deploy": [lambda i: instance.vars_dir(i) / "generated.yml", lambda i: instance.inventory_dir(i) / "known_hosts",
+                            lambda i: instance.secrets_dir(i) / "deploy-authkey.sops.yaml"]}
         for name, files in cases.items():
             r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=True)
             self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), (name, r.stderr))
@@ -129,7 +143,7 @@ class StageStep(unittest.TestCase):
             self.assertEqual((r.returncode, out, commits), (0, "changed=false", "1"), (name, r.stderr))
 
     def test_deploy_ignores_state_files_that_do_not_exist(self):
-        r, out, _ = self.run_stage("deploy", ["inventories/prod/group_vars/all/generated.yml"], change=False)
+        r, out, _ = self.run_stage("deploy", [lambda i: instance.vars_dir(i) / "generated.yml"], change=False)
         self.assertEqual((r.returncode, out), (0, "changed=false"))
 
     def test_fill_missing_gets_its_own_commit_message(self):

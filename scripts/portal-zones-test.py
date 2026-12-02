@@ -7,15 +7,15 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import instance
 import tenant_test_vars
 
 ROOT = Path(__file__).resolve().parent.parent
-VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 
 
 def load_vars():
     raw = {}
-    for f in sorted(VARS_DIR.glob("*.yml")):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     resolved = dict(raw)
@@ -123,7 +123,7 @@ class PortalZones(unittest.TestCase):
     def test_nothing_listens_on_a_second_port(self):
         self.assertNotIn("staging_edge_port", V)
         self.assertNotIn("staging_edge_port", (ROOT / "roles/stack/templates/Caddyfile.j2").read_text())
-        self.assertNotIn("8443", (ROOT / "policy/policy.hujson").read_text())
+        self.assertNotIn("8443", instance.policy_file().read_text())
 
     def test_ntfy_names_itself_by_its_private_name(self):
         # iOS wake-ups hash base-url + topic, so an iOS subscriber must use exactly this name.
@@ -148,8 +148,8 @@ class PortalZones(unittest.TestCase):
         self.assertNotIn("commsgun_ui", check)
 
     def test_no_role_or_playbook_names_an_old_private_ui_variable(self):
-        for d in ("roles", "playbooks", "inventories", ".github"):
-            for f in (ROOT / d).rglob("*"):
+        for d in (ROOT / "roles", ROOT / "playbooks", instance.inventory_dir(), ROOT / ".github"):
+            for f in d.rglob("*"):
                 if f.is_file() and f.suffix in (".yml", ".yaml", ".j2", ".sh", ".py"):
                     text = f.read_text(errors="ignore")
                     self.assertNotIn("commsgun_ui_private_hostname", text, f)
@@ -279,7 +279,7 @@ class ZoneRules(unittest.TestCase):
         self.assertTrue(machines)
         for name, value in machines.items():
             self.assertTrue(under(value, V["magicdns_base_domain"]), name)
-        hosts = (ROOT / "inventories/prod/hosts.yml").read_text()
+        hosts = instance.inventory_file().read_text()
         for zone in ("public_zone", "private_zone"):
             self.assertNotIn(zone, hosts)
 

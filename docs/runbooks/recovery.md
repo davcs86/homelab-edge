@@ -121,17 +121,21 @@ the failed run's log: every task marked `changed` before the failure names the f
 | Caddyfile | `... exec -T caddy caddy reload --config /etc/caddy/Caddyfile` (nothing in the re-run reloads it: the file is unchanged, and the inode check passes because the container already sees it) |
 | Authelia configuration | nothing: the re-run compares the file's hash with the last applied one and restarts Authelia itself (no handler) |
 
-A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `secrets/README.md`). Then run **verify**.
+A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `instance/secrets/README.md`). Then run **verify**.
 
 ## Plan a deploy (check mode)
 
 A plan runs `site.yml` in check mode and lists the tasks that would change something, without changing the edge: run it
 right after a normal deploy to prove a refactor changes nothing. Only `site.yml` is supported. For the other playbooks
 nothing reviews a `check_mode: false` added to their roles, and their command tasks are not guarded, so later tasks there
-read the empty results check mode leaves: their `--check` output proves nothing. Until the `deploy` workflow has a `plan` mode, run it by hand
-from a machine that can deploy (requirements installed, the SOPS age key, SSH to the edge over the tailnet as the deploy user):
+read the empty results check mode leaves: their `--check` output proves nothing. Until the `deploy` workflow has a `plan`
+mode, run it by hand from the repository root on a machine that can deploy (requirements installed, the SOPS age key, SSH
+to the edge over the tailnet as the deploy user). Source `scripts/instance.sh` first: it resolves `EDGE_INSTANCE_DIR`
+(default `instance`) and exports `ANSIBLE_INVENTORY`, and `instance-check.yml`, which `site.yml` imports first, stops the
+plan when the inventory is not the instance's.
 
 ```sh
+source scripts/instance.sh
 ANSIBLE_STDOUT_CALLBACK=ansible.posix.json ansible-playbook playbooks/site.yml --check --diff > plan.json
 python3 scripts/plan-report.py --allow plan-allow.txt plan.json; echo "exit $?"
 rm plan.json

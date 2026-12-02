@@ -47,7 +47,7 @@ class Pins(unittest.TestCase):
         self.assertIn(WORKFLOW["env"]["OP_CLI_VERSION"], VERSIONS)
 
     def test_tailscale_matches_the_edge_pins(self):
-        pins = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/versions.yml").read_text())
+        pins = yaml.safe_load((ROOT / "versions.yml").read_text())
         self.assertEqual(WORKFLOW["env"]["TAILSCALE_VERSION"], pins["tailscale_package_version"])
         self.assertEqual(WORKFLOW["env"]["TAILSCALE_SHA256"], pins["tailscale_tgz_amd64_sha256"])
 

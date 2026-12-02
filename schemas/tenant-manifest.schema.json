@@ -114,7 +114,8 @@
     },
     "declared_subschema": {"if": {"type": "object"}, "then": {"$ref": "#/$defs/declared_schema"}},
     "duration": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
-    "url_path": {"type": "string", "pattern": "^/[^\\s{}]*$"},
+    "url_path": {"type": "string", "pattern": "^/[A-Za-z0-9._~/-]*$"},
+    "path_matcher": {"type": "string", "pattern": "^/[A-Za-z0-9._~/*-]*$"},
     "size": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+(B|KB|MB|KiB|MiB)?$"}]},
     "secret": {
       "type": "object",
@@ -211,7 +212,7 @@
               "name": {"$ref": "#/$defs/secret_name"},
               "like": {"$ref": "#/$defs/secret_name"},
               "methods": {"type": "array", "items": {"enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]}},
-              "paths": {"type": "array", "items": {"$ref": "#/$defs/url_path"}}
+              "paths": {"type": "array", "items": {"$ref": "#/$defs/path_matcher"}}
             }
           }
         },

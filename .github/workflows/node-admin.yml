@@ -85,7 +85,8 @@ jobs:
         id: stage
         if: inputs.action == 'mint-ci-key'
         run: |
-          git add secrets/ci-authkey.sops.yaml
+          . scripts/instance.sh
+          git add "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml"
           if git diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "chore(tailnet): rotate tag:ci key [run ${{ github.run_id }}]"

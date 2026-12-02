@@ -19,11 +19,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0   # bump-image-pin-test.py reads the old bump workflows from main's history
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
       - name: yamllint
         run: yamllint -s .
       - name: ansible-lint
@@ -34,11 +37,13 @@ jobs:
         run: shellcheck scripts/*.sh templates/app-deploy/*.sh
       - name: App-deploy template (pins, secret handling, source and report steps)
         run: python3 scripts/app-deploy-template-test.py
+      - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
+        run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit to main (PUSH_TOKEN PAT only when needed, key confined to production)
         run: python3 scripts/workflow-push-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
-      - name: Every secret key the roles read exists in secrets/edge.sops.yaml
+      - name: Every secret key the roles read exists in the instance's edge.sops.yaml
         run: python3 scripts/secrets-keys-test.py
       - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (fixtures and real)
         run: python3 scripts/tenant-manifest-test.py
@@ -60,9 +65,10 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
           sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" python3 scripts/edge-backup-test.py
-      - name: No plaintext secrets in secrets/
+      - name: No plaintext secrets in the instance's secrets
         run: |
-          for f in secrets/*.sops.yaml; do
+          . scripts/instance.sh
+          for f in "$EDGE_SECRETS_DIR"/*.sops.yaml; do
             [ -e "$f" ] || continue
             grep -q '^sops:' "$f" || { echo "::error file=$f::not SOPS-encrypted"; exit 1; }
           done
@@ -95,10 +101,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/setup
-      - name: init-secrets fill-missing (pinned sops, throwaway ssh key)
+      - name: init-secrets fill-missing and its workflow steps on the instance (pinned sops, throwaway ssh key)
         env:
           INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
         run: python3 scripts/init-secrets-test.py
+      - name: SOPS call sites against the instance, at the default place and outside the checkout (pinned sops, throwaway key)
+        env:
+          SOPS_CALL_SITES_TEST_REQUIRE: "1"
+        run: python3 scripts/sops-call-sites-test.py
 
   caddy:
     runs-on: ubuntu-24.04
@@ -108,10 +118,11 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
       - name: Build Caddy with pinned plugins
         run: |
-          v=inventories/prod/group_vars/all/versions.yml
+          v=versions.yml
           docker build \
             --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
             --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
@@ -138,7 +149,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - run: ansible-galaxy collection install -r requirements.yml -p collections
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
       - name: Pinned Authelia validates the rendered config and the generated client hashes
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"

@@ -6,21 +6,21 @@ internet name, signed in with SSO (§ 10):
 
 | Name | Container | Host port | Use |
 |---|---|---|---|
-| `happybaby.public.<domain>` (route `ui`, label `happybaby`, in `inventories/prod/group_vars/all/tenants.yml`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`), behind Caddy's `happybabytracker_general` and its two login zones on the six password routes (`POST` `/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`: 5 a minute, 30 an hour per address); also serves `/healthz` and `/healthz/api` for Gatus |
+| `happybaby.public.<domain>` (route `ui`, label `happybaby`, in `instance/tenants/registry.yml`) | `happybabytracker-ui` | `127.0.0.1:9212` | the only thing a browser talks to (its `ORIGIN`), behind Caddy's `happybabytracker_general` and its two login zones on the six password routes (`POST` `/login`, `/invite/*`, `/reset/*`, `/account`, `/account/link-sso`, `/admin/account/link-sso`: 5 a minute, 30 an hour per address); also serves `/healthz` and `/healthz/api` for Gatus |
 | none (the tenant's compose network `happybabytracker`) | `happybabytracker-api` | not published (9210) | reached by the UI only, as `http://happybabytracker-api:9210` |
 
 The UI answers `400` on every path except the health paths when the request's host is not its `ORIGIN`, so it is usable on
 one name at a time. `ORIGIN` and `PUBLIC_ORIGIN` (the host of the invite and reset links), like every other variable of
-the two containers, are declared in `tenants/happybabytracker/manifest.yml`; the deploy's `tenant` role writes them to
+the two containers, are declared in `instance/tenants/happybabytracker/manifest.yml`; the deploy's `tenant` role writes them to
 `/opt/edge/tenants/happybabytracker/happybabytracker-api.env` and `happybabytracker-ui.env`, beside the tenant's own
 compose file `/opt/edge/tenants/happybabytracker/compose.yml` (Compose project `happybabytracker`).
 `happybaby.private.<domain>` is retired: it no longer resolves on the tailnet, and the `*.private` site answers it `404`.
 
 The service's own docs: `README.md` and `docs/superpowers/specs/` in `davcs86/happybabytracker`. Traps: `docs/decisions.md`.
-Secret shapes: `secrets/README.md`.
+Secret shapes: `instance/secrets/README.md`.
 
 Commands below run from the repository root; `sops` needs `SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin` (as in
-`secrets/README.md` § Read a value locally).
+`instance/secrets/README.md` § Read a value locally).
 
 ## 1. First deploy
 
@@ -29,7 +29,7 @@ Before the deploy, in this repository:
 1. **Generated secrets.** Run **Actions → init-secrets** with `fill_missing` (never `overwrite`) on the branch that holds
    the code, or on `main` once it is merged. It adds `happybabytracker_internal_api_token`,
    `happybabytracker_session_seal_key` and `happybabytracker_vapid_private_key` and keeps every existing key (the OIDC
-   client secret is an SSO key: `secrets/README.md`). The run needs approval on the `production`
+   client secret is an SSO key: `instance/secrets/README.md`). The run needs approval on the `production`
    environment, which `docs/runbooks/github-push-token.md` restricts to `main`: on any other branch it is blocked until the
    branch is allowed (`docs/runbooks/commsgun.md` § 2 step 3 describes the same constraint and what to read first).
 2. **No admin secret.** The admin lives in the app's database and the CLI creates it (step 4); SOPS holds no admin
@@ -92,7 +92,7 @@ without printing them (this prints each key's length and whether it holds a forb
 ```sh
 for k in happybabytracker_internal_api_token happybabytracker_session_seal_key happybabytracker_vapid_private_key authelia_client_secret_happybabytracker; do
   printf '%s: ' "$k"
-  sops decrypt --extract "[\"$k\"]" secrets/edge.sops.yaml | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
+  sops decrypt --extract "[\"$k\"]" instance/secrets/edge.sops.yaml | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
 done
 ```
 
@@ -103,7 +103,7 @@ done
 | `secret <key> is shorter than 32 characters` | the internal token or the seal key is too short | 32 or more (generated ones are 48) |
 | `secret happybabytracker_vapid_private_key does not match its pattern` | not 43 unpadded base64url characters | `^[A-Za-z0-9_-]{43}$` |
 
-The limits are the manifest's (`secrets` in `tenants/happybabytracker/manifest.yml`). An `auth_mode` other than `local`,
+The limits are the manifest's (`secrets` in `instance/tenants/happybabytracker/manifest.yml`). An `auth_mode` other than `local`,
 `oidc` or `both` (§ 10) stops the deploy earlier, at "Tenant model", before anything is written. The client secret's
 `_pbkdf2` twin, Authelia's copy, is checked by "OIDC client hashes are present and fit a single-quoted line" (SSO block).
 
@@ -151,7 +151,7 @@ session opened before it is back at `/login`.
 line break):
 
 ```sh
-sops set secrets/edge.sops.yaml '["happybabytracker_internal_api_token"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
+sops set instance/secrets/edge.sops.yaml '["happybabytracker_internal_api_token"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
 ```
 
 Commit, merge, run **Actions → deploy** (`tailnet`): it rewrites both env files and recreates both containers; the data
@@ -191,12 +191,12 @@ iPadOS 16.4 or later). The app's `docs/runbooks/reminders.md` covers a reminder 
 Changing the key stops delivery to every registered device: each parent must turn notifications off and on again on each
 device. `init-secrets` `fill_missing` never replaces it; `overwrite` does, so avoid `overwrite` once the app is live.
 
-To turn Web Push off, remove both `VAPID_*` entries from service `api`'s `env` in `tenants/happybabytracker/manifest.yml`
+To turn Web Push off, remove both `VAPID_*` entries from service `api`'s `env` in `instance/tenants/happybabytracker/manifest.yml`
 and deploy; devices stay registered.
 
 ## 7a. The US provider lookup (NPI_SEARCH)
 
-The setting `npi_search` in happybabytracker's registry entry, `inventories/prod/group_vars/all/tenants.yml` (`true`
+The setting `npi_search` in happybabytracker's registry entry, `instance/tenants/registry.yml` (`true`
 there; the manifest's default is `false`), renders `NPI_SEARCH='1'` into `happybabytracker-api.env`; `false` renders no
 line, which turns the lookup off. The API accepts only `1` or unset and refuses to start with any other value, so never
 set the variable another way. With it on, the API searches the US national provider registry (NPPES) at
@@ -209,14 +209,14 @@ in the visit form ("Find a US provider"): the app's smoke test never calls the r
 
 ## 8. Image updates
 
-The `bump-happybabytracker` workflow opens one PR (branch `bump/happybabytracker`) that pins both
-`happybabytracker_api_image` and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-happybabytracker →
-Run workflow** (optional digests to pin instead of the newest). It proposes nothing when the two images' revision labels
-differ or are missing, so the API and the UI never ship from different commits. Merging deploys nothing: run
-**Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `happybabytracker` also produces a bump PR that
-changes nothing on the edge. Before the deploy that brings the first SSO-capable image (§ 4), take an `edge-backup` archive
-(section 1, Backup): its migration is forward-only, so once it has run never pin an older digest. Pin format and rationale:
-`docs/versions.md`. Check: after the deploy,
+The `bump-tenants` workflow opens one PR (branch `bump/happybabytracker`) that pins both `happybabytracker_api_image`
+and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-tenants → Run workflow** with `tenant`
+`happybabytracker` (optional `digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing
+when the two images' revision labels differ or are missing, so the API and the UI never ship from different commits.
+Merging deploys nothing: run **Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `happybabytracker`
+also produces a bump PR that changes nothing on the edge. Before the deploy that brings the first SSO-capable image
+(§ 4), take an `edge-backup` archive (section 1, Backup): its migration is forward-only, so once it has run never pin an
+older digest. Pin format and rationale: `instance/docs/tenant-versions.md`. Check: after the deploy,
 `ssh david_admin@edge 'sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml ps happybabytracker-api happybabytracker-ui'` shows both
 running and the Gatus probes stay green.
 
@@ -245,7 +245,7 @@ ssh david_admin@edge "sudo jq -c 'select(.request.host==\"happybaby.public.<doma
 
 ## 10. SSO
 
-**Modes.** The setting `auth_mode` in happybabytracker's registry entry, `inventories/prod/group_vars/all/tenants.yml`
+**Modes.** The setting `auth_mode` in happybabytracker's registry entry, `instance/tenants/registry.yml`
 (`local`, `both`, `oidc`: the manifest's enum, so the deploy refuses anything else), becomes the API's `AUTH_MODE`. Switching is a one-line PR and **Actions → deploy**; no app login.
 What each mode allows (the app's spec 5.5):
 
@@ -319,7 +319,7 @@ and the old CA name"). The order below is `docs/runbooks/onboard-service.md`'s "
 which says why each step is where it is.
 
 Fix forward first: a failed tenant deploy leaves the core and the other tenants running, and a bad image is undone by
-reverting the last `bump-happybabytracker` pull request (`git revert -m 1 <merge>`; #184, the latest, reverted cleanly
+reverting the last `bump/happybabytracker` pull request (`git revert -m 1 <merge>`; #184, the latest, reverted cleanly
 on 2026-12-02). Whatever you
 do, the data stays on `edge_happybabytracker-data`: nothing below removes or recreates it, and the tenant is brought
 down without `-v`.

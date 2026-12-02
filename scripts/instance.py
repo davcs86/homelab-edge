@@ -1,0 +1,60 @@
+"""The owner's instance directory and the paths inside it: EDGE_INSTANCE_DIR, default `instance`, relative to the repo root.
+The only place they are spelled, with scripts/instance.sh (shell) and playbooks/group_vars/all/instance.yml (Ansible)."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT = "instance"  # the instance directory when EDGE_INSTANCE_DIR is unset or empty
+
+
+def instance_dir() -> Path:
+    return (ROOT / (os.environ.get("EDGE_INSTANCE_DIR") or DEFAULT)).resolve()
+
+
+def inventory_dir(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / "inventory"
+
+
+def inventory_file(inst: Path | None = None) -> Path:
+    return inventory_dir(inst) / "hosts.yml"
+
+
+def vars_dir(inst: Path | None = None) -> Path:
+    return inventory_dir(inst) / "group_vars" / "all"
+
+
+def secrets_dir(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / "secrets"
+
+
+def sops_config(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / ".sops.yaml"
+
+
+def tenants_dir(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / "tenants"
+
+
+def registry_file(inst: Path | None = None) -> Path:
+    return tenants_dir(inst) / "registry.yml"
+
+
+def policy_file(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / "policy" / "policy.hujson"
+
+
+def core_versions() -> Path:
+    return ROOT / "versions.yml"
+
+
+def tenant_versions(inst: Path | None = None) -> Path:
+    return vars_dir(inst) / "tenant-versions.yml"
+
+
+def tenant_versions_doc(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / "docs" / "tenant-versions.md"
+
+
+def edge_vars_files(inst: Path | None = None) -> list[Path]:
+    """What the edge play sees as variables: the core pins, the inventory's group `all` in name order, the registry."""
+    return [core_versions(), *sorted(vars_dir(inst).glob("*.yml")), registry_file(inst)]

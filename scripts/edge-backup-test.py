@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders the backup scripts and units with the prod group_vars; runs the app-uid snapshot function against a tree
+"""Renders the backup scripts and units with the instance's group_vars; runs the app-uid snapshot function against a tree
 that mimics Docker's modes while a writer commits (root only; EDGE_BACKUP_TEST_REQUIRE_ROOT=1 turns a skip into a failure)."""
 import os
 import re
@@ -13,10 +13,10 @@ from pathlib import Path
 import jinja2
 import yaml
 
+import instance
 import tenant_test_vars
 
 ROOT = Path(__file__).resolve().parent.parent
-VARS_DIR = ROOT / "inventories/prod/group_vars/all"
 APP_UID = 10001
 AS_APP = f"setpriv --reuid={APP_UID} --regid={APP_UID} --clear-groups"
 AS_APP_NO_GROUPS = AS_APP.split()
@@ -47,7 +47,7 @@ SNAPSHOT_FN = [
 
 def load_vars():
     raw = {}
-    for f in sorted(VARS_DIR.glob("*.yml")):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     resolved = dict(raw)
@@ -237,6 +237,11 @@ class Structure(unittest.TestCase):
             desc = next(ln for ln in lines(render(item["content"], fv)) if ln.startswith("Description="))
             self.assertEqual(desc, next(ln for ln in lines(UNITS[name]) if ln.startswith("Description=")).replace(
                 f"lldap{real} backup", "lldap, ok, ok-files backup"), name)
+
+    def test_platform_code_names_no_tenant(self):  # tenants come from the model only
+        for t in V["edge_tenant_model"]["tenants"]:
+            for path in ("roles/backup/templates/edge-backup.sh.j2", "roles/backup/templates/edge-backup-verify.sh.j2"):
+                self.assertNotIn(t["name"], (ROOT / path).read_text(), path)
 
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], r"^backup\.ts\.\S+ ssh-ed25519 [A-Za-z0-9+/]{40,}$")

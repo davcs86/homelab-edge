@@ -5,8 +5,9 @@
 # Requires SOPS_AGE_SSH_PRIVATE_KEY_FILE.
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-login_server="https://hs.$(awk '/^domain:/{print $2}' "$repo_root/inventories/prod/group_vars/all/main.yml")"
+# shellcheck source=scripts/instance.sh
+. "$(dirname "$0")/instance.sh"
+login_server="https://hs.$(awk '/^domain:/{print $2}' "$EDGE_VARS_DIR/main.yml")"
 
 case "${1:?up|down}" in
   up)
@@ -16,7 +17,7 @@ case "${1:?up|down}" in
       ci) keyfile=ci-authkey.sops.yaml keyname=tailscale_ci_authkey peer="${3:-db}" ;;
       *) echo "unknown role: $role (deploy|ci)" >&2; exit 2 ;;
     esac
-    authkey="$(sops decrypt --extract "[\"$keyname\"]" "$repo_root/secrets/$keyfile")"
+    authkey="$(sops decrypt --extract "[\"$keyname\"]" "$EDGE_SECRETS_DIR/$keyfile")"
     echo "::add-mask::$authkey"
     sudo mkdir -p /run/tailscale
     # shellcheck disable=SC2024  # the log belongs to the runner user on purpose

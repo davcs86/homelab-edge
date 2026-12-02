@@ -1,5 +1,8 @@
 ---
 # Inputs are validated by "Check the inputs"; usage: docs/runbooks/tailnet-devices.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Tailnet node administration
   hosts: edge
   become: true
@@ -92,7 +95,7 @@
           no_log: true
         - name: Encrypt
           community.sops.sops_encrypt:
-            path: "{{ playbook_dir }}/../secrets/ci-authkey.sops.yaml"
+            path: "{{ instance_secrets_dir }}/ci-authkey.sops.yaml"
             content_yaml:
               tailscale_ci_authkey: "{{ (_ci_key.stdout | from_json).key }}"
               expires_at: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime((_ci_key.stdout | from_json).expiration.seconds) }}"
@@ -129,7 +132,7 @@
               'set-tags': 'Tagged ' ~ _name ~ ': ' ~ _tags | join(' '),
               'force-reauth': _name ~ ' must log in again',
               'remove-device': 'Removed ' ~ _name,
-              'mint-ci-key': 'New tag:ci key committed to secrets/ci-authkey.sops.yaml (valid ' ~ (ci_key_hours | default(24)) ~ ' h)'}[action] }}
+              'mint-ci-key': 'New tag:ci key committed to the instance (ci-authkey.sops.yaml, valid ' ~ (ci_key_hours | default(24)) ~ ' h)'}[action] }}
 
     - name: Show the summary
       ansible.builtin.debug:
