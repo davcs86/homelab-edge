@@ -112,9 +112,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   Authelia's flow lists, which its template now also writes as JSON), a name written bare into YAML must read back as
   itself, and each name the core owns (read from its compose, Caddy and Gatus templates and `scripts/core_secret_keys.py`)
   or another tenant derives (client id, Gatus endpoint, Caddy matcher, container, volume, link) is refused when claimed
-  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). Patterns are bounded rather than timed: a
-  repeated group holding a repeat or an alternation is refused, polynomial backtracking within the length caps is the
-  accepted residue. `mem_limit` stays unbounded: its ceiling is the droplet's, an owner decision the registry review
+  twice, as it is used (`-` and `_` folded where Caddy or Gatus fold them). Patterns are bounded by shape, not timed: a
+  repeated group holding an alternation or a variably counted atom (`?` and `{0,n}` included: `(aa?)+` took 16 s on
+  41 characters) is refused; quantifiers side by side outside such a group remain, their cost a power of the value's
+  length whose degree is their count, within the 256- and 1024-character caps: the accepted residue. `mem_limit` stays unbounded: its ceiling is the droplet's, an owner decision the registry review
   makes.
 
 ## Known traps

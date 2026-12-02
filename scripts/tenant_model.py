@@ -71,17 +71,25 @@ def python_pattern(pattern: str) -> str:
     return "".join(out)
 
 
-def _repeat_at(pattern: str, i: int) -> bool:
-    """Whether a quantifier that may repeat more than once starts at pattern[i] (`?` and `{0,1}`-like ones do not)."""
+def _quantifier_at(pattern: str, i: int) -> tuple[bool, bool]:
+    """(repeats, varies) for a quantifier starting at pattern[i]: whether it can match more than once, and whether the
+    number of times it matches is not fixed (`?`, `*`, `+`, `{n,}`, `{n,m}` with m > n; a fixed `{n}` neither varies)."""
     if pattern[i:i + 1] in ("*", "+"):
-        return True
+        return True, True
+    if pattern[i:i + 1] == "?":
+        return False, True
     m = re.match(r"\{(\d+)(,(\d*))?\}", pattern[i:])
-    return bool(m) and (m.group(2) is not None and (m.group(3) == "" or int(m.group(3)) > 1) or int(m.group(1)) > 1)
+    if not m:
+        return False, False
+    low = int(m.group(1))
+    high = low if m.group(2) is None else None if m.group(3) == "" else int(m.group(3))
+    return high is None or high > 1, high is None or high > low
 
 
 def _repeated_group_repeats(pattern: str) -> bool:
-    """Whether a group that repeats holds a repeat or an alternation (`(a+)+`, `(a|aa)*`): the shapes whose backtracking
-    grows exponentially with the value. Overlapping repeats side by side (`a*a*a*$`) grow polynomially and pass."""
+    """Whether a group that repeats holds an atom matched a variable number of times (`?` and `{0,n}` included) or an
+    alternation: `(a+)+`, `(aa?)+`, `(a|aa)*`, whose backtracking grows exponentially with the value. Overlapping
+    repeats side by side (`a*a*a*$`), outside any repeated group, grow polynomially and pass."""
     stack, i, in_class = [False], 0, False
     while i < len(pattern):
         c = pattern[i]
@@ -96,12 +104,15 @@ def _repeated_group_repeats(pattern: str) -> bool:
             continue
         elif c == "(":
             stack.append(False)
+            if pattern.startswith("(?", i):  # a group modifier (?: (?= (?! (?<= (?<!), not a quantifier
+                i += 2
         elif c == ")" and len(stack) > 1:
-            inner, repeats = stack.pop(), _repeat_at(pattern, i + 1)
+            inner = stack.pop()
+            repeats, varies = _quantifier_at(pattern, i + 1)
             if inner and repeats:
                 return True
-            stack[-1] = stack[-1] or inner or repeats
-        elif c == "|" or _repeat_at(pattern, i):
+            stack[-1] = stack[-1] or inner or varies
+        elif c == "|" or _quantifier_at(pattern, i)[1]:
             stack[-1] = True
         i += 1
     return False
@@ -281,7 +292,7 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         if len(pattern) > MAX_PATTERN_LENGTH:
             raise fail(f"{where}: a pattern of {len(pattern)} characters is longer than {MAX_PATTERN_LENGTH}")
         if _repeated_group_repeats(pattern):
-            raise fail(f"{where}: {pattern!r}: a repeated group holds a repeat or an alternation (exponential backtracking)")
+            raise fail(f"{where}: {pattern!r}: a repeated group holds an alternation or a variably counted atom (exponential backtracking)")
         try:
             re.compile(python_pattern(pattern))
         except Exception as e:  # re.error, but also OverflowError and RecursionError: never a traceback

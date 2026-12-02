@@ -192,8 +192,10 @@ must resolve within it (it may reference only itself, not even the meta-schema's
 manifest, naming the field. Other differences are not translated, so write patterns that read alike in both: Python
 honours inline flags such as `(?i)` (an ECMA syntax error), reads `\A` and `\Z` as anchors (ECMA: the letters), and
 gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII); `\s` differs in a few code points. A manifest pattern is
-at most 256 characters and may not repeat a group holding a repeat or an alternation (exponential backtracking); a value
-longer than 1024 characters is refused rather than run against a pattern.
+at most 256 characters and may not repeat a group holding an alternation or an atom matched a variable number of times,
+`?` and `{0,n}` included (exponential backtracking); a value longer than 1024 characters is refused rather than run
+against a pattern. Quantifiers side by side outside a repeated group (`a*a*a*$`) are not refused: their cost is a power
+of the value's length, bounded only by the two caps.
 
 A manifest holds the line against a hostile author. A URL path (`redirect_path`, a route's, a probe's and a healthcheck's
 `path`) is `^/[A-Za-z0-9._~/-]*$`, and a rate limit's `paths` may add `*` (Caddy's matcher wildcard); a secret file's

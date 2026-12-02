@@ -161,9 +161,12 @@ field and, for a clash, both sources; nothing on the edge changes:
   letters, digits and `. _ ~ / -`; a rate limit's `paths` may add `*`. A secret file's `path` and a backup's `sqlite` have no
   `.` or `..` component. A tenant, link, volume, adopted-volume or profile name must read back from YAML as itself
   (`null`, `true`, `on` and the like do not).
-- **Patterns.** A manifest pattern is at most 256 characters and may not repeat a group that holds a repeat or an
-  alternation (`(a+)+`, `(a|aa)*`); a value longer than 1024 characters is refused rather than checked against a pattern.
-  Overlapping repeats side by side (`a*a*a*$`) still backtrack polynomially within that cap: keep patterns simple.
+- **Patterns.** A manifest pattern is at most 256 characters and may not repeat a group that holds an alternation or
+  an atom matched a variable number of times, `?` and `{0,n}` included (`(a+)+`, `(aa?)+`, `(a|aa)*`); a value longer
+  than 1024 characters is refused rather than checked against a pattern. Not refused: quantifiers side by side outside a
+  repeated group (`a*a*a*$`), whose cost grows as the value's length to the power of their number. The caps bound it,
+  but a pattern with several of them can still stall the deploy, and the check is by shape, not by time: keep patterns
+  simple.
 - `mem_limit` has no upper bound in the model: the right ceiling depends on the droplet the owner picks, so the
   registry's reviewer checks it.
 
