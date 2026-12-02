@@ -205,7 +205,7 @@ Three rules settle how commsgun's configuration fits without a loop (author's ca
   type (a list stays a list).
 - Registry setting values may contain references; they are resolved recursively with the same rules.
 - There is no iteration. The instance writes commsgun's `apps` list explicitly in the registry, one entry per app,
-  each naming its key and senders by reference. Key order is preserved, so today's JSON is reproduced exactly.
+  each naming its key and senders by reference. The result equals today's value as parsed JSON.
 
 Env files keep today's single-quoted form, so the existing rule stands: a secret used in an env value may not contain
 `'`, `\`, CR or LF, and the role asserts it.

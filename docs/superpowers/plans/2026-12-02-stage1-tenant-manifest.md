@@ -273,7 +273,7 @@ Rollback: revert the PR and deploy; the services return to the core project on t
 **Interfaces:**
 - Registry entry: subnet `172.16.200.48/28`; routes `mcp: {zone: public, label: webhooks-mcp, host_port: 9100}` and `ingest: {zone: private, label: webhooks, host_port: 9101}`; `adopt_volumes: {data: edge_webhooks-data}`.
 - Manifest must reproduce: env `AUTH_MODE=oauth`, `OAUTH_ISSUER=${platform.sso_issuer}`, `OAUTH_RESOURCE=${route.mcp.origin}/mcp`, `INGEST_BASE_URLS` as `{json: {default: "${route.ingest.origin}"}}` (contract C4 and WM-09: the `default` key must exist); route `mcp` with `kind: mcp`, `path: /mcp`, rate limit `like: mcp`, `body_limit: 1MB`; route `ingest` with `staging_vm: allow`, `body_limit: 262144`; MCP OIDC client `claude` with scopes `[webhooks-mcp, offline_access]` and `access_token: 5m`; probes `portal-requires-auth` (POST `/mcp`, 401, public) and `ingest-private` (`/healthz`, 200); `needs_sso_issuer`; memory 192m; no backup entry (none exists today).
-- Accepted renames, to list in `renames.yml` and the PR: Gatus `webhooks-ingest-private` becomes `webhooks-mcp-ingest-private` (new history); Caddy matcher and zone names.
+- Accepted renames, to list in `renames.yml` and the PR: Gatus `webhooks-ingest-private` becomes `webhooks-mcp-ingest-private` (new history); Caddy matcher and zone names. Authelia's custom lifespan `webhooks-mcp` is renamed after the client id, `webhooks-mcp-claude`, with the same values.
 
 - [ ] **Step 1: Capture before.**
 - [ ] **Step 2: Write manifest and registry entry; remove the hand wiring.**
@@ -314,7 +314,7 @@ edge_links:
 
 - [ ] **Step 1: Capture before.**
 - [ ] **Step 2: Write the manifest, registry entry and link; remove the hand wiring.**
-- [ ] **Step 3: Add the test** `test_commsgun_config_json_is_byte_identical` to `scripts/tenant-manifest-test.py`: render `COMMSGUN_CONFIG` from the real manifest and registry with fake secrets and compare it to the string `commsgun-config.json.j2` produced on `main` for the same inputs (commit that string as a fixture in this PR, generated in Step 1).
+- [ ] **Step 3: Add the test** `test_commsgun_config_json_equals_todays` to `scripts/tenant-manifest-test.py`: render `COMMSGUN_CONFIG` from the real manifest and registry with fake secrets, parse it, and compare it as JSON with the parsed string `commsgun-config.json.j2` produced on `main` for the same inputs (commit that string as a fixture in this PR, generated in Step 1). Equality is as parsed JSON, not bytes: Jinja's `tojson` sorts keys, spaces separators and escapes `<`, `>` and `&`, and commsgun parses the value, so key order and spacing carry no meaning.
 - [ ] **Step 4: Run** the snapshot diff and all CI scripts. Expected: env identical; Caddy and Gatus identical in behaviour and names; the link network keeps the name `edge_authelia-smtp`.
 - [ ] **Step 5: Update `docs/runbooks/commsgun.md`** (`-f /opt/edge/tenants/commsgun/compose.yml`, including the `commsgun-admin` CLI lines) and `secrets/README.md`.
 - [ ] **Step 6: Commit** `feat(tenant): commsgun as a tenant`. Owner deploys and runs `verify`. Confirm: a password-reset mail from Authelia arrives; the `commsgun-smtp` probe is healthy; `docker network inspect edge_authelia-smtp` shows only Authelia and `commsgun-api`.
