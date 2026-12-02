@@ -139,7 +139,7 @@ connector's pre-registered client ID, then reconnect; paste it back when returni
 
 1. Create the new person (§ 3); they get a new `sub` at first login.
 2. In each app, unlink the old identity and link the new one (§ 5): xstockstrat `manage-users.py unlink-sso <email>`;
-   commsgun `docker compose run --rm -T commsgun-admin admin unlink <username>`; happybabytracker parents through the
+   commsgun `docker compose -f /opt/edge/tenants/commsgun/compose.yml run --rm -T commsgun-admin admin unlink <username>`; happybabytracker parents through the
    admin's unlink, its admin through `docker compose run --rm -T happybabytracker-api admin unlink-sso <username>`;
    webhooks-mcp nothing to unlink (give the new person group `webhooks-mcp`).
 3. Remove the old person (§ 4: `sso-sub` cleared, Authelia identifier left); the old username is never reused.
@@ -182,8 +182,9 @@ refuses a username that already has a row.
 ### 9.2 The file notifier (fallback)
 
 Since P5 Authelia mails through commsgun. Its template and tasks read the server, login, sender, TLS name and CA only
-from the inventory's `sso_smtp`, which takes them from commsgun's variables and the SOPS keys `commsgun_app_key_authelia`,
-`commsgun_senders.authelia.default_sender` and `commsgun_smtp_tls_ca_crt`.
+from the inventory's `sso_smtp`: the address and TLS name are literals that repeat commsgun's link `authelia-smtp` and its
+SMTP TLS set (`scripts/tenant-manifest-test.py` keeps them equal), the rest are the SOPS keys `commsgun_app_key_authelia`,
+`commsgun_senders.authelia.default_sender` and `commsgun_smtp_tls_ca_crt` (written as `authelia/config/certs/authelia-smtp-ca.crt`).
 
 The file notifier is the fallback while commsgun stays down: a PR replaces the `notifier.smtp` block in
 `roles/stack/templates/authelia-config.yml.j2` with `filesystem: {filename: /data/notification.txt}`,
@@ -282,6 +283,6 @@ logins fail. In P1 no app holds a secret yet.
    (`docs/runbooks/commsgun.md` § 2, step 3): it creates the pair whole. Merge.
 2. Deploy: Authelia restarts with the new hash.
 3. Give the app the plain value: xstockstrat copies it into its config service (`ui/oidc.client_secret`, § 6 step 2);
-   commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its UI env, restarted on
-   change by the same deploy); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
+   commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its `commsgun-ui.env`; the env-file
+   change recreates the UI); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
    (`OIDC_CLIENT_SECRET` in its `happybabytracker-ui.env`; the env-file change recreates the UI).

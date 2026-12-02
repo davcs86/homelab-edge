@@ -27,13 +27,17 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import sso_sync  # noqa: E402
+import tenant_model  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("authelia_config_test", ROOT / "scripts/authelia-config-test.py")
 cfg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cfg)
-_cg_spec = importlib.util.spec_from_file_location("commsgun_config_test", ROOT / "scripts/commsgun-config-test.py")
-cg = importlib.util.module_from_spec(_cg_spec)
-_cg_spec.loader.exec_module(cg)
+_snap_spec = importlib.util.spec_from_file_location("tenant_snapshot", ROOT / "scripts/tenant-snapshot.py")
+snapshot = importlib.util.module_from_spec(_snap_spec)
+_snap_spec.loader.exec_module(snapshot)
+_mt_spec = importlib.util.spec_from_file_location("tenant_manifest_test", ROOT / "scripts/tenant-manifest-test.py")
+mt = importlib.util.module_from_spec(_mt_spec)
+_mt_spec.loader.exec_module(mt)
 
 IMAGE = cfg.V["authelia_image"]
 REQUIRE = os.environ.get("SSO_STACK_TEST_REQUIRE_DOCKER") == "1"
@@ -68,8 +72,8 @@ class PinnedImage(unittest.TestCase):
         cls.dir.chmod(0o755)
         (cls.dir / "config").mkdir(mode=0o755)
         (cls.dir / "config/certs").mkdir(mode=0o755)  # certificates_directory must exist
-        (cls.dir / "config/certs/commsgun-smtp-ca.crt").write_text(smtp_ca_pem())
-        (cls.dir / "config/certs/commsgun-smtp-ca.crt").chmod(0o644)
+        (cls.dir / "config/certs/authelia-smtp-ca.crt").write_text(smtp_ca_pem())
+        (cls.dir / "config/certs/authelia-smtp-ca.crt").chmod(0o644)
         pairs = init_secrets.oidc_client_pairs()
         conf = cls.dir / "config/configuration.yml"
         conf.write_text(cfg.render(pairs))
@@ -109,6 +113,12 @@ class PinnedImage(unittest.TestCase):
 PROJECT = "sso-stack-test"
 SERVICES = ("lldap", "authelia")
 COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; commsgun-admin is profiled, never started
+# The commsgun tenant as the registry, its manifest and roles/tenant render it; its link is the core's authelia-smtp.
+CG = next(t for t in cfg.V["edge_tenant_model"]["tenants"] if t["name"] == "commsgun")
+[LINK] = cfg.V["edge_tenant_model"]["links"]
+CG_API_ADDRESS = next(x for x in CG["services"] if x["key"] == "api")["addresses"]["default"]
+CG_SMTP_ADDRESS, CG_SERVER_NAME = LINK["address"], CG["secrets"]["smtp_tls"]["server_name"]
+SSO_GROUPS = cfg.V["sso_groups"] + cfg.V["edge_tenant_model"]["sso_groups"]  # the deploy's --groups
 HEALTH_URLS = {"authelia": f"http://127.0.0.1:{cfg.V['authelia_port']}/api/health",
                "lldap": f"http://127.0.0.1:{cfg.V['lldap_ui_port']}/health"}
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -124,9 +134,14 @@ def stack_test_secrets():
     return s | init_secrets.oidc_client_pairs()
 
 
+def smtp_tls_pki():
+    """The STARTTLS set of commsgun's SMTP listener as init_secrets generates it, for the notifier's server name."""
+    return init_secrets.tls_set_pki("commsgun_smtp_tls", CG_SERVER_NAME)
+
+
 def smtp_ca_pem():
     """The public CA certificate only: Authelia's certificates_directory needs it, nothing else of the set."""
-    return init_secrets.smtp_tls_pki()["commsgun_smtp_tls_ca_crt"]
+    return smtp_tls_pki()["commsgun_smtp_tls_ca_crt"]
 
 
 @unittest.skipUnless(REQUIRE or docker_ready(), "docker is required")
@@ -138,29 +153,28 @@ class HardenedStart(unittest.TestCase):
         cls.dir = Path(tempfile.mkdtemp())
         cls.dir.chmod(0o750)
         s = stack_test_secrets()
-        pki = init_secrets.smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
-        c = cg.secrets(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"],
-                       commsgun_smtp_tls_server_crt=pki["commsgun_smtp_tls_server_crt"],
-                       commsgun_smtp_tls_server_key=pki["commsgun_smtp_tls_server_key"])
+        pki = smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
+        c = mt.Commsgun().secrets(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
         s["commsgun_app_key_authelia"] = c["commsgun_app_key_authelia"]
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)
         (cls.dir / "authelia/config/certs").mkdir(mode=0o755)
-        cls.smtp_ca = cls.dir / "authelia/config/certs/commsgun-smtp-ca.crt"
+        cls.smtp_ca = cls.dir / "authelia/config/certs/authelia-smtp-ca.crt"
         cls.smtp_ca.write_text(pki["commsgun_smtp_tls_ca_crt"])
         cls.smtp_ca.chmod(0o644)
         (cls.dir / "lldap").mkdir(mode=0o750)
-        cls.write_commsgun(c, pki)
+        tenant = cls.write_commsgun(c)
         conf = cls.dir / "authelia/config/configuration.yml"
         conf.write_text(cfg.render(s))
         conf.chmod(0o644)
         for task, path in ((cfg.AUTHELIA_ENV_TASK, "authelia/authelia.env"), (cfg.LLDAP_ENV_TASK, "lldap/lldap.env")):
             (cls.dir / path).write_text(cfg.render_env(task, s))  # compose's env_file: the deploy's single-quoted shape
             (cls.dir / path).chmod(0o600)
-        services = {n: cfg.S[n] for n in (*SERVICES, *COMMSGUN, "commsgun-admin")}
-        nets = sorted({n for svc in services.values() for n in svc.get("networks", [])})  # a list or a mapping of names
-        mini = {"name": PROJECT, "services": services, "networks": {n: cfg.COMPOSE["networks"][n] for n in nets},
-                "volumes": {v: cfg.COMPOSE["volumes"][v] for v in (*(f"{n}-data" for n in SERVICES), "commsgun-data")}}
+        # One project: the core's services and networks, and the tenant's own network and services, on a fresh volume.
+        services = {**{n: cfg.S[n] for n in SERVICES}, **tenant["services"]}
+        networks = {n: cfg.COMPOSE["networks"][n] for n in ("authelia", LINK["name"])} | {CG["network"]: tenant["networks"][CG["network"]]}
+        mini = {"name": PROJECT, "services": services, "networks": networks,
+                "volumes": {**{v: cfg.COMPOSE["volumes"][v] for v in (f"{n}-data" for n in SERVICES)}, "data": None}}
         (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
         cls.compose("down", "-v", check=False)  # a stale project from a crashed run
         cls.compose("create", "--no-recreate", "lldap", "authelia")
@@ -184,22 +198,26 @@ class HardenedStart(unittest.TestCase):
                   file=sys.stderr)
 
     @classmethod
-    def write_commsgun(cls, c, pki):
-        """The deploy's env files and TLS files; the only test change is the fake provider, so nothing leaves the runner."""
-        (cls.dir / "commsgun").mkdir(mode=0o750)
-        api = cg.render_env("Commsgun API environment", c)
-        assert api.count('"name": "resend"') == 1
-        api = api.replace('"name": "resend"', '"name": "fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
-        for name, text in (("api.env", api), ("ui.env", cg.render_env("Commsgun dashboard environment", c))):
-            (cls.dir / "commsgun" / name).write_text(text)
-            (cls.dir / "commsgun" / name).chmod(0o600)
-        tls = cls.dir / "commsgun/smtp-tls"
-        tls.mkdir()
-        for name, k, mode in (("server.crt", "commsgun_smtp_tls_server_crt", "0444"), ("server.key", "commsgun_smtp_tls_server_key", "0400")):
-            (tls / name).write_text(pki[k])
-            subprocess.run(["sudo", "-n", "chown", "10001:10001", str(tls / name)], check=True)
-            subprocess.run(["sudo", "-n", "chmod", mode, str(tls / name)], check=True)
-        tls.chmod(0o555)
+    def write_commsgun(cls, c):
+        """The tenant role's env files, secret files and compose file; the only test changes are the fake provider, so
+        nothing leaves the runner, and the project's own volume in place of the adopted one. Returns the compose file."""
+        text, _ = snapshot.environments({})
+        ctx = {"authelia_public_hostname": cfg.V["authelia_public_hostname"], "ansible_managed": "sso-stack-test"}
+        rendered = tenant_model.render(CG, c, cfg.V)
+        files = snapshot.tenant_files(text, ctx, CG, rendered)
+        assert files["commsgun-api.env"].count('"name":"resend"') == 1
+        files["commsgun-api.env"] = files["commsgun-api.env"].replace('"name":"resend"', '"name":"fake"') + "COMMSGUN_ALLOW_FAKE='1'\n"
+        tenant = yaml.safe_load(files.pop("compose.yml"))
+        assert tenant["volumes"] == {"data": {"external": True, "name": "edge_commsgun-data"}}
+        for name, content in files.items():
+            (cls.dir / name).write_text(content)
+            (cls.dir / name).chmod(0o600)
+        for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
+            (cls.dir / f["path"]).parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+            (cls.dir / f["path"]).write_text(f["content"])
+            subprocess.run(["sudo", "-n", "chown", f"{f['uid']}:{f['uid']}", str(cls.dir / f["path"])], check=True)
+            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.dir / f["path"])], check=True)
+        return tenant
 
     @classmethod
     def sync(cls, cmd):
@@ -207,7 +225,7 @@ class HardenedStart(unittest.TestCase):
         args = [sys.executable, str(ROOT / "scripts/sso_sync.py"), cmd, "--lldap-url", LLDAP_URL,
                 "--compose", str(cls.dir / "compose.yml")]
         if cmd == "ensure":
-            args += ["--groups", *cfg.V["sso_groups"], "--bind-user", cfg.V["authelia_ldap_bind_user"],
+            args += ["--groups", *SSO_GROUPS, "--bind-user", cfg.V["authelia_ldap_bind_user"],
                      "--bind-email", cfg.V["authelia_ldap_bind_email"]]
         stdin = {"admin_password": cls.secrets["lldap_admin_password"]}
         if cmd == "ensure":
@@ -271,10 +289,10 @@ class HardenedStart(unittest.TestCase):
     def test_p5_the_enqueue_publish_and_the_admin_path_reach_the_commsgun_network_listeners(self):
         self.commsgun_up()
         self.assertEqual(self.get("http://127.0.0.1:9200/healthz"), 200)  # the publish lands on the .10 listener (Assumption 6)
-        self.assertEqual(self.get(f"http://{cfg.V['commsgun_api_address']}:9201/healthz"), 200)  # the host-network path
+        self.assertEqual(self.get(f"http://{CG_API_ADDRESS}:9201/healthz"), 200)  # the host-network path
         nets = self.inspect("commsgun-api")["NetworkSettings"]["Networks"]
-        self.assertEqual(nets[f"{PROJECT}_commsgun"]["IPAddress"], cfg.V["commsgun_api_address"])
-        self.assertEqual(nets[f"{PROJECT}_authelia-smtp"]["IPAddress"], cfg.V["commsgun_smtp_address"])
+        self.assertEqual(nets[f"{PROJECT}_commsgun"]["IPAddress"], CG_API_ADDRESS)
+        self.assertEqual(nets[f"{PROJECT}_authelia-smtp"]["IPAddress"], CG_SMTP_ADDRESS)
         self.assertEqual(nets[f"{PROJECT}_commsgun"].get("GwPriority"), 1)
         self.assertEqual(self.inspect("commsgun-ui")["State"]["Health"]["Status"], "healthy")  # its import went through 9201
 
@@ -303,7 +321,7 @@ class HardenedStart(unittest.TestCase):
 
     def test_p5_the_listener_refuses_mail_and_hides_auth_before_starttls(self):
         self.commsgun_up()
-        addr, name = cfg.V["commsgun_smtp_address"], cfg.V["commsgun_smtp_tls_server_name"]
+        addr, name = CG_SMTP_ADDRESS, CG_SERVER_NAME
         with smtplib.SMTP(addr, 9203, timeout=10) as s:
             s.ehlo()
             self.assertFalse(s.has_extn("auth"))
@@ -316,7 +334,7 @@ class HardenedStart(unittest.TestCase):
 
     def test_p5_authelia_reaches_only_the_smtp_port_of_commsgun(self):
         self.commsgun_up()
-        api, smtp = cfg.V["commsgun_api_address"], cfg.V["commsgun_smtp_address"]
+        api, smtp = CG_API_ADDRESS, CG_SMTP_ADDRESS
         for url in (f"http://{smtp}:9200/healthz", f"http://{smtp}:9201/healthz", f"http://{api}:9201/healthz", f"http://{api}:9200/healthz"):
             # busybox wget's -T does not bound a connect that is dropped (not refused); timeout(1) does
             r = self.compose("exec", "-T", "authelia", "timeout", "5", "wget", "-T", "3", "-q", "-O-", url, check=False)
@@ -425,7 +443,7 @@ class HardenedStart(unittest.TestCase):
 
     def test_the_sync_ensures_lldap_and_reconciles_each_sub_on_the_live_pair(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr)
-        self.assertSummary(self.ensure_first, {"created_groups": cfg.V["sso_groups"], "created_attribute": True,
+        self.assertSummary(self.ensure_first, {"created_groups": SSO_GROUPS, "created_attribute": True,
                                                "created_bind_user": True})
         self.assertSummary(self.reconcile_first, {"copied_to_lldap": [], "added_to_authelia": [], "mismatched": [], "unchanged": 0})
         person_pw = self.add_person("t6person", ["sso_people"])

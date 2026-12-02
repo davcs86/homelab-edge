@@ -15,7 +15,6 @@ age -d -i /etc/edge-backup/restore-test.agekey "$archive" | tar -C "$work" -xf -
 ( cd "$work" && sha256sum -c MANIFEST.sha256 >/dev/null )
 sqlite3 "$work/authelia/db.sqlite3" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL authelia database integrity"; exit 1; }
 sqlite3 "$work/lldap/users.db" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL lldap database integrity"; exit 1; }
-sqlite3 "$work/commsgun/commsgun.db" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL commsgun database integrity"; exit 1; }
 {% for b in edge_tenant_model.backups %}
 sqlite3 "$work/{{ b.tenant }}/{{ b.file }}" 'PRAGMA integrity_check;' | grep -qx ok || { echo "FAIL {{ b.tenant }} database {{ b.file }} integrity"; exit 1; }
 {% endfor %}
@@ -44,7 +43,6 @@ echo "live nodes:     $live"
 echo "noise key:      matches production"
 echo "authelia database: integrity ok"
 echo "lldap database: integrity ok"
-echo "commsgun database: integrity ok"
 {% for b in edge_tenant_model.backups %}
 echo "{{ b.tenant }} database {{ b.file }}: integrity ok"
 {% endfor %}

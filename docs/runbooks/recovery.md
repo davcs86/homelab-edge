@@ -90,7 +90,7 @@ sudo chown 10001:10001 "$V/$DB"
   reconcile (an identifier the restored Authelia copy lacks comes back from lldap; a `sub` the restored lldap copy lacks
   comes back from Authelia), and only then "Start the stack" starts Authelia, so it never serves before the reconcile. A
   mismatch stops the deploy: `docs/runbooks/sso.md` § 9.5.
-- **commsgun:** `sudo docker compose -f /opt/edge/compose.yml start commsgun-api commsgun-ui`.
+- **commsgun:** `sudo docker compose -f /opt/edge/tenants/commsgun/compose.yml start commsgun-api commsgun-ui`.
 
 The restored copy is as old as the archive: Authelia loses second factors enrolled and refresh tokens issued since then,
 lldap loses people and password changes, commsgun the messages queued. Undo and clean up the `*.pre-restore` files as in

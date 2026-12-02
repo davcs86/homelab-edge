@@ -139,36 +139,41 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   internet client (measured 2026-11-19), so it never used it; the fix is in xstockstrat. The former names
   `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served at all (owner, 2026-11-20): no redirect, no certificate,
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
-- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (`commsgun_enqueue_private_hostname`,
-  `comms.private.<domain>`, container port 9200) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
+- **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (the tenant's route `enqueue`,
+  `comms.private.<domain>`, container port 9200; `tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
   and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
-  - Admin port 9201 is never published. The two containers sit on their own compose network (`commsgun`), so no other stack
+  - Admin port 9201 is never published. The two containers sit on their tenant network (`commsgun`, 172.16.200.0/28), so no other
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
   - Since SSO P5 the hub also sits on `authelia-smtp`, a network shared only with Authelia, for its SMTP submission listener (9203, never
-    published; STARTTLS with the edge-local CA and the `authelia` app key are its controls). Both networks have fixed subnets and the hub fixed
-    addresses (`commsgun_api_address`, `commsgun_smtp_address`), and each listener binds to one address, so 9200/9201 never answer on
+    published; STARTTLS with the edge-local CA and the `authelia` app key are its controls). Since stage 1 it is a link the core project owns
+    (`edge_links`; Docker name `edge_authelia-smtp`, which the tenant declares external), so the core never names commsgun. Both networks have
+    fixed subnets and the hub fixed addresses (the manifest's `addresses`, 172.16.200.10; the link's `address`, 172.16.200.26, which
+    `sso_smtp.address` repeats), and each listener binds to one address, so 9200/9201 never answer on
     `authelia-smtp` and 9203 never answers on `commsgun`. The `commsgun` attachment carries `gw_priority: 1`: without it the
     `127.0.0.1:9200` publish lands on the `authelia-smtp` endpoint and resets (shown in CI, `sso-stack-test.py`). The admin CLI runs as the
-    `commsgun-admin` service with `network_mode: none`, since a `compose run` of `commsgun-api` would ask for the same fixed addresses.
-  - The container is `read_only` and runs as uid 10001, so `/data` must be the named volume `commsgun-data`. A bind mount would be root-owned and
+    `commsgun-admin` service (the manifest's profile service `admin`) with `network_mode: none`, since a `compose run` of `commsgun-api` would ask for the same fixed addresses.
+  - The container is `read_only` and runs as uid 10001, so `/data` must be a named volume (`edge_commsgun-data`, adopted by the tenant). A bind mount would be root-owned and
     the container would exit at start. The store (SQLite, `/data/commsgun.db`) is in the twice-daily edge backup (SSO spec decision 17); queued
     messages still expire within 24 hours.
   - The two image pins (`commsgun_api_image`, `commsgun_ui_image`) move together: `bump-commsgun` proposes a pair only when both
-    images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (`body_limits.commsgun_enqueue`,
+    images carry the same revision label and refuses a mismatched or unlabelled pair. Caddy's body cap (the route `enqueue`'s `body_limit`,
     262144 bytes) must equal the API's own cap.
   - `resend_api_key` must be a full-access Resend key: bounce tracking reads email status, and a sending-only key makes every status poll fail.
-  - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret containing a quote,
-    backslash or line break (`roles/stack/tasks/main.yml`, "Commsgun API environment").
+  - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret that reaches an env line
+    as is and contains a quote, backslash or line break (the tenant role's "Secret problems", also run before the core changes
+    for a tenant new to the edge). In the tenant, app keys and senders reach only `COMMSGUN_CONFIG`, whose JSON escapes them;
+    but `commsgun_app_key_authelia` is also Authelia's `EDGE_SMTP_PASSWORD` env line and `commsgun_senders.authelia.default_sender`
+    its single-quoted `sender`, both checked by the stack role ("Authelia's SMTP password fits…", "Authelia's sender fits…").
   - **The dashboard's filters live in the URL query, and recipient addresses are in them.** Caddy's default JSON access log
     would carry them, so the `*.private` and `*.public` sites log to their own access logs (`private.access.log`, `public.access.log`) that
     drop the query, `Referer` and `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers
     print the full URI and `Referer` on an upstream error, bypassing the per-host filter. The default logger therefore excludes them and a
     second logger, `redacted_requests`, takes them with the query and `Referer` stripped. `caddy-routing-test.sh` checks the canary address does not appear.
   - The dashboard builds its origin and its login rate-limit key from Caddy's default `X-Forwarded-Proto`, `-Host` and `-For` and answers 400
-    unless the derived origin equals its `ORIGIN` (`https://commsgun_ui_public_hostname`, since SSO P5); never strip or override those headers on that handle.
+    unless the derived origin equals its `ORIGIN` (the route `ui`'s origin, since SSO P5); never strip or override those headers on that handle.
   - Staging: app `xstockstrat-staging` is registered (own key, lower limits) but has no route: `deny_staging_vm` aborts the staging VM
     on every `*.private` name except the webhooks ingest, so it cannot reach `comms.private.<domain>`.
-  - The dashboard (`commsgun_ui_public_hostname`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
+  - The dashboard (route `ui`, `commsgun.public.<domain>`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
     zone and two login zones on `POST /login` and `POST /account` (5 a minute, 30 an hour per address); in `local` and `both` its password
     login is internet-facing, so the login zones are the brute-force control (commsgun spec § 13, accepted by the owner 2026-11-27).
   - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,

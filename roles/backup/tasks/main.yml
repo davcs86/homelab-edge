@@ -89,7 +89,7 @@
       content: |
         [Unit]
         Description=Encrypted headscale, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
-        {%- endfor %} and commsgun backup to the home backup host, then restore drill
+        {%- endfor %} backup to the home backup host, then restore drill
         Wants=network-online.target
         After=network-online.target docker.service tailscaled.service
         OnFailure=edge-notify@%n.service
@@ -108,7 +108,7 @@
       content: |
         [Unit]
         Description=Headscale, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
-        {%- endfor %} and commsgun backup
+        {%- endfor %} backup
 
         [Timer]
         OnCalendar={{ backup_schedule }}

@@ -533,6 +533,91 @@ class RetireOrder(unittest.TestCase):
             self.assertEqual(first.get("ansible.builtin.import_tasks"), "edge_root.yml", path)
 
 
+AFTER_PREFLIGHT = "the core would start now"
+
+
+def run_preflight(work: Path, edge_root: Path, model, fixture_values):
+    """site.yml's pre-task on its own, then a marker standing for the roles after it."""
+    work.mkdir(parents=True, exist_ok=True)
+    vars_json = work / "preflight-vars.json"
+    vars_json.unlink(missing_ok=True)
+    with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump({"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": fixture_values,
+                   "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}, f)
+    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    preflight = next(t for t in site["pre_tasks"] if t.get("name") == "Tenants new to this edge have usable secrets")
+    play = [{"name": "Preflight", "hosts": "localhost", "gather_facts": False,
+             "tasks": [preflight, {"name": "After", "ansible.builtin.debug": {"msg": AFTER_PREFLIGHT}}]}]
+    (work / "preflight.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+    env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
+           "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
+           "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+    cmd, full_env = as_root([ansible_playbook(), "-i", "localhost,", "-c", "local", str(work / "preflight.yml"),
+                             "-e", f"@{vars_json}"], env)
+    r = run(*cmd, env=full_env, cwd=ROOT, timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+
+class PreflightOrder(unittest.TestCase):
+    def test_site_checks_new_tenants_after_the_model_and_before_anything_changes(self):
+        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        names = [t.get("name") for t in site["pre_tasks"]]
+        at = names.index("Tenants new to this edge have usable secrets")
+        self.assertLess(names.index("Tenant model"), at)
+        self.assertLess(at, names.index("Stop tenants that left the registry"))
+        self.assertEqual(site["pre_tasks"][at]["ansible.builtin.include_role"], {"name": "tenant", "tasks_from": "preflight"})
+        first = yaml.safe_load((ROOT / "roles/tenant/tasks/preflight.yml").read_text())[0]
+        self.assertEqual(first.get("ansible.builtin.import_tasks"), "edge_root.yml")
+
+    def test_the_problems_are_computed_hidden_and_shown_by_key(self):
+        tasks = yaml.safe_load((ROOT / "roles/tenant/tasks/preflight.yml").read_text())
+        computed = next(t for t in tasks if "tenant_secret_problems" in json.dumps(t))
+        self.assertIs(computed.get("no_log"), True)
+        shown = next(t for t in tasks if "ansible.builtin.fail" in t)
+        self.assertNotIn("no_log", shown)
+
+
+@unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
+class Preflight(unittest.TestCase):
+    """A tenant whose directory does not exist yet (its first deploy, e.g. a migration out of the core) must not let the
+    core change with unusable secrets; one already deployed keeps the tenant role's failure isolation."""
+    BAD = "t" * 40 + "'"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(remove_tree, self.dir)
+        self.model = tenant_model.build(mt.VARS, FIXTURES)
+
+    def test_a_new_tenant_with_an_unusable_secret_stops_the_play_before_the_core_changes(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+        self.assertRegex(out, r"Tenants new to this edge have unusable secrets: ok: ok_internal_api_token holds a character")
+        self.assertNotIn("t" * 40, out)
+
+    def test_an_email_app_without_senders_is_named(self):
+        def drop(v):
+            v["edge_tenants"][2]["settings"]["config"]["apps"].append({"id": "b", "key": "${secret.app_key_a}",
+                                                                       "senders": "${secret.senders.b.senders}"})
+        model = mt.build_with(registry_edit=drop)
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ok-files: ok_files_senders has no b.senders", out)
+        self.assertNotIn(AFTER_PREFLIGHT, out)
+
+    def test_a_deployed_tenant_keeps_failure_isolation(self):
+        (self.dir / "edge/tenants/ok").mkdir(parents=True)
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, {**FIXTURE_VALUES, "ok_internal_api_token": self.BAD})
+        self.assertEqual(rc, 0, out)
+        self.assertIn(AFTER_PREFLIGHT, out)
+
+    def test_usable_secrets_pass(self):
+        rc, out = run_preflight(self.dir / "work", self.dir / "edge", self.model, FIXTURE_VALUES)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(AFTER_PREFLIGHT, out)
+        self.assertFalse(root_exists(self.dir / "edge"))  # nothing is written
+
+
 @unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
 class RetireDeparted(unittest.TestCase):
     """A fake docker logs its calls and their working directory; `... down` succeeds, except for a project named `stuck`."""
@@ -990,6 +1075,88 @@ class WebhooksMcp(unittest.TestCase):
                              [("127.0.0.1", "9100", 9100), ("127.0.0.1", "9101", 9101)])
             self.assertEqual([(v["source"], v["target"]) for v in svc["volumes"]], [("data", "/data")])
             self.assertEqual(cfg["volumes"]["data"], {"name": "edge_webhooks-data", "external": True})
+        finally:
+            shutil.rmtree(d)
+
+
+# ---------- the real commsgun tenant ----------
+
+CG_API, CG_UI, CG_ADMIN = "commsgun-api", "commsgun-ui", "commsgun-admin"
+
+
+class Commsgun(unittest.TestCase):
+    """The tenant as the real registry and manifest render it through roles/tenant (the compose services, networks and env
+    files the hand-wired core project held)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "commsgun")
+        cls.secrets = mt.Commsgun().secrets()
+
+    def files(self):
+        text, _ = snapshot.environments({})
+        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
+        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, self.secrets, self.v))
+
+    def test_the_compose_file_keeps_the_services_addresses_link_and_volume(self):
+        c = yaml.safe_load(self.files()["compose.yml"])
+        self.assertEqual((c["name"], list(c["services"])), ("commsgun", [CG_API, CG_UI, CG_ADMIN]))
+        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_commsgun-data"}})
+        # The core project owns the link; the tenant's own network keeps today's subnet, the addresses outside its ip_range.
+        self.assertEqual(c["networks"], {"commsgun": {"ipam": {"config": [{"subnet": "172.16.200.0/28", "ip_range": "172.16.200.0/29"}]}},
+                                         "authelia-smtp": {"external": True, "name": "edge_authelia-smtp"}})
+        api, ui, admin = (c["services"][n] for n in (CG_API, CG_UI, CG_ADMIN))
+        hardening = c["x-hardening"]
+        for name, svc in ((CG_API, api), (CG_UI, ui)):
+            self.assertEqual({k: svc[k] for k in hardening}, hardening, name)
+            self.assertIs(svc["read_only"], True, name)
+        self.assertEqual((api["image"], ui["image"], admin["image"]), (self.v["commsgun_api_image"], self.v["commsgun_ui_image"],
+                                                                       self.v["commsgun_api_image"]))
+        self.assertEqual(api["ports"], ["127.0.0.1:9200:9200"])  # never 9201
+        self.assertEqual(api["volumes"], ["data:/data", "./files/api/server.crt:/smtp-tls/server.crt:ro",
+                                          "./files/api/server.key:/smtp-tls/server.key:ro"])
+        self.assertEqual(api["networks"], {"commsgun": {"ipv4_address": "172.16.200.10", "gw_priority": 1},
+                                           "authelia-smtp": {"ipv4_address": "172.16.200.26"}})
+        self.assertEqual((api["mem_limit"], api["stop_grace_period"], api["env_file"]), ("96m", "30s", [f"./{CG_API}.env"]))
+        for absent in ("healthcheck", "extra_hosts", "depends_on", "environment"):
+            self.assertNotIn(absent, api)
+        self.assertEqual((ui["ports"], ui["networks"], ui["depends_on"]), (["127.0.0.1:9202:9202"], ["commsgun"], [CG_API]))
+        self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])  # SSO spec § 4.2
+        self.assertEqual((ui["mem_limit"], ui["env_file"]), ("192m", [f"./{CG_UI}.env"]))
+        self.assertEqual(ui["healthcheck"], {
+            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9202/healthz").then(r => process.exit(r.ok ? 0 : 1), '
+                                         "() => process.exit(1))"],
+            "interval": "30s", "timeout": "5s", "retries": 3})
+        # The CLI: `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started with the project.
+        self.assertEqual({k: admin[k] for k in hardening if k != "restart"}, {k: v for k, v in hardening.items() if k != "restart"})
+        self.assertEqual((admin["restart"], admin["profiles"], admin["network_mode"], admin["read_only"], admin["mem_limit"]),
+                         ("no", ["admin"], "none", True, "96m"))
+        self.assertEqual(admin["volumes"], ["data:/data"])
+        for absent in ("ports", "networks", "environment"):
+            self.assertNotIn(absent, admin)
+
+    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
+    def test_docker_compose_reads_back_env_ports_volume_and_networks(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            write_files(d, {"commsgun": self.files()})
+            r = run("docker", "compose", "-f", str(d / "commsgun/compose.yml"), "--profile", "admin", "config", "--format", "json",
+                    check=True)
+            cfg = json.loads(r.stdout)
+            svc = cfg["services"]
+            env = tenant_model.render(self.t, self.secrets, self.v)["env"]
+            # `config` prints a literal $ as $$ so its output stays interpolation-safe.
+            got = {n: {k: v.replace("$$", "$") for k, v in (svc[n].get("environment") or {}).items()} for n in (CG_API, CG_UI, CG_ADMIN)}
+            self.assertEqual(got, env)
+            senders = json.loads(got[CG_API]["COMMSGUN_CONFIG"])["apps"][2]["channels"]["email"]["senders"]
+            self.assertEqual(senders, [mt.Commsgun.TRICKY, mt.Commsgun.BACKSLASH])  # quotes, $, # and backslashes survive
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_API]["ports"]], [("127.0.0.1", "9200", 9200)])
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_UI]["ports"]], [("127.0.0.1", "9202", 9202)])
+            self.assertEqual([(v["source"], v["target"]) for v in svc[CG_API]["volumes"]][0], ("data", "/data"))
+            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_commsgun-data", "external": True})
+            self.assertEqual({k: cfg["networks"]["authelia-smtp"][k] for k in ("name", "external")}, {"name": "edge_authelia-smtp", "external": True})
+            self.assertEqual(svc[CG_ADMIN]["network_mode"], "none")
         finally:
             shutil.rmtree(d)
 

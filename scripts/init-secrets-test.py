@@ -384,9 +384,11 @@ class SmtpTls(unittest.TestCase):
         for _ in range(20):
             self.assertRegex(init_secrets.GENERATED["commsgun_app_key_authelia"](), r"^[A-Za-z0-9_-]{48}$")
 
-    def test_the_server_name_is_the_inventory_value(self):
-        self.assertEqual(init_secrets.SMTP_TLS_KEYS, SMTP_TLS)
-        self.assertEqual(init_secrets.inventory_var("commsgun_smtp_tls_server_name"), SMTP_SERVER_NAME)
+    def test_the_set_is_the_commsgun_manifests_and_its_name_is_the_notifiers(self):
+        self.assertEqual(init_secrets.tenant_tls_keys("commsgun_smtp_tls"), SMTP_TLS)
+        self.assertEqual(init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"], SMTP_SERVER_NAME)
+        sso_smtp = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        self.assertEqual(sso_smtp["tls_server_name"], SMTP_SERVER_NAME)
 
     def test_fill_missing_creates_the_smtp_tls_set_whole(self):
         held = self.held()
@@ -406,7 +408,7 @@ class SmtpTls(unittest.TestCase):
             self.assertNotIn("BEGIN", str(e.exception.code))
 
     def test_the_smtp_server_cert_chains_to_its_ca_and_names_the_notifier_server_name(self):
-        s = init_secrets.smtp_tls_pki()
+        s = init_secrets.tls_set_pki("commsgun_smtp_tls", init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"])
         self.assertEqual(set(s), set(SMTP_TLS))
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
@@ -427,7 +429,8 @@ class SmtpTls(unittest.TestCase):
         self.assertNotEqual(s["commsgun_smtp_tls_ca_crt"], s["commsgun_smtp_tls_server_crt"])
 
     def test_the_full_generator_writes_the_smtp_tls_set(self):
-        self.assertIn("**smtp_tls_pki()", SCRIPT.read_text())
+        self.assertIn("commsgun_smtp_tls", init_secrets.TENANT_TLS_SETS)
+        self.assertIn("for base, name in TENANT_TLS_SETS.items() for k, v in tls_set_pki(base, name).items()}", SCRIPT.read_text())
 
 
 FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all"),

@@ -24,6 +24,18 @@
       "propertyNames": {"$ref": "#/$defs/secret_name"},
       "additionalProperties": {"$ref": "#/$defs/secret"}
     },
+    "extra_secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "kind", "length"],
+      "properties": {
+        "source": {"const": "generated"},
+        "kind": {"const": "token"},
+        "length": {"type": "integer", "minimum": 16},
+        "min_length": {"type": "integer", "minimum": 1},
+        "pattern": {"type": "string"}
+      }
+    },
     "settings": {
       "type": "object",
       "propertyNames": {"$ref": "#/$defs/secret_name"},
