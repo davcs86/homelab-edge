@@ -321,6 +321,15 @@ class Render(FixtureModel):
                                     "service": "ok-files-api"})
 
 
+class Inventory(unittest.TestCase):
+    def test_empty_registry_builds_an_empty_model(self):
+        root = Path(__file__).resolve().parent.parent
+        v = tenant_model.load_vars(root / "inventories/prod/group_vars/all")
+        self.assertEqual((v.get("edge_tenants"), v.get("edge_links")), ([], []))
+        m = tenant_model.build(v, root)
+        self.assertEqual({k: x for k, x in m.items() if x}, {})
+
+
 class LoadVars(unittest.TestCase):
     def test_resolves_cross_references(self):
         d = Path(tempfile.mkdtemp())

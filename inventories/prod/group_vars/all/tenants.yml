@@ -1,0 +1,4 @@
+---
+# Edge tenant registry; schemas/tenant-registry.schema.json is the shape, scripts/tenant_model.py the only reader.
+edge_tenants: []
+edge_links: []

@@ -10,6 +10,18 @@
       delegate_to: localhost
       become: false
       no_log: true
+    # Only the inputs the model reads: no secret reaches the filter, so the fact needs no no_log.
+    - name: Tenant model
+      ansible.builtin.set_fact:
+        edge_tenant_model: "{{ _tenant_inputs | tenant_model(playbook_dir ~ '/..') }}"
+      vars:
+        _pins: "{{ edge_tenants | map(attribute='images') | map('dict2items') | flatten | map(attribute='value.pin') | unique }}"
+        _tenant_inputs: >-
+          {{ dict(_pins | zip(query('ansible.builtin.vars', *_pins)))
+             | combine({'public_zone': public_zone, 'private_zone': private_zone, 'ratelimit': ratelimit,
+                        'authelia_public_hostname': authelia_public_hostname,
+                        'edge_tenants': edge_tenants, 'edge_links': edge_links}) }}
+      no_log: false
   roles:
     - base
     - docker

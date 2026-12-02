@@ -4,6 +4,8 @@ from pathlib import Path
 
 import yaml
 
+import tenant_model
+
 ROOT = Path(__file__).resolve().parent.parent
 DOTTED = re.compile(r"edge_secrets\.([a-z][a-z_0-9]*)")
 SUBSCRIPT = re.compile(r"edge_secrets\[\s*['\"]([a-z][a-z_0-9]*)['\"]\s*\]")
@@ -40,7 +42,7 @@ def used_keys(root: Path = ROOT) -> set[str]:
             for var, registry in REGISTRY_LOOP.findall(text):
                 if re.search(rf"edge_secrets\[\s*{var}\.key\s*\]", text):
                     used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
-    return used
+    return used | tenant_model.secret_keys(root, tenant_model.load_vars(root / "inventories/prod/group_vars/all"))
 
 
 def file_keys(path: Path = ROOT / "secrets/edge.sops.yaml") -> set[str]:
