@@ -31,28 +31,48 @@ JWKS_TEMPLATE = '{{ env "EDGE_OIDC_JWKS_KEY_B64" | b64dec | mindent 10 "|" | msq
 CLAUDE_CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
 
 
+VARS_ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
+
+
+def resolve(v, ctx):  # nested too: the client registry's items reference hostnames
+    if isinstance(v, str):
+        return VARS_ENV.from_string(v).render(**ctx)
+    if isinstance(v, list):
+        return [resolve(x, ctx) for x in v]
+    if isinstance(v, dict):
+        return {k: resolve(x, ctx) for k, x in v.items()}
+    return v
+
+
+class Lazy(dict):
+    """An inventory value that reads edge_secrets, templated on each read as Ansible does (sso_smtp)."""
+
+    def __init__(self, raw, ctx):
+        super().__init__(raw)
+        self.ctx = ctx
+
+    def __getitem__(self, key):
+        return resolve(super().__getitem__(key), self.ctx)
+
+
 def load_vars():
     raw = {}
     for f in sorted(VARS_DIR.glob("*.yml")):
         raw.update(yaml.safe_load(f.read_text()) or {})
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-
-    def resolve(v, ctx):  # nested too: the client registry's items reference hostnames
-        if isinstance(v, str):
-            return env.from_string(v).render(**ctx)
-        if isinstance(v, list):
-            return [resolve(x, ctx) for x in v]
-        if isinstance(v, dict):
-            return {k: resolve(x, ctx) for k, x in v.items()}
-        return v
-
+    lazy = {k for k, v in raw.items() if "edge_secrets" in json.dumps(v)}  # resolved by with_secrets
     resolved = dict(raw)
     for _ in range(10):
-        nxt = {k: resolve(v, resolved) for k, v in resolved.items()}
+        nxt = {k: v if k in lazy else resolve(v, resolved) for k, v in resolved.items()}
         if nxt == resolved:
             break
         resolved = nxt
     return resolved
+
+
+def with_secrets(vars, s):
+    ctx = {**vars, "edge_secrets": s}
+    ctx["sso_smtp"] = Lazy(vars["sso_smtp"], ctx)
+    return ctx
 
 
 V = tenant_test_vars.with_model(load_vars())
@@ -78,7 +98,7 @@ def fake_secrets():
 
 def render(s=None, vars=None):
     secrets_ = {**SMTP_FAKE, **(fake_secrets() if s is None else s)}
-    return ENV.from_string(TEMPLATE.read_text()).render(**(V if vars is None else vars), ansible_managed="test", edge_secrets=secrets_)
+    return ENV.from_string(TEMPLATE.read_text()).render(**with_secrets(V if vars is None else vars, secrets_), ansible_managed="test")
 
 
 def parse(text):
@@ -207,8 +227,7 @@ class Clients(unittest.TestCase):
             self.assertEqual(TEXT.count(value), 1, value)
         source = TEMPLATE.read_text()
         self.assertIn("{% for client in authelia_oidc_clients %}", source)
-        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source),
-                         ["edge_secrets.commsgun_senders.authelia.default_sender", "edge_secrets[client.key]"])  # EDGE-08
+        self.assertEqual(re.findall(r"edge_secrets[.\[][^ }]*", source), ["edge_secrets[client.key]"])  # EDGE-08
         self.assertTrue(set(CLIENT_KEYS) <= secret_keys.used_keys())
 
 
@@ -234,6 +253,17 @@ class Secrets(unittest.TestCase):
             "tls": {"server_name": V["commsgun_smtp_tls_server_name"], "minimum_version": "TLS1.2"}}})
         self.assertNotIn("filesystem", C["notifier"])
 
+    def test_notifier_reads_only_sso_smtp(self):
+        source = TEMPLATE.read_text()
+        self.assertEqual([line for line in source.splitlines() if "commsgun" in line and not line.startswith("#")], [])
+        other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
+        self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
+        for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), ("Commsgun SMTP CA for Authelia", "{{ sso_smtp.ca_crt }}")):
+            copy = yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"])
+            self.assertIn(read, copy, name)
+            self.assertNotIn("commsgun_", copy, name)
+        self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
+
     def test_the_sender_is_commsguns_default_sender_for_authelia(self):
         other = "Auth <other@example.com>"
         text = render({**fake_secrets(), "commsgun_senders": {"authelia": {"senders": [other], "default_sender": other}}})
@@ -244,7 +274,7 @@ class Secrets(unittest.TestCase):
         task = find_task(TASKS, "Commsgun SMTP CA for Authelia")
         self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
                          {"dest": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
-                          "content": "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}", "mode": "0644"})
+                          "content": "{{ sso_smtp.ca_crt }}", "mode": "0644"})
         self.assertIn(task, BLOCK["block"])
         self.assertNotIn("notify", task)
         self.assertIn({"path": "{{ edge_root }}/authelia/config/certs", "mode": "0755"}, find_task(TASKS, "Stack directories")["loop"])
@@ -292,7 +322,7 @@ S = COMPOSE["services"]
 
 
 def render_env(task_name, s):
-    return ENV.from_string(find_task(TASKS, task_name)["ansible.builtin.copy"]["content"]).render(**V, edge_secrets=s)
+    return ENV.from_string(find_task(TASKS, task_name)["ansible.builtin.copy"]["content"]).render(**with_secrets(V, s))
 
 
 def parse_env(text):
@@ -309,7 +339,7 @@ def parse_env(text):
 def first_failure(s):
     """Evaluates the block's assert tasks the way Ansible does: per loop item, conditions in order.
     Returns the rendered fail_msg of the first failing assertion, or None."""
-    ctx = {**V, "edge_secrets": s}
+    ctx = with_secrets(V, s)
     for t in BLOCK["block"]:
         a = t.get("ansible.builtin.assert")
         if a is None:

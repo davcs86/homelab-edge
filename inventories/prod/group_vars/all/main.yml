@@ -150,6 +150,15 @@ authelia_port: 9091
 lldap_base_dn: "dc=natanddavehouse,dc=com"   # renaming it rewrites every DN Authelia uses
 authelia_ldap_bind_user: authelia
 authelia_ldap_bind_email: authelia@ldap.invalid
+# Authelia's template and tasks read SMTP settings only from here.
+sso_smtp:
+  address: "{{ commsgun_smtp_address }}"
+  port: 9203
+  username: authelia
+  password: "{{ edge_secrets.commsgun_app_key_authelia }}"
+  sender: "{{ edge_secrets.commsgun_senders.authelia.default_sender }}"
+  tls_server_name: "{{ commsgun_smtp_tls_server_name }}"
+  ca_crt: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
 # Each name except sso_people is an Authelia authorization policy; a client's `group` must be one of them.
 sso_groups: [sso_people, xstockstrat, xstockstrat-staging, webhooks-mcp, commsgun, happybabytracker]
 # `key` names the SOPS key holding the web client's pbkdf2 hash (init_secrets.OIDC_CLIENT_KEYS + _pbkdf2).

@@ -62,12 +62,12 @@ certificates_directory: /config/certs
 notifier:
   disable_startup_check: true
   smtp:
-    address: 'submission://{{ commsgun_smtp_address }}:9203'
-    username: authelia
+    address: 'submission://{{ sso_smtp.address }}:{{ sso_smtp.port }}'
+    username: {{ sso_smtp.username }}
     password: '{% raw %}{{ env "EDGE_SMTP_PASSWORD" }}{% endraw %}'
-    sender: '{{ edge_secrets.commsgun_senders.authelia.default_sender }}'
+    sender: '{{ sso_smtp.sender }}'
     tls:
-      server_name: '{{ commsgun_smtp_tls_server_name }}'
+      server_name: '{{ sso_smtp.tls_server_name }}'
       minimum_version: TLS1.2
 
 identity_providers:

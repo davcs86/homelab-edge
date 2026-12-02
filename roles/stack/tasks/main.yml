@@ -418,7 +418,7 @@
           EDGE_OIDC_HMAC_SECRET='{{ edge_secrets.authelia_oidc_hmac_secret }}'
           EDGE_LDAP_BIND_PASSWORD='{{ edge_secrets.authelia_ldap_bind_password }}'
           EDGE_OIDC_JWKS_KEY_B64='{{ edge_secrets.authelia_oidc_jwks_key | b64encode }}'
-          EDGE_SMTP_PASSWORD='{{ edge_secrets.commsgun_app_key_authelia }}'
+          EDGE_SMTP_PASSWORD='{{ sso_smtp.password }}'
         mode: "0600"
 
     # The backup reads the database at this path.
@@ -436,7 +436,7 @@
     - name: Commsgun SMTP CA for Authelia
       ansible.builtin.copy:
         dest: "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
-        content: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
+        content: "{{ sso_smtp.ca_crt }}"
         mode: "0644"
 
     - name: Authelia configuration
