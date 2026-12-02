@@ -4,7 +4,7 @@
   ensure     lldap has the SSO groups, the hidden read-only `sso-sub` attribute and Authelia's bind account (in
              lldap_password_manager only), and that account's password is the one in SOPS. With --ldap-prefix, each
              LDAP tenant's read-only account (in lldap_strict_readonly only, email `<name>@<--ldap-domain>`) exists with
-             its SOPS password, and such an account no tenant asks for is deleted.
+             its SOPS password, and such an account no tenant asks for, still holding that email, is deleted.
   reconcile  each sso_people member's `sub` is the same in Authelia's storage and in lldap's `sso-sub`.
 
 Usage: sso_sync.py ensure --lldap-url URL --compose FILE --groups G... --bind-user NAME --bind-email EMAIL
@@ -66,14 +66,16 @@ class ReconcilePlan:
 
 
 def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain: str, bind_user: str) -> None:
-    """A directory account is this sync's own when its name has the prefix and it is in READONLY_GROUP and no other
-    group: only an administrator sets groups, while a user may change their own email. The email `<name>@<domain>` is
-    set, not trusted. Any other holder of a wanted name is refused, never adopted, and never deleted."""
+    """A wanted account is this sync's own when it is in READONLY_GROUP and no other group (only an administrator sets
+    groups; a user may change their own email): its email `<name>@<domain>` is set, not trusted. Any other holder of a
+    wanted name is refused, never adopted. An unwanted one is deleted only when it also still holds that email."""
     users = {u["id"].lower(): u for u in state["users"]}
     holders = {(u.get("email") or "").lower(): u["id"] for u in state["users"]}
 
     def own(u):
         return [g["displayName"] for g in u["groups"]] == [READONLY_GROUP]
+
+    wanted = {a.lower() for a in accounts}
 
     for name in accounts:
         marker = f"{name}@{domain}"
@@ -87,7 +89,8 @@ def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain
                           "only): in lldap's UI delete it if it was left by an interrupted deploy, or rename the person; "
                           "then deploy again")
         holder = holders.get(marker.lower())
-        if holder is not None and holder.lower() != name.lower():
+        held_by_own = holder is not None and holder.lower() in wanted and own(users[holder.lower()])
+        if holder is not None and holder.lower() != name.lower() and not held_by_own:  # an own one is repaired first
             raise Refused(f"the marker email of directory account {name} is held by lldap user {holder}: "
                           "change that user's email in lldap's UI, then deploy again")
         if u is None:
@@ -95,10 +98,22 @@ def ldap_plan(plan: EnsurePlan, state: dict, accounts: list, prefix: str, domain
             plan.add_ldap_to_readonly.append(name)
         elif (u.get("email") or "").lower() != marker.lower():
             plan.repair_ldap_emails.append(name)
-    wanted = {a.lower() for a in accounts}
+    # A repair writes a unique email: one whose marker another repaired account holds goes after it.
+    pending, ordered = list(plan.repair_ldap_emails), []
+    while pending:
+        free = [n for n in pending if holders.get(f"{n}@{domain}".lower(), n).lower() not in {m.lower() for m in pending if m != n}]
+        if not free:
+            raise Refused(f"directory accounts {', '.join(sorted(pending))} hold each other's marker emails: "
+                          "set one of their emails to anything else in lldap's UI, then deploy again")
+        ordered += free
+        pending = [n for n in pending if n not in free]
+    plan.repair_ldap_emails = ordered
     stale = [u for u in state["users"] if u["id"].startswith(prefix) and u["id"].lower() not in wanted]
-    plan.delete_ldap_accounts = sorted(u["id"] for u in stale if own(u))
-    plan.left_ldap_accounts = sorted(u["id"] for u in stale if not own(u))
+
+    def marked(u):
+        return (u.get("email") or "").lower() == f"{u['id']}@{domain}".lower()
+    plan.delete_ldap_accounts = sorted(u["id"] for u in stale if own(u) and marked(u))
+    plan.left_ldap_accounts = sorted(u["id"] for u in stale if not (own(u) and marked(u)))
 
 
 def ensure_plan(state: dict, groups: list, bind_user: str, ldap: tuple | None = None) -> EnsurePlan:
@@ -299,15 +314,15 @@ def ensure(args, admin_password, bind_password, accounts=None) -> dict:
         ro = next((g["id"] for g in state["groups"] if g["displayName"] == READONLY_GROUP), None)
         if ro is None:
             raise SyncError(f"lldap has no {READONLY_GROUP} group")
+    for name in plan.repair_ldap_emails:  # first: a repaired email may be the marker a new account needs
+        ld.gql("mutation($user: UpdateUserInput!) { updateUser(user: $user) { ok } }",
+               {"user": {"id": name, "email": f"{name}@{args.ldap_domain}"}}, "updateUser")
     for name in plan.create_ldap_accounts:
         ld.gql("mutation($user: CreateUserInput!) { createUser(user: $user) { id } }",
                {"user": {"id": name, "email": f"{name}@{args.ldap_domain}"}}, "createUser")
     for name in plan.add_ldap_to_readonly:
         ld.gql("mutation($user: String!, $group: Int!) { addUserToGroup(userId: $user, groupId: $group) { ok } }",
                {"user": name, "group": ro}, "addUserToGroup")
-    for name in plan.repair_ldap_emails:
-        ld.gql("mutation($user: UpdateUserInput!) { updateUser(user: $user) { ok } }",
-               {"user": {"id": name, "email": f"{name}@{args.ldap_domain}"}}, "updateUser")
     for name in plan.delete_ldap_accounts:
         ld.gql("mutation($user: String!) { deleteUser(userId: $user) { ok } }", {"user": name}, "deleteUser")
     try:

@@ -65,7 +65,8 @@ device login never uses SSO.
 
 ## 3. Add a person
 
-1. Decide the username (permanent, § 2.1), email and groups.
+1. Decide the username (permanent, § 2.1), email and groups. Usernames starting with `svc-` belong to the deploy's
+   directory accounts (§ 9.10): give people, and service accounts you make by hand, other names.
 2. In lldap's UI (`https://lldap.private.<domain>`, signed in as lldap's `admin`: § 9.3), create the user with that username,
    display name and email, no password, and add them to `sso_people` and their app groups.
 3. At `https://auth.public.<domain>` they press **Forgot password**, set a password from the emailed link (valid 1 h), log
@@ -327,30 +328,43 @@ A tenant whose manifest sets `ldap: true` signs people in by binding to lldap as
 - **Its account.** `edge-sso-sync ensure` creates `svc-<tenant>` in `lldap_strict_readonly` only, and on every deploy
   sets its password from SOPS and its email to `svc-<tenant>@ldap.invalid`; it creates the tenant's own group if the
   tenant has no OIDC client. A user is the deploy's directory account only when it has that name and is in
-  `lldap_strict_readonly` and no other group (only an administrator sets groups; the email is set, never trusted). The
+  `lldap_strict_readonly` and no other group (only an administrator sets groups; the email is set, never trusted).
+- **Names starting with `svc-` belong to the deploy.** A hand-made `svc-` account is never deleted, but one that has
+  exactly a tenant's derived name and is in `lldap_strict_readonly` alone is taken over by the deploy (it sets its email
+  and password). Name your own service accounts otherwise. The
   account can read every person and every group in the directory, not only this tenant's (accepted, owner,
   2026-12-02), and sees no password. It is not in `sso_people`, so it never logs in at the portal.
 - **What the account can change, with its bind password alone** (verified on the pinned image, 2026-12-02): its own
   email and display name (lldap's API on 17170) and its own password (on 17170, or an LDAP password change over 6360 or
   3890). It cannot change any other user, add or remove any group membership (its own included), create or delete a user
-  (itself included), or change any attribute over LDAP. So a compromised tenant can at most break its own directory
-  sign-in by changing that password, or change its account's email; the next deploy puts both back.
+  (itself included), or change any attribute over LDAP. So a compromised tenant can break its own directory sign-in by
+  changing that password, or hold an email address in its account's email (nobody else can be given it meanwhile); the
+  next deploy puts both back. If its tenant is removed meanwhile, that account is left, not deleted (Removal, below).
 - **Refusals (exit 2, nothing written).** A user already named `svc-<tenant>` that is in any other group (a person in
   `sso_people`, an account someone added to a group) or in no group (also what a deploy interrupted between creating the
   account and adding it leaves) is never adopted: in lldap's UI delete the leftover, or rename the person, or remove the
   extra membership, then deploy. Another user holding `svc-<tenant>@ldap.invalid` as their email (lldap keeps emails
   unique) is refused naming that user: change their email in lldap's UI. So never add a `svc-` account to a group.
-- **Ports.** On its link the API can also reach lldap's plain LDAP (3890) and its web UI and API (17170): lldap listens
-  for LDAP and LDAPS on one address, and Docker networks have no per-port rule. They add no right to the list above
-  (decisions.md, "Tenants sign in through the directory over verified LDAPS"). Nothing is published.
+- **Ports (accepted by the owner, 2026-12-02).** On its link the API also reaches lldap's plain LDAP (3890) and its web
+  UI and API (17170), with no filtering: lldap listens for LDAP and LDAPS on one address, and Docker networks have no
+  per-port rule. The owner accepted the rights listed above (its own email, display name and password; nothing about
+  anyone else, no group, no deletion), knowing that every deploy puts its email and password back (decisions.md,
+  "Tenants sign in through the directory over verified LDAPS"). Nothing is published.
 - **Recovery.** If the tenant's sign-ins answer "unavailable" because its account's password was changed, deploy: the
   ensure sets it back from SOPS. If the API itself is suspect, rotate `lldap_bind_password_<tenant>` (below) and deploy.
+  An own account that took another wanted account's marker email gets its own back first in the same run, so that alone
+  never stops a deploy.
+- **The first LDAP tenant.** Before its first deploy, look in lldap's UI for users whose names start with `svc-` (one
+  named `svc-<tenant>` in `lldap_strict_readonly` alone would be taken over; one in any other group stops the deploy).
+  After it, read `created_ldap_accounts`, `deleted_ldap_accounts` and `left_ldap_accounts` in "Lldap ensure summary".
 - **Rotation.** Change `lldap_bind_password_<tenant>` in SOPS (or `sops unset` it and run **init-secrets**
   `fill_missing`) and deploy: the ensure sets the new password, then the tenant role rewrites the API's env file and
   Compose recreates it. Directory sign-ins answer "unavailable" in between.
-- **Removal.** When a tenant drops `ldap: true` or leaves the registry, the next deploy deletes `svc-<tenant>` if it is
-  the deploy's own (in `lldap_strict_readonly` only); any other `svc-` user is left alone and listed under
-  `left_ldap_accounts` in "Lldap ensure summary". Sessions and tokens a person already holds in the tenant last until
+- **Removal.** When a tenant drops `ldap: true` or leaves the registry, the next deploy deletes `svc-<tenant>` only if
+  it is in `lldap_strict_readonly` alone and still holds its email `svc-<tenant>@ldap.invalid`; every other `svc-` user (a
+  person, a hand-made account, a leftover, or an abandoned account whose email was changed) is left alone and listed under
+  `left_ldap_accounts` in "Lldap ensure summary". Delete a listed account in lldap's UI once you know whose it is; an
+  abandoned tenant account left this way still reads the directory with a password its former tenant knew. Sessions and tokens a person already holds in the tenant last until
   their next sign-in attempt (accepted, owner; the kit's README).
   - Its SOPS key `lldap_bind_password_<tenant>` stays until the owner removes it (`sops unset`); after the last LDAP
     tenant, so do the four `lldap_ldaps_*` keys, the CA key among them.

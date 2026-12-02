@@ -946,6 +946,21 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         self.assertIn("svc-intruder exists in no group", r.stderr)
         self.assertEqual(self.user("svc-intruder"), before)
         self.assertTrue(self.bind(self.person_dn("svc-intruder"), pw)[1])  # its password unchanged
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("svc-intruder", json.loads(r.stdout)["left_ldap_accounts"])
+        self.assertEqual(self.user("svc-intruder"), before)
+
+    def test_an_administrators_own_read_only_svc_account_is_never_deleted(self):
+        pw = self.add_person("svc-ops", ["lldap_strict_readonly"], email="ops@example.test")  # lldap's service-account pattern
+        before = self.user("svc-ops")
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("svc-ops", out["deleted_ldap_accounts"])
+        self.assertIn("svc-ops", out["left_ldap_accounts"])
+        self.assertEqual(self.user("svc-ops"), before)
+        self.assertTrue(self.bind(self.person_dn("svc-ops"), pw)[1])
 
     def test_a_svc_person_in_sso_people_with_the_marker_email_is_neither_deleted_nor_adopted(self):
         pw = self.add_person("svc-t9p", ["sso_people"], email="svc-t9p@ldap.invalid")

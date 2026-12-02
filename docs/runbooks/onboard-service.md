@@ -143,8 +143,10 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    A tenant whose manifest sets `ldap: true` (people sign in through the directory) needs, in the same PR: an
    `edge_links` entry `{name: <link>, subnet: <a free /28>, core_service: lldap, tenant: <name>}` (no `provides`, no
    `address`; the free-subnet rule of step 3 applies), and a service keyed `api` in the manifest; `fill_missing` then also
-   creates `lldap_bind_password_<name>` and, for the first such tenant, the directory's LDAPS set. After the deploy, put
-   each person in the tenant's group and a role group `<name>-<role>` in lldap's UI (`docs/runbooks/sso.md` § 9.10).
+   creates `lldap_bind_password_<name>` and, for the first such tenant, the directory's LDAPS set. Before the deploy,
+   look in lldap's UI for existing `svc-` users; after it, read the ensure summary's `deleted_ldap_accounts` and
+   `left_ldap_accounts`, and put each person in the tenant's group and a role group `<name>-<role>` in lldap's UI
+   (`docs/runbooks/sso.md` § 9.10).
 6. **Merge**, run **Actions → deploy** (`tailnet`), then **Actions → verify**. Check the tenant's Gatus endpoints
    (`<name>-<probe name>`) on `status.private.<domain>` and its log with
    `sudo docker compose -f /opt/edge/tenants/<name>/compose.yml logs`.

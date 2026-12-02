@@ -98,22 +98,29 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   group: lldap lets any user change their own email, so an email cannot mark ownership (a person could have made the
   deploy delete them, or block it); the email `svc-<tenant>@ldap.invalid` is set on every run, never trusted. Any other
   holder of the name (a person, a leftover in no group) is refused, never adopted, and never deleted; a marker email
-  held by someone else is a refusal naming them. LDAPS is on only while a
+  held by someone else is a refusal naming them, unless the holder is another wanted own account, whose email is
+  repaired first. An account no tenant asks for is deleted only when it also still holds its marker email, so an
+  administrator's own read-only `svc-` account (lldap's service-account pattern) is never deleted; names starting with
+  `svc-` are the deploy's, and a hand-made one with exactly a tenant's derived name in `lldap_strict_readonly` alone is
+  taken over. LDAPS is on only while a
   tenant asks, so an edge without one renders what it did before. The certificate is a `tls_set` of its own (a
   dedicated CA: no other CA's certificate is trusted for the directory), for the name `lldap`, the Compose service name
-  Docker resolves on every network lldap joins. **Ports 3890 and 17170 stay reachable from that `api` on its link**
-  (decision, 2026-12-02, accepted and documented, pending the owner's review): lldap binds LDAP and LDAPS to one address
-  and Docker networks have no per-port rule, so keeping them off needs host packet filtering or a TLS-passthrough proxy
-  (a new image). What the API can do with them, verified on the pinned image: with its bind password, lldap's
-  self-service on 17170 lets the account change its own email, display name and password (its password can also be
-  changed by an LDAP password change, over LDAPS too); it cannot change another user, any group membership (its own
-  included), create or delete a user (itself included), or change attributes over LDAP. Its reads over 17170 equal its
-  LDAP reads (every person and group, no password). With other people's passwords it can sign in as them on any of the
-  three ports, LDAPS included. Plain 3890 carries cleartext only between lldap and that one API. So a compromised tenant
-  can at most change its own account's email or password, which breaks only its own directory sign-in until the next
-  deploy puts both back; the owner recovers by deploying, and rotates `lldap_bind_password_<tenant>` if the API is
-  suspect. `sso-stack-test.py` pins the reachability and the self-service rights, so blocking them later flips those
-  assertions on purpose. Runbook: `docs/runbooks/sso.md` § 9.10.
+  Docker resolves on every network lldap joins.
+  - **ACCEPTED by the owner (2026-12-02): an LDAP tenant's link also reaches lldap's ports 3890 and 17170; no
+    filtering.** lldap binds LDAP and LDAPS to one address and Docker networks have no per-port rule, so keeping them off
+    would need host packet filtering or a TLS-passthrough proxy (a new image). What was accepted, as verified on the
+    pinned image: with its bind password the account can change its own email, display name and password (on 17170, and
+    its password also by an LDAP password change over 6360 or 3890); it cannot change another user, add or remove any
+    group membership (its own included), create or delete a user (itself included), or change attributes over LDAP. Its
+    reads over 17170 equal its LDAP reads (every person and group, no password); with other people's passwords it can sign
+    in as them on any of the three ports, LDAPS included; plain 3890 carries cleartext only between lldap and that one
+    API. Every deploy puts the account's email and password back. So a compromised tenant can break its own directory
+    sign-in until the next deploy, and hold an email address meanwhile (lldap keeps emails unique); taking another wanted
+    account's marker email does not stop a deploy (repaired first). After its tenant is removed, an account whose email
+    it changed is left, not deleted, still able to read the directory with the password it knew, until the owner deletes
+    it (it is listed in the ensure summary). The owner recovers by deploying, and rotates `lldap_bind_password_<tenant>`
+    if the API is suspect. `sso-stack-test.py` pins the reachability and the self-service rights.
+    Runbook: `docs/runbooks/sso.md` § 9.10.
 - **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
   the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
   tenant (`docker compose -p <directory name> down`, never `-v`), then removes the directory, whose
