@@ -469,6 +469,21 @@ class ModelHelperCli(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
+    def test_fixtures_beside_the_real_registry(self):  # caddy-routing-test.sh serves both from one Caddyfile
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            out = d / "model.json"
+            r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out), "--beside-real",
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            m = json.loads(out.read_text())["edge_tenant_model"]
+            real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
+            self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
+            self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
+        finally:
+            shutil.rmtree(d)
+
 
 if __name__ == "__main__":
     unittest.main()
