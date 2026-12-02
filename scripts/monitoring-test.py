@@ -19,7 +19,7 @@ import tenant_test_vars
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = yaml.safe_load((ROOT / "roles/monitoring/tasks/main.yml").read_text())
 DEADMAN = next(t for t in TASKS if t.get("name") == "Dead-man check script")["ansible.builtin.copy"]["content"]
-DIAG = yaml.safe_load((ROOT / "playbooks/diag-boot.yml").read_text())[0]
+DIAG = next(p for p in yaml.safe_load((ROOT / "playbooks/diag-boot.yml").read_text()) if "hosts" in p)
 DIAG_SCRIPT = next(t for t in DIAG["tasks"] if t.get("name") == "Collect evidence")["ansible.builtin.shell"]
 V = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()))
 FV = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()), tenant_test_vars.FIXTURE_REGISTRY)

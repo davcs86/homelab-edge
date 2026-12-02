@@ -3,6 +3,9 @@
 #   bootstrap  once, by the operator, over the LAN as the cloud-init user:
 #              -e app_stage=bootstrap -e ansible_user=<cloud-init user> -e ansible_host=<LAN IP> --limit <host>
 #   full       from CI over the tailnet (the app-host workflow)
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Configure the app VMs
   hosts: apps
   become: "{{ ansible_user | default('root') != 'root' }}"

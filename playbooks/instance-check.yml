@@ -1,0 +1,15 @@
+---
+# Imported first by every playbook: an EDGE_INSTANCE_DIR set without sourcing scripts/instance.sh leaves Ansible on
+# ansible.cfg's inventory while secrets, registry and policy come from the other instance.
+- name: Check the instance
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: The inventory is the instance's
+      ansible.builtin.assert:
+        that: ansible_inventory_sources | map('ansible.builtin.dirname') | map('ansible.builtin.realpath') | unique == [instance_inventory_dir]
+        fail_msg: >-
+          The inventory ({{ ansible_inventory_sources | join(', ') }}) is not the instance's ({{ instance_inventory_dir }}):
+          set EDGE_INSTANCE_DIR, then source scripts/instance.sh, which points ANSIBLE_INVENTORY at it.
+        quiet: true

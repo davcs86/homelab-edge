@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
       - run: ansible-galaxy collection install -r requirements.yml -p collections
       - name: yamllint
         run: yamllint -s .
@@ -111,6 +112,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
       - run: ansible-galaxy collection install -r requirements.yml -p collections
       - name: Build Caddy with pinned plugins
         run: |
@@ -141,6 +143,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
       - run: ansible-galaxy collection install -r requirements.yml -p collections
       - name: Pinned Authelia validates the rendered config and the generated client hashes
         env:

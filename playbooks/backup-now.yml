@@ -1,5 +1,8 @@
 ---
 # Runs the backup job on demand (backup, push, restore drill) and prints its journal, also when it fails.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Backup and restore drill now
   hosts: edge
   become: true

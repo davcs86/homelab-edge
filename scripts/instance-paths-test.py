@@ -3,6 +3,7 @@
 playbooks' group_vars; no other file spells a path into it, and all three resolve EDGE_INSTANCE_DIR alike."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,8 +25,10 @@ SHELL = {"EDGE_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": insta
          "ANSIBLE_INVENTORY": instance.inventory_file, "EDGE_VARS_DIR": instance.vars_dir, "EDGE_SECRETS_DIR": instance.secrets_dir,
          "EDGE_TENANTS_DIR": instance.tenants_dir, "EDGE_POLICY_FILE": instance.policy_file, "EDGE_CORE_VERSIONS": instance.core_versions,
          "EDGE_TENANT_VERSIONS": instance.tenant_versions, "EDGE_TENANT_VERSIONS_DOC": instance.tenant_versions_doc}
-ANSIBLE = {"instance_dir": instance.instance_dir, "instance_vars_dir": instance.vars_dir, "instance_secrets_dir": instance.secrets_dir,
-           "instance_tenants_dir": instance.tenants_dir, "instance_policy_file": instance.policy_file}
+ANSIBLE = {"instance_dir": instance.instance_dir, "instance_inventory_dir": instance.inventory_dir, "instance_vars_dir": instance.vars_dir,
+           "instance_secrets_dir": instance.secrets_dir, "instance_tenants_dir": instance.tenants_dir,
+           "instance_policy_file": instance.policy_file}
+PLAYBOOKS = sorted((ROOT / "playbooks").glob("*.yml"))
 
 
 def tracked_files():
@@ -104,6 +107,55 @@ class Paths(unittest.TestCase):
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
+
+
+def playbook(path, env, *args):
+    r = subprocess.run(["ansible-playbook", *args, str(path)], cwd=ROOT, capture_output=True, text=True,
+                       env={**env, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_FORCE_COLOR": "0"})
+    return r.returncode, r.stdout + r.stderr
+
+
+def clean_env(**extra):
+    return {**{k: v for k, v in os.environ.items() if k not in ("EDGE_INSTANCE_DIR", "ANSIBLE_INVENTORY")}, **extra}
+
+
+class Plays(unittest.TestCase):
+    """Every playbook loads the instance without a warning and refuses an inventory that is not the instance's."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.other = cls.tmp / "other"  # a second instance: only its inventory is needed for the check
+        shutil.copytree(instance.inventory_dir(), instance.inventory_dir(cls.other))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_no_playbook_prints_a_warning(self):
+        for path in PLAYBOOKS:
+            with self.subTest(path.name):
+                rc, out = playbook(path, clean_env(), "--syntax-check")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([ln for ln in out.splitlines() if "[WARNING]" in ln], [])
+
+    def test_every_playbook_refuses_an_instance_whose_inventory_it_does_not_use(self):
+        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))  # the variable alone, scripts/instance.sh not sourced
+        for path in PLAYBOOKS:
+            with self.subTest(path.name):
+                # --start-at-task: nothing before the check runs, and without the check nothing runs at all.
+                rc, out = playbook(path, half, "--start-at-task", "The inventory is the instance's")
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("source scripts/instance.sh", out)
+                self.assertEqual(re.findall(r"^PLAY \[(.*?)\]", out, re.M), ["Check the instance"])
+
+    def test_the_check_passes_for_the_default_and_a_resolved_instance(self):
+        resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))
+        for name, env in (("default", clean_env()), ("resolved", resolved)):
+            with self.subTest(name):
+                rc, out = playbook(ROOT / "playbooks/instance-check.yml", env)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([ln for ln in out.splitlines() if "[WARNING]" in ln], [])
 
 
 if __name__ == "__main__":

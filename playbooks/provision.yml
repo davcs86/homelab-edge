@@ -1,6 +1,9 @@
 ---
 # DigitalOcean resources via the API: droplet, reserved IPv4, Cloud Firewall.
 # Pass -e '{"ssh_public_allow_cidrs": ["<runner-ip>/32"]}' only for a bootstrap run; the next run without it closes 22/tcp.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Provision edge infrastructure
   hosts: localhost
   connection: local

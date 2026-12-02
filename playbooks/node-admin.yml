@@ -1,5 +1,8 @@
 ---
 # Inputs are validated by "Check the inputs"; usage: docs/runbooks/tailnet-devices.md.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Tailnet node administration
   hosts: edge
   become: true

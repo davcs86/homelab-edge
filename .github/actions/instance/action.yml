@@ -1,0 +1,11 @@
+---
+name: instance-paths
+description: The instance directory from scripts/instance.sh, as EDGE_INSTANCE_DIR and ANSIBLE_INVENTORY for the later steps.
+runs:
+  using: composite
+  steps:
+    - name: Instance directory for the later steps (scripts/instance.sh)
+      shell: bash
+      run: |
+        . "$GITHUB_WORKSPACE/scripts/instance.sh"
+        { echo "EDGE_INSTANCE_DIR=$EDGE_INSTANCE_DIR"; echo "ANSIBLE_INVENTORY=$ANSIBLE_INVENTORY"; } >> "$GITHUB_ENV"

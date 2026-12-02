@@ -1,15 +1,20 @@
 ---
-# Read-only, never fails: why the stack did (not) come back after the last reboots. Run from node-admin → diagnose-boot.
+# Read-only, never fails past the instance check: why the stack did (not) come back after the last reboots. Run from node-admin → diagnose-boot.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Boot and container diagnosis
   hosts: edge
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ instance_tenants_dir }}/registry.yml"
   vars:
     _compose: docker compose -f {{ edge_root }}/compose.yml
     # Each tenant project too; the registry names them, so this play builds no tenant model and never fails on one.
     _tenants: "{{ edge_root }}/tenants"
+  pre_tasks:
+    - name: Tenant registry
+      ansible.builtin.include_vars:
+        file: "{{ instance_tenants_dir }}/registry.yml"
   tasks:
     - name: Collect evidence
       ansible.builtin.shell: |

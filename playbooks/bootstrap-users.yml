@@ -1,6 +1,9 @@
 ---
 # Must stay re-runnable after a partial bootstrap: site.yml removes root's keys, so connect as root
 # only when the deploy user cannot log in yet.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Bootstrap users
   hosts: edge
   gather_facts: false

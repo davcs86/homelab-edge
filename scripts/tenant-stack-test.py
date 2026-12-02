@@ -147,7 +147,7 @@ def run_role(work: Path, edge_root: Path, model, fixture_values, env=None):
     vars_json.unlink(missing_ok=True)
     with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump(extra, f)
-    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
     play = [{"name": "Tenants", "hosts": "localhost", "gather_facts": False, "roles": ["tenant", "after"],
              "post_tasks": site["post_tasks"]}]
     (work / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
@@ -477,7 +477,7 @@ def run_retire(work: Path, edge_root, names, env=None):
 
 class RetireOrder(unittest.TestCase):
     def test_site_retires_departed_tenants_after_the_model_and_before_the_core_starts(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
         names = [t.get("name") for t in site["pre_tasks"]]
         at = names.index("Stop tenants that left the registry")
         self.assertLess(names.index("Tenant model"), at)
@@ -509,7 +509,7 @@ def run_preflight(work: Path, edge_root: Path, model, fixture_values):
     with os.fdopen(os.open(vars_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"edge_root": str(edge_root), "edge_tenant_model": model, "edge_secrets": fixture_values,
                    "authelia_public_hostname": AUTH, "ansible_python_interpreter": sys.executable}, f)
-    site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+    site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
     preflight = next(t for t in site["pre_tasks"] if t.get("name") == "Tenants new to this edge have usable secrets")
     play = [{"name": "Preflight", "hosts": "localhost", "gather_facts": False,
              "tasks": [preflight, {"name": "After", "ansible.builtin.debug": {"msg": AFTER_PREFLIGHT}}]}]
@@ -525,7 +525,7 @@ def run_preflight(work: Path, edge_root: Path, model, fixture_values):
 
 class PreflightOrder(unittest.TestCase):
     def test_site_checks_new_tenants_after_the_model_and_before_anything_changes(self):
-        site = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())[0]
+        site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
         names = [t.get("name") for t in site["pre_tasks"]]
         at = names.index("Tenants new to this edge have usable secrets")
         self.assertLess(names.index("Tenant model"), at)

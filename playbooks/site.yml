@@ -1,9 +1,10 @@
 ---
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
 - name: Configure the edge
   hosts: edge
   become: true
-  vars_files:
-    - "{{ instance_tenants_dir }}/registry.yml"
   pre_tasks:
     - name: Load secrets
       community.sops.load_vars:
@@ -12,6 +13,9 @@
       delegate_to: localhost
       become: false
       no_log: true
+    - name: Tenant registry
+      ansible.builtin.include_vars:
+        file: "{{ instance_tenants_dir }}/registry.yml"
     # Only the inputs the model reads: no secret reaches the filter, so the fact needs no no_log.
     - name: Tenant model
       ansible.builtin.set_fact:
