@@ -106,11 +106,25 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
   `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
+- **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `EDGE_INSTANCE_DIR`,
+  default `instance`, read by `scripts/instance.py`, its shell twin `scripts/instance.sh` (which also exports
+  `ANSIBLE_INVENTORY`; the setup action passes both to later steps) and `playbooks/group_vars/all/instance.yml`.
+  `scripts/instance-paths-test.py` holds the three equal and fails on a path into the instance spelled anywhere else.
+  The core pins reach the plays through `playbooks/group_vars/all/versions.yml`, a link to the root `versions.yml`:
+  playbook `group_vars/all` ranks below the inventory's `group_vars/apps`, so the app VMs' `docker_packages` override
+  still wins, which play `vars_files` would not. The registry left `group_vars`; `site.yml` and `diag-boot.yml` load it
+  as `vars_files`, and the model resolves the registry's `manifest` paths against the instance directory, so the
+  registry and manifests moved unchanged. Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 
 ## Known traps
 
+- **sops finds `.sops.yaml` by walking up from its working directory, not from the file.** With `.sops.yaml` in
+  `instance/`, creating a SOPS file or running `updatekeys` from the repo root finds no creation rule. `community.sops`
+  runs sops in the file's directory and `scripts/init_secrets.py` does the same; by hand, run those from `instance/`.
+  Decrypting and editing an existing file (`sops set`, `sops unset`) use the file's own recipients.
+
 - **webhooks-mcp is the first custom-code service on the edge; its ingest side is unauthenticated by design.** Ingestion (container port 9101, host
-  route `ingest` of `tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
+  route `ingest` of `instance/tenants/webhooks-mcp/manifest.yml`, `webhooks.private.<domain>`) has no auth and must stay
   tailnet-only. Minted URLs carry that name (`INGEST_BASE_URLS`). It is one URL on 443 for every environment:
   with `staging_vm: allow`, its handle in the `*.private` site sits after `import tailnet_only` and before `import deny_staging_vm`, so the
   staging VM reaches the ingest and nothing else there. The former `webhooks.ts.<domain>` name and its second listener on 8443 are gone: both ports
@@ -155,7 +169,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served at all (owner, 2026-11-20): no redirect, no certificate,
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
 - **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (the tenant's route `enqueue`,
-  `comms.private.<domain>`, container port 9200; `tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
+  `comms.private.<domain>`, container port 9200; `instance/tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
   and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
   - Admin port 9201 is never published. The two containers sit on their tenant network (`commsgun`, 172.16.200.0/28), so no other
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
@@ -191,11 +205,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   - The dashboard (route `ui`, `commsgun.public.<domain>`) is under `*.public` since SSO P5, behind `deny_staging_vm`, Caddy's `commsgun_general`
     zone and two login zones on `POST /login` and `POST /account` (5 a minute, 30 an hour per address); in `local` and `both` its password
     login is internet-facing, so the login zones are the brute-force control (commsgun spec § 13, accepted by the owner 2026-11-27).
-  - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`policy/policy.hujson`: `group:admins`,
+  - "Tailnet-only" means every tailnet identity with a grant on `tag:edge:443` (`instance/policy/policy.hujson`: `group:admins`,
     `group:members`, `tag:xstockstrat`, `tag:db`, `tag:pve`) reaches the enqueue route; it is authenticated (per-app key). `tag:xstockstrat-staging` holds that grant too and is denied only once the
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
 - **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
-  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `tenants/happybabytracker/manifest.yml` and its registry entry); the
+  the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `instance/tenants/happybabytracker/manifest.yml` and its registry entry); the
   API (9210) is never published and shares its tenant network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
   - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
     the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is generated from that route in the `*.public` site,

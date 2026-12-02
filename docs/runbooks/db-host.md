@@ -10,7 +10,7 @@ One Debian 13 LXC (`db`) runs PostgreSQL 18 with TimescaleDB (Apache build), PgB
 | 8432 | pgBackRest TLS server | the edge, which pulls backups (`tag:edge`) |
 | 22 | sshd | `tag:ci` as `deploy` (this playbook), admins as `david_admin` |
 
-Per workload (`db_workloads` in `group_vars/all/main.yml`): database `xstockstrat-<env>`, owner role `xstockstrat_<env>`, a
+Per workload (`db_workloads` in `instance/inventory/group_vars/all/main.yml`): database `xstockstrat-<env>`, owner role `xstockstrat_<env>`, a
 `CONNECT` grant for that role and `admin` only, a `hostssl` line for that workload's tailnet IP, a PgBouncer pool named after the database.
 
 | Role | Can do | Reaches the host from | Connections | SOPS key |
@@ -27,7 +27,7 @@ it was online, because that run writes its `hostssl` line):
 
 ```sh
 export SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin
-PGPASSWORD="$(sops decrypt --extract '["db_role_superadmin_password"]' secrets/edge.sops.yaml)" \
+PGPASSWORD="$(sops decrypt --extract '["db_role_superadmin_password"]' instance/secrets/edge.sops.yaml)" \
   psql "host=db.ts.natanddavehouse.com user=superadmin dbname=postgres sslmode=require"
 ```
 
@@ -36,7 +36,7 @@ Use `superadmin` for repairs, restores and `ALTER` work; use the owner roles thr
 laptop on the tailnet: `ssh david_admin@db.ts.natanddavehouse.com` (your key from `admin_ssh_public_keys`), then `sudo -u postgres psql`. If a connection is refused with "no pg_hba.conf entry",
 the device was not visible during the last run: confirm it with **node-admin → list-devices** and run **db-host** again.
 
-Add a device to `db_superadmin_tailnet_hosts` (or `db_admin_tailnet_hosts`) in `group_vars/all/main.yml`, merge, run **db-host**. Remove it the same way; the next run
+Add a device to `db_superadmin_tailnet_hosts` (or `db_admin_tailnet_hosts`) in `instance/inventory/group_vars/all/main.yml`, merge, run **db-host**. Remove it the same way; the next run
 rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them from SOPS as above.
 
 ## First build
@@ -51,7 +51,7 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    `8G`, 2 cores, memory `3072`, swap `0`, **no** Docker nesting, **yes** to the data volume (`64G`, mounted at
    `/var/lib/postgresql`, tuned: `recordsize=16K`, `compression=lz4`, `atime=off`), **yes** to `/dev/net/tun`. The data volume is a
    separate filesystem, so the heartbeat's 85% check measures the data and not the root disk.
-4. **Host key.** The playbook pins it under the alias `db` in `inventories/prod/known_hosts`. On the PVE host:
+4. **Host key.** The playbook pins it under the alias `db` in `instance/inventory/known_hosts`. On the PVE host:
    `pct exec <id> -- cat /etc/ssh/ssh_host_ed25519_key.pub`, compare its fingerprint with
    `pct exec <id> -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, then add the line `db <that key>` to `known_hosts` in a PR.
 5. **Bootstrap** (once, from an admin machine that has the SOPS key and the SSH key you gave `lxc-create` for root; over the LAN):
@@ -122,7 +122,7 @@ steady state changes nothing. `pg_hba.conf` is rewritten whole from the template
 
 ## Upgrading a pin
 
-Edit the version in `inventories/prod/group_vars/all/versions.yml` and the row in `docs/versions.md`, run **db-host**. The packages are held, so
+Edit the version in `roles/db_host/versions.yml` and its row in `docs/versions.md` § Home, run **db-host**. The packages are held, so
 nothing changes until you do. The PostgreSQL major, the TimescaleDB version (must match the restore source) and pgBackRest (must equal the
 edge's upstream version, `pgbackrest_package_version`) move together; a PostgreSQL major upgrade is a new cluster, not a pin bump.
 

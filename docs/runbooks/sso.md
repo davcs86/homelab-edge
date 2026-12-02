@@ -217,7 +217,7 @@ The backup copies only `db.sqlite3`, never this file.
 Sign in at `https://lldap.private.<domain>` as `admin` with the SOPS value `lldap_admin_password`:
 
 ```sh
-SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin sops decrypt --extract '["lldap_admin_password"]' secrets/edge.sops.yaml
+SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin sops decrypt --extract '["lldap_admin_password"]' instance/secrets/edge.sops.yaml
 ```
 
 lldap reads that value only at its first start, and every deploy signs in with it. To change it, change it in lldap's UI
@@ -297,7 +297,7 @@ and fails closed, so a new key is picked up within 300 s, well inside step 2.
 A planned outage per client: from the deploy that loads the new hash until the app holds the new plain value, that client's
 logins fail. In P1 no app holds a secret yet.
 
-1. On a branch, remove both halves: `sops unset secrets/edge.sops.yaml '["authelia_client_secret_<client>"]'` and the same
+1. On a branch, remove both halves: `sops unset instance/secrets/edge.sops.yaml '["authelia_client_secret_<client>"]'` and the same
    for `authelia_client_secret_<client>_pbkdf2`. Run **init-secrets** with `fill_missing` on that branch
    (`docs/runbooks/commsgun.md` § 2, step 3): it creates the pair whole. Merge.
 2. Deploy: Authelia restarts with the new hash.

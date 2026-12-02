@@ -100,12 +100,15 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/db.yml` | database host: PostgreSQL + TimescaleDB, PgBouncer, pgBackRest (`docs/runbooks/db-host.md`) |
 | `playbooks/app.yml` | Compose app VMs: users, Tailscale, pinned Docker, the app-deploy gate (`docs/runbooks/deploy-compose-app.md`) |
 | `scripts/` | offline tests (`policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`), `tenant_model.py` (the tenant model), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
-| `tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
+| `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
 | `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
-| `policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
+| `instance/policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
 | `roles/stack/templates/` | `Caddyfile`, headscale `config.yaml`, ntfy `server.yml`, Gatus `config.yaml`, Authelia `configuration.yml`, `compose.yml` |
-| `inventories/prod/group_vars/all/` | `main.yml` (settings), `tenants.yml` (the tenant registry and core links; shape: `schemas/tenant-registry.schema.json`), `versions.yml` (every pin; rationale in `docs/versions.md`), `generated.yml` (reserved IP) |
-| `secrets/` | SOPS files only (`secrets/README.md`) |
+| `instance/` | the owner's instance, every path into it resolved by `scripts/instance.py` (`EDGE_INSTANCE_DIR`, default `instance`; shell twin `scripts/instance.sh`, Ansible `playbooks/group_vars/all/instance.yml`) |
+| `instance/inventory/group_vars/all/` | `main.yml` (settings), `tenant-versions.yml` (tenant image pins; rationale in `instance/docs/tenant-versions.md`), `generated.yml` (reserved IP) |
+| `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
+| `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
+| `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
 | `.github/workflows/` | `ci`, `deploy`, `verify`, `init-secrets`, `node-admin`, `app-host`, `db-host`, `bump-webhooks-mcp`, `bump-commsgun`, `bump-happybabytracker` |
 
 ## Rebuild from scratch
@@ -114,8 +117,8 @@ Everything below except steps 1, 4 and the device logins is a button in GitHub A
 the VPS waits for approval on the `production` environment.
 
 1. **Keys** (once): five ed25519 keys — `sops_admin`, `backup`, `sops_deploy`, `id_ed25519_admin`, `id_ed25519_deploy`.
-   Public halves go into `.sops.yaml` (`sops_admin`, `sops_deploy`), `group_vars/all/main.yml`
-   (`admin_ssh_public_keys`, `deploy_ssh_public_key`, `backup_age_recipients`). Private halves: see `secrets/README.md`.
+   Public halves go into `instance/.sops.yaml` (`sops_admin`, `sops_deploy`), `instance/inventory/group_vars/all/main.yml`
+   (`admin_ssh_public_keys`, `deploy_ssh_public_key`, `backup_age_recipients`). Private halves: see `instance/secrets/README.md`.
 2. **GitHub → Settings → Environments → `production`**: required reviewer `davcs86`; secrets
    `DIGITALOCEAN_TOKEN` (custom scopes: droplet, firewall, reserved_ip, ssh_key, tag; read regions/sizes/images),
    `DEPLOY_SSH_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY`.
@@ -141,9 +144,9 @@ the VPS waits for approval on the `production` environment.
      ([`docs/runbooks/alerts.md`](docs/runbooks/alerts.md)).
    - Choose and store (≥ 16 chars, also in your password manager): `ADMIN_CONSOLE_PASSWORD`, `NTFY_DAVID_PASSWORD`.
 5. **Actions → init-secrets**. Generates ntfy publisher credentials and the pgBackRest mTLS PKI, encrypts everything
-   into `secrets/edge.sops.yaml`, commits it.
+   into `instance/secrets/edge.sops.yaml`, commits it.
 6. **Actions → deploy → `bootstrap`**. Opens 22/tcp to the runner's IP only, pins the host key in
-   `inventories/prod/known_hosts`, configures everything, mints the `tag:deploy` key, then **closes 22/tcp and proves
+   `instance/inventory/known_hosts`, configures everything, mints the `tag:deploy` key, then **closes 22/tcp and proves
    it from the runner** (also on failure). From here on use mode `tailnet`.
 7. **Actions → verify**. External scan + HTTPS/routing/rate-limit checks, then the tailnet test node and a backup drill.
    The xstockstrat UI health check (`/trader/api/health`) is temporarily non-fatal: it warns while the app is offline.
@@ -172,9 +175,9 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 | SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
 | Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
-| Grants and tags (test with `scripts/policy-test.sh`) | [`policy/policy.hujson`](policy/policy.hujson) |
-| Public routes and limits (test with `scripts/caddy-routing-test.sh`) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `tenants/<name>/manifest.yml` and [`inventories/prod/group_vars/all/tenants.yml`](inventories/prod/group_vars/all/tenants.yml) |
-| What each secret file holds | [`secrets/README.md`](secrets/README.md) |
+| Grants and tags (test with `scripts/policy-test.sh`) | [`instance/policy/policy.hujson`](instance/policy/policy.hujson) |
+| Public routes and limits (test with `scripts/caddy-routing-test.sh`) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and [`instance/tenants/registry.yml`](instance/tenants/registry.yml) |
+| What each secret file holds | [`instance/secrets/README.md`](instance/secrets/README.md) |
 | Set up Proxmox by hand (interactive script) | [`docs/runbooks/proxmox-setup.md`](docs/runbooks/proxmox-setup.md) |
 | Every pinned version and why | [`docs/versions.md`](docs/versions.md) |
 | Design decisions and traps already hit | [`docs/decisions.md`](docs/decisions.md) |

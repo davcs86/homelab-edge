@@ -25,7 +25,7 @@ on the run's **Summary** page.
 ## Create an ephemeral tagged pre-auth key for CI
 
 - From GitHub: **node-admin → `mint-ci-key`** mints a reusable, ephemeral `tag:ci` key (24 h) and commits it encrypted to
-  `secrets/ci-authkey.sops.yaml`; the CI job decrypts it with its SOPS key and runs
+  `instance/secrets/ci-authkey.sops.yaml`; the CI job decrypts it with its SOPS key and runs
   `tailscale up --login-server https://hs.natanddavehouse.com --auth-key "$KEY" --hostname ci-$RUN_ID`.
   Ephemeral nodes are deleted on logout, or 5 minutes after going offline.
 - From an admin device (over the tailnet):

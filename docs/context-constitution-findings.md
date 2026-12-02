@@ -15,7 +15,7 @@ _None open._
 
 ## Dead / orphaned code
 
-- `edge_sites[].kind` (`inventories/prod/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
+- `edge_sites[].kind` (`instance/inventory/group_vars/all/main.yml`): since webhooks-mcp became a tenant and the `bearer_mcp` kind went
   with it, every entry is `kind: app` and no role or template reads the field; only `scripts/portal-zones-test.py` and the twin site
   in `scripts/caddy-routing-test.sh` do. Drop it, or keep it as the discriminator for a later kind? Kept by stage 1's
   clean-up: dropping it edits the owner's inventory, and stage 3 reshapes `edge_sites`. Status: **open** (owner).
@@ -26,7 +26,7 @@ _None open._
   `*.private` site's `log private_zone`. Should a rename be guarded beyond the canary in `caddy-routing-test.sh`? Status: **open**.
 - Open markers: `TODO(verify)` ×2 (Anthropic egress allowlist: `roles/stack/templates/Caddyfile.j2`,
   `docs/decisions.md`). Status: **open** (owner-only, per `CLAUDE.md`). The `TODO(provide)` on
-  `inventories/prod/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned.
+  `instance/inventory/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned.
 - verify now requires `GET /trader/api/health` = 200, so the daily run also fails while the prod app is offline (run 46
   saw 502), whereas `POST /agent` tolerates 502. Is "app down fails verify" intended, or should this path accept "not
   404" like `/agent`? Status: **open** (owner).
