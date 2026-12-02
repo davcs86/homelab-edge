@@ -372,7 +372,7 @@
           - "'\\n' not in edge_secrets[item.key]"
         fail_msg: "secrets/edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
-      loop: "{{ authelia_oidc_clients | selectattr('key', 'defined') | list }}"
+      loop: "{{ (authelia_oidc_clients + edge_tenant_model.oidc_clients) | selectattr('key', 'defined') | list }}"
 
     - name: Authelia's JWKS key is a PKCS#8 PEM
       ansible.builtin.assert:

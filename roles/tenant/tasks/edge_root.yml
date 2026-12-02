@@ -1,0 +1,11 @@
+---
+# The tenant tasks remove paths under edge_root: it must name one absolute directory, never / itself.
+- name: The edge root is an absolute path other than /
+  ansible.builtin.assert:
+    that:
+      - edge_root is string
+      - edge_root is match('/')
+      - edge_root | regex_replace('/+', '/') != '/'
+      - "'/./' not in (edge_root ~ '/') and '/../' not in (edge_root ~ '/')"
+    fail_msg: "edge_root must be an absolute path other than / (got '{{ edge_root }}')"
+    quiet: true

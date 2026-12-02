@@ -73,6 +73,26 @@
         dest: "{{ _dir }}/compose.yml"
         mode: "0644"
 
+    # An adopted volume is external to the project, so nothing else creates it on a new host; never removed or replaced.
+    - name: Adopted volumes, as Docker knows them
+      ansible.builtin.command:
+        argv: [docker, volume, inspect, "{{ item.name }}"]
+      loop: "{{ tenant.volumes | selectattr('external') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _adopted
+      changed_when: false
+      failed_when: _adopted.rc != 0 and 'no such volume' not in (_adopted.stderr | lower)
+
+    - name: Create an adopted volume that is missing
+      ansible.builtin.command:
+        argv: [docker, volume, create, "{{ item.item.name }}"]
+      loop: "{{ _adopted.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0
+      changed_when: true
+
     - name: Start the tenant
       community.docker.docker_compose_v2:
         project_src: "{{ _dir }}"
@@ -127,6 +147,10 @@
       loop_control:
         label: "{{ item.item.name }}"
       when: item.stdout_lines[0] != item.stdout_lines[1]
+
+    # Last, once the project is up and healthy: what the tenant replaced, such as a hand-wired service's env files.
+    - name: Remove what the tenant replaces
+      ansible.builtin.include_tasks: retire_paths.yml
 
   rescue:
     - name: Record the failed tenant

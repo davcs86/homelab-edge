@@ -10,8 +10,8 @@ from pathlib import Path
 
 import jinja2
 import yaml
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import best_match
+from jsonschema import Draft202012Validator, validators
+from jsonschema.exceptions import ValidationError, best_match
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 SUBNET_RANGE = ipaddress.ip_network("172.16.200.0/22")
@@ -27,6 +27,39 @@ CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "ca
 CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 # A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
 LINK_CORE_SERVICES = ("authelia",)
+CORE_TASKS = Path(__file__).resolve().parent.parent / "roles/stack/tasks/main.yml"
+# The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
+TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+
+
+def python_pattern(pattern: str) -> str:
+    """An ECMA-262 pattern (the schemas' and the manifests' dialect) for Python's re: `$` outside a class becomes `\\Z`,
+    the string's end; Python's `$` also matches before a final newline, which would let "ok\\n" pass."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            c = r"\Z"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _pattern(validator, pattern, instance, schema):
+    if validator.is_type(instance, "string") and not re.search(python_pattern(pattern), instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+# Every schema here (the two of this repo and those a manifest declares) is checked with ECMA-262's `$`.
+Validator = validators.extend(Draft202012Validator, {"pattern": _pattern})
 
 
 class TenantError(Exception):
@@ -52,7 +85,7 @@ def load_vars(vars_dir: Path) -> dict:
 
 def _validate(schema_name: str, doc, label: str) -> None:
     schema = json.loads((SCHEMAS / schema_name).read_text())
-    error = best_match(Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(doc))
+    error = best_match(Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).iter_errors(doc))
     if error is not None:
         where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
         raise TenantError(label, f"{where}: {error.message}")
@@ -155,7 +188,7 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         if decl["type"] == "string" and not REF.search(value):
             if "enum" in decl and value not in decl["enum"]:
                 raise fail(f"setting {sname} is not one of {decl['enum']}")
-            if "pattern" in decl and not re.search(decl["pattern"], value):
+            if "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
                 raise fail(f"setting {sname} does not match its pattern")
         settings[sname] = value
 
@@ -306,10 +339,17 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             raise fail(f"backup: sqlite file {b['sqlite']} is listed twice; both would land in {name}/ in the archive")
         backups.append({"tenant": name, "volume": volume_names[b["volume"]], "file": b["sqlite"], "uid": b["uid"]})
 
+    for path in entry.get("retire_paths", []):
+        if any(seg in (".", "..") for seg in path.split("/")):
+            raise fail(f"retire_paths: {path} is not a plain path under the edge root")
+        hit = next((c for c in retire_forbidden() if path == c or path.startswith(c + "/")), None)
+        if hit:
+            raise fail(f"retire_paths: {path} is {'' if path == hit else 'inside '}{hit}, which the core or the tenants own")
+
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
-        "retire_networks": list(entry.get("retire_networks", [])),
+        "retire_networks": list(entry.get("retire_networks", [])), "retire_paths": list(entry.get("retire_paths", [])),
         "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
         "refs": refs,
     }
@@ -318,6 +358,15 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
         del r["service"], r["container_port"]
     return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
             "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs}
+
+
+def retire_forbidden() -> tuple[str, ...]:
+    """Paths under edge_root that retire_paths may never name or reach into: the stack role's "Stack directories" (read
+    from the role, the one list), the core compose file and the tenants' tree."""
+    tasks = yaml.safe_load(CORE_TASKS.read_text())
+    loop = next(t for t in tasks if t.get("name") == "Stack directories")["loop"]
+    core = tuple(d["path"].removeprefix("{{ edge_root }}/") for d in loop if d["path"].startswith("{{ edge_root }}/"))
+    return core + ("compose.yml", "tenants")
 
 
 def _check_reference(tenant: dict, ref: str) -> bool:
@@ -434,6 +483,8 @@ def build(vars: dict, root: Path) -> dict:
         "generated_secrets": [g for b in built for g in b["generated"]],
         "owner_secrets": [k for b in built for k in b["owner"]],
         "oidc_pairs": [k for b in built for k in b["oidc_pairs"]],
+        "retire_forbidden": list(retire_forbidden()),
+        "tenant_name_pattern": python_pattern(TENANT_NAME_PATTERN),
     }
 
 
@@ -522,15 +573,15 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                 continue
             value = secrets[key]
             if decl.get("type") == "object":
-                if not isinstance(value, Mapping) or next(Draft202012Validator(decl["schema"]).iter_errors(value), None):
+                if not isinstance(value, Mapping) or next(Validator(decl["schema"]).iter_errors(value), None):
                     yield f"secret {key} does not match its schema"
             elif not isinstance(value, str):
                 yield f"secret {key} is not a string"
             elif len(value) < decl.get("min_length", 0):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
-            elif "pattern" in decl and not re.search(decl["pattern"], value):
+            elif "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):
                 yield f"secret {key} does not match its pattern"
-    if "oidc.web" in keys and not isinstance(secrets.get(keys["oidc.web"]), str):
+    if "oidc.web" in keys and not (isinstance(secrets.get(keys["oidc.web"]), str) and secrets[keys["oidc.web"]]):
         yield f"secret {keys['oidc.web']} is missing"
 
 
@@ -562,7 +613,7 @@ def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     _check_secrets(tenant, secrets)
     r = _Resolver(tenant, secrets, vars)
     for sname, schema in tenant["setting_schemas"].items():
-        error = best_match(Draft202012Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
+        error = best_match(Validator(schema).iter_errors(r.value(tenant["settings"][sname], False)[0]))
         if error is not None:
             where = ".".join(str(p) for p in error.absolute_path) or "(top level)"
             raise r.fail(f"setting {sname} does not match its schema at {where} ({error.validator})")

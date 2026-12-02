@@ -352,10 +352,10 @@ def parse_env(text):
     return out
 
 
-def first_failure(s):
+def first_failure(s, vars=None):
     """Evaluates the block's assert tasks the way Ansible does: per loop item, conditions in order.
     Returns the rendered fail_msg of the first failing assertion, or None."""
-    ctx = with_secrets(V, s)
+    ctx = with_secrets(V if vars is None else vars, s)
     for t in BLOCK["block"]:
         a = t.get("ansible.builtin.assert")
         if a is None:
@@ -754,6 +754,13 @@ class TenantModel(unittest.TestCase):
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
         argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
         self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
+
+    def test_the_hash_assert_covers_the_models_web_clients(self):
+        key = "authelia_client_secret_ok_pbkdf2"
+        self.assertIsNone(first_failure(stack_secrets(**{key: "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}), FV))
+        for bad in (None, "", "x'y", "x\\y", "x\ny"):
+            with self.subTest(repr(bad)):
+                self.assertIn(key, first_failure(stack_secrets(**{key: bad}), FV) or "")
 
     def test_fixture_link_network_is_joined_by_its_core_service(self):
         compose = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**FV, ansible_managed="test"))

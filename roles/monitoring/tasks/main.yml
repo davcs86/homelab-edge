@@ -53,6 +53,25 @@
       running="$("${compose[@]}" ps --status running --services | sort)"
       missing="$(comm -23 <(echo "$expected") <(echo "$running") | paste -sd' ')"
       unhealthy="$(docker ps -q --filter label=com.docker.compose.project=edge --filter health=unhealthy)"
+      {% for t in edge_tenant_model.tenants %}
+      # Tenant project {{ t.name }}, by the core's rule; a missing compose file or a failing docker call counts as not
+      # running, reported in this script's words.
+      f={{ edge_root }}/tenants/{{ t.name }}/compose.yml
+      compose=(docker compose -f "$f")
+      m="" u=""
+      if [ ! -f "$f" ]; then
+        m="{{ t.name }} (no compose file)"
+      elif ! expected="$("${compose[@]}" config --services 2>/dev/null | sort)" \
+          || ! running="$("${compose[@]}" ps --status running --services 2>/dev/null | sort)"; then
+        m="{{ t.name }} (docker compose failed)"
+      elif ! u="$(docker ps -q --filter label=com.docker.compose.project={{ t.name }} --filter health=unhealthy 2>/dev/null)"; then
+        m="{{ t.name }} (docker ps failed)" u=""
+      else
+        m="$(comm -23 <(echo "$expected") <(echo "$running") | paste -sd' ')"
+      fi
+      [ -z "$m" ] || missing="${missing:+$missing }$m"
+      [ -z "$u" ] || unhealthy="${unhealthy:+$unhealthy }$u"
+      {% endfor %}
       if [ -n "$missing$unhealthy" ]; then
         echo "not running: ${missing:-none}; unhealthy: ${unhealthy:-none}" >&2
         exit 1

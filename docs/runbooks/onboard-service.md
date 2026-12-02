@@ -92,6 +92,27 @@ in the rule until the next deploy.
 
 The Gatus endpoint named `xstockstrat-staging-ui-vm` is a probe label; it probes the node name, not the public name.
 
+### Edge tenants: volumes, leftovers and leaving the registry
+
+An edge service described by a manifest and an `edge_tenants` entry (`inventories/prod/group_vars/all/tenants.yml`) runs as
+its own Compose project under `/opt/edge/tenants/<name>/`.
+
+- `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
+  when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
+  holds no data, so restore it from the backup.
+- `retire_paths` lists paths under the edge root that the tenant replaces (a hand-wired service's directory and its env
+  files). The deploy removes them only after the tenant's project is up and healthy, and refuses a path that is a core
+  directory, the core compose file or under `tenants/`, also once resolved on the server, so a symlink can reach neither
+  those nor anything outside the edge root.
+- A tenant that leaves the registry is stopped and its directory removed, its volumes kept: before the core starts, the
+  deploy runs `docker compose -p <directory name> down` (never `-v`; with `-f <its compose file>` when there is one, from a
+  fixed working directory) for each directory under `/opt/edge/tenants/` whose name is not a registered tenant. The
+  directory's name always names the project, never the file's own `name:`. Reverting a tenant's migration and deploying
+  therefore needs no manual step; its data stays in its volume. A leftover directory whose name is not a valid tenant
+  name (lowercase letters, digits and `-`, the registry's pattern; `OK` and `ok.bak` are not) stops the deploy before
+  anything is stopped or removed, naming it: remove it by hand (`sudo rm -r /opt/edge/tenants/<name>`, after checking
+  nothing of it runs).
+
 ## 5. SSO (only if people log in)
 
 The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 there is the contract the app implements

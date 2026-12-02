@@ -171,7 +171,64 @@ class Model(FixtureModel):
                 build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_networks=bad))
 
 
+    def test_retire_paths(self):
+        self.assertEqual(tenant("ok")["retire_paths"], [])
+        m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "old/ok.env", "ok-data.d"]))
+        self.assertEqual(m["tenants"][0]["retire_paths"], ["ok", "old/ok.env", "ok-data.d"])
+        for bad in ("", "/opt/edge/ok", "/ok", "../ok", "ok/../authelia", "./ok", "ok/.", "ok/", "ok//x", "a b",
+                    "tenants", "tenants/ok", "tenants/ok/ok-api.env", "compose.yml", "authelia", "authelia/config/certs",
+                    "authelia/db", "commsgun/smtp-tls", "headscale"):
+            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^(ok|registry): .*retire_paths"):  # model or schema
+                build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_paths=[bad]))
+        with self.assertRaisesRegex(tenant_model.TenantError, "retire_paths"):
+            build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "ok"]))
+
+    def test_the_paths_a_tenant_may_never_retire_are_the_cores(self):
+        """One list, the stack role's "Stack directories" under edge_root, plus the core compose file and the tenants' tree."""
+        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+        dirs = next(t for t in tasks if t.get("name") == "Stack directories")["loop"]
+        core = {d["path"].removeprefix("{{ edge_root }}/") for d in dirs if d["path"].startswith("{{ edge_root }}/")}
+        forbidden = tenant_model.retire_forbidden()
+        self.assertEqual(set(forbidden), core | {"compose.yml", "tenants"})
+        self.assertEqual(M["retire_forbidden"], list(forbidden))  # the role checks resolved paths against this same list
+        self.assertLessEqual({"headscale", "caddy", "authelia", "lldap"}, set(forbidden))
+        self.assertFalse([p for p in forbidden if p.startswith("/") or ".." in p.split("/")])  # none reaches outside edge_root
+        for path in forbidden:
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, f"^ok: retire_paths: {re.escape(path)} is "):
+                build_with(registry_edit=lambda v, path=path: v["edge_tenants"][0].update(retire_paths=[path]))
+
+    def test_the_tenant_name_pattern_is_the_schemas(self):  # the retire tasks check departed directory names with it
+        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+        self.assertEqual(tenant_model.TENANT_NAME_PATTERN, schema)
+        self.assertEqual(M["tenant_name_pattern"], tenant_model.python_pattern(schema))
+        for name, ok in (("ok", True), ("ok-mcp", True), ("ok\n", False), ("OK", False), ("ok.bak", False), ("ok-", False)):
+            with self.subTest(repr(name)):  # Ansible's `match` test is re.match
+                self.assertEqual(re.match(M["tenant_name_pattern"], name) is not None, ok)
+
+    def test_python_pattern_ends_at_the_string_end_as_ecma_262_does(self):
+        for pattern, text, ok in (("^a$", "a", True), ("^a$", "a\n", False), ("^a\\$$", "a$", True), ("^[$]a$", "$a", True),
+                                  ("^[a$]+$", "a$a", True), ("^[a$]+$", "a$a\n", False), ("a", "xa\n", True)):
+            with self.subTest((pattern, text)):
+                self.assertEqual(re.search(tenant_model.python_pattern(pattern), text) is not None, ok)
+
+
 class Refusals(unittest.TestCase):
+    def test_a_trailing_newline_never_satisfies_a_pattern(self):
+        """The schemas' patterns are ECMA-262, where `$` is the string's end; Python's `$` also matches before a final LF."""
+        def registry_name(v):
+            v["edge_tenants"][0]["name"] = "ok\n"
+        cases = [("registry name", {"registry_edit": registry_name}, r"^registry: .*does not match"),
+                 ("manifest service key", {"manifest_edit": lambda m: m["services"].update({"api\n": m["services"].pop("api")})},
+                  r"does not match"),
+                 ("route label", {"registry_edit": lambda v: v["edge_tenants"][0]["routes"]["ui"].update(label="ok\n")},
+                  r"^registry: .*does not match"),
+                 ("setting pattern", {"manifest_edit": lambda m: m["settings"].update(mode={"type": "string", "pattern": "^[a-z]+$"}),
+                                      "registry_edit": lambda v: v["edge_tenants"][0]["settings"].update(mode="oidc\n")},
+                  r"^ok: setting mode does not match its pattern")]
+        for label, edits, message in cases:
+            with self.subTest(label), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(**edits)
+
     def test_forbidden_fields_are_refused(self):
         for field, value in (("ports", ["9999:9999"]), ("privileged", True), ("cap_add", ["NET_ADMIN"]), ("network_mode", "host"),
                              ("devices", ["/dev/sda"]), ("pid", "host"), ("ipc", "host")):
@@ -379,6 +436,23 @@ class Render(FixtureModel):
         missing = {k: v for k, v in SECRETS.items() if k != "authelia_client_secret_ok"}
         with self.assertRaisesRegex(tenant_model.TenantError, "^ok: .*authelia_client_secret_ok.*missing"):
             tenant_model.render(tenant("ok"), missing, VARS)
+        for empty in ({**SECRETS, "authelia_client_secret_ok": ""}, {**SECRETS, "authelia_client_secret_ok": 7}):
+            with self.subTest(repr(empty["authelia_client_secret_ok"])):
+                self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), empty, VARS)), "authelia_client_secret_ok.*missing")
+
+    def test_a_trailing_newline_never_satisfies_a_secret_or_schema_pattern(self):
+        self.assertRegex(" ".join(tenant_model.secret_problems(tenant("ok"), {**SECRETS, "ok_admin_login": "owner.name\n"}, VARS)),
+                         "ok_admin_login does not match its pattern")
+        def object_pattern(m):
+            m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"]["items"]["pattern"] = "^[A-Za-z]+$"
+            m["settings"]["config"]["schema"]["properties"]["apps"]["items"] = {"type": "string", "pattern": "^[a-z]+$"}
+        m = build_with("ok-files", manifest_edit=object_pattern)
+        files = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        self.assertRegex(" ".join(tenant_model.secret_problems(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann\n"]}}}, VARS)),
+                         "ok_files_senders does not match its schema")
+        files["settings"]["config"] = {"apps": ["abc\n"]}
+        with self.assertRaisesRegex(tenant_model.TenantError, "setting config does not match its schema"):
+            tenant_model.render(files, {**SECRETS, "ok_files_senders": {"a": {"senders": ["Ann"]}}}, VARS)
 
     def test_secret_problems_name_the_key_never_the_value(self):
         token = "ok_internal_api_token"
@@ -411,7 +485,7 @@ class Inventory(unittest.TestCase):
         v = tenant_model.load_vars(root / "inventories/prod/group_vars/all")
         self.assertEqual((v.get("edge_tenants"), v.get("edge_links")), ([], []))
         m = tenant_model.build(v, root)
-        self.assertEqual({k: x for k, x in m.items() if x}, {})
+        self.assertEqual({k: x for k, x in m.items() if x and k not in ("retire_forbidden", "tenant_name_pattern")}, {})
 
 
 class LoadVars(unittest.TestCase):
@@ -437,6 +511,21 @@ class ModelHelperCli(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             self.assertIn("tenants", json.loads(out.read_text())["edge_tenant_model"])
             self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        finally:
+            shutil.rmtree(d)
+
+    def test_fixtures_beside_the_real_registry(self):  # caddy-routing-test.sh serves both from one Caddyfile
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            out = d / "model.json"
+            r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out), "--beside-real",
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            m = json.loads(out.read_text())["edge_tenant_model"]
+            real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
+            self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
+            self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
         finally:
             shutil.rmtree(d)
 
