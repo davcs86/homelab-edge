@@ -122,8 +122,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a `zone` (`public` or `private`),
    a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not bound by the core). CI also
    builds the test fixtures beside the real registry, so the subnet and port must be free in both `tenants.yml` and
-   `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`, `extra_secrets`,
-   `retire_paths`.
+   `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`, `extra_secrets`.
 4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
    for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
    `scripts/init-secrets-test.py`. Then run them (after `pip install -r requirements.txt`): the model builds the real
@@ -152,10 +151,6 @@ client and group, backup lines and `tls-check` entries. No role or template is e
 - `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
   when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
   holds no data, so restore it from the backup.
-- `retire_paths` lists paths under the edge root that the tenant replaces (a hand-wired service's directory and its env
-  files). The deploy removes them only after the tenant's project is up and healthy, and refuses a path that is a core
-  directory, the core compose file or under `tenants/`, also once resolved on the server, so a symlink can reach neither
-  those nor anything outside the edge root.
 
 **Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
 `docs/versions.md` rows (rule 4) and its `bump-*` workflow, its runbook and its rows in `CLAUDE.md` and `README.md`, and
@@ -167,9 +162,16 @@ them. A leftover directory whose name is not a valid tenant name (lowercase lett
 pattern; `OK` and `ok.bak` are not) stops the deploy before anything is stopped or removed, naming it: remove it by hand
 (`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
 
-**Roll back a move out of the core:** revert the migration's PR and deploy. The tenant leaves the registry, so it is
-stopped as above before the core's "Start the stack" starts the services again on the same volume. Nothing is done by
-hand, except what a tenant's runbook lists for its own move (`docs/runbooks/commsgun.md` § 11).
+**Roll back a move out of the core** (happybabytracker, webhooks-mcp, commsgun): each move's PR added one-time
+registry settings, `retire_paths` (the service's hand-wired env directory) and, for happybabytracker and commsgun,
+`retire_networks` (the core's network for the service); commsgun's also added a task removing Authelia's CA under its
+old name. Once all three moves were deployed, a clean-up removed them with the code that read them. So revert that
+clean-up first (its code commit, `refactor(tenant): drop the migrations' one-time retire settings and the old CA
+name`), then the migration's PR, and deploy. The tenant leaves the registry, so it is stopped as above before the
+core's "Start the stack" starts the services again on the same volume. Going back needs nothing from the restored
+settings, but moving the tenant out again does: the core recreates its network and env directory, and without the
+clean-up reverted the schema refuses a registry entry that carries those keys. Nothing is done by hand, except what a
+tenant's runbook lists for its own move (`docs/runbooks/commsgun.md` § 11).
 
 ## 5. SSO (only if people log in)
 

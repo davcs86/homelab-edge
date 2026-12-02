@@ -301,19 +301,24 @@ only at start.
 
 ## 11. The move from the core project (stage 1 migration)
 
-Before the deploy that moves commsgun out of the core, check that nothing but the two services sits on its old network,
-since the tenant removes it (`docker network rm edge_commsgun`) and a stale `compose run` container would block that:
+The move is deployed. Its one-time settings are gone: the registry's `retire_networks: [edge_commsgun]` and
+`retire_paths: [commsgun]`, the code that read them, and the stack task that removed Authelia's CA under its old name
+(`certs/commsgun-smtp-ca.crt`).
+
+**Rollback** is reverting the clean-up that removed those settings, then the move's PR, and deploying
+(`docs/runbooks/onboard-service.md`, "Roll back a move out of the core", says why both): the services return to the
+core project on the same volume. Then remove the CA copy under the new name, which the reverted tasks no longer manage
+(Authelia reads every file in `certs/`): `ssh david_admin@edge 'sudo rm /opt/edge/authelia/config/certs/authelia-smtp-ca.crt'`.
+
+**Moving it out again** after a rollback is reverting those two reverts. Before that deploy, check that nothing but the
+two services sits on the core's network, since the tenant removes it (`docker network rm edge_commsgun`) and a stale
+`compose run` container would block that:
 `ssh david_admin@edge 'sudo docker ps -a --filter network=edge_commsgun --format "{{.Names}}"'` lists only
 `edge-commsgun-api-1` and `edge-commsgun-ui-1` (remove anything else with `docker rm -f`). A tenant new to the edge is
 checked for unusable secrets before anything changes, so a secrets refusal stops the deploy with the old services still
-running. Mail from Authelia pauses from "Start the stack" until the tenant's API starts (minutes).
-
-After it, confirm:
+running. Mail from Authelia pauses from "Start the stack" until the tenant's API starts (minutes). After it, confirm:
 
 - a password-reset mail from Authelia arrives;
 - the `commsgun-smtp` probe is healthy;
 - `docker network inspect edge_authelia-smtp` shows only Authelia and `commsgun-api` (containers `edge-authelia-1` and
   `commsgun-commsgun-api-1`).
-
-Rollback is reverting the PR and deploying: the services return to the core project on the same volume. Then remove the
-CA copy under the new name, which the reverted tasks no longer manage (Authelia reads every file in `certs/`): `ssh david_admin@edge 'sudo rm /opt/edge/authelia/config/certs/authelia-smtp-ca.crt'`.

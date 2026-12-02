@@ -1,7 +1,7 @@
 # Tenant manifest and per-tenant Compose projects (platform split, stage 1)
 
 Status: stage 1 is in place for its three tenants (happybabytracker, webhooks-mcp, commsgun), with the refinements of
-section 11; removing the migrations' `retire_networks` entries is pending. Drafted 2026-11-30.
+section 11; the migrations' one-time `retire_networks` and `retire_paths` settings are removed. Drafted 2026-11-30.
 
 ## 1. Intent
 
@@ -185,10 +185,11 @@ links, and any name not under `*.private` / `*.public`.
 Patterns (a secret's, a string setting's, `extra_secrets`', and those inside a declared JSON Schema) are meant as ECMA-262,
 as JSON Schema defines them, and are checked with Python's `re` after a translation: `$` becomes the end of the string,
 `[]` matches nothing and `[^]` any character. A pattern Python cannot compile refuses the manifest, naming the field, and
-a declared schema may not use `patternProperties` (jsonschema matches it untranslated). Other differences are not
-translated, so write patterns that read alike in both: Python honours inline flags such as `(?i)` (an ECMA syntax error),
-reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode meaning (ECMA: ASCII);
-`\s` differs in a few code points.
+a declared schema may not use `patternProperties` (jsonschema matches it untranslated). A declared schema must also
+pass the JSON Schema 2020-12 meta-schema when the manifest loads (array-form `items` does not), naming the field. Other
+differences are not translated, so write patterns that read alike in both: Python honours inline flags such as `(?i)`
+(an ECMA syntax error), reads `\A` and `\Z` as anchors (ECMA: the letters), and gives `\d`, `\w` and `\b` their Unicode
+meaning (ECMA: ASCII); `\s` differs in a few code points.
 
 ### 6.4 Interpolation
 
@@ -246,9 +247,10 @@ edge_tenants:
 - `extra_secrets` lets the instance name more secrets of the one kind the manifest declares under `extra_secrets`, for
   values its settings reference (commsgun's per-app bearer keys).
 - `adopt_volumes` names an existing volume the project uses as `external`; the deploy creates it when Docker reports it
-  missing and never removes one. `retire_paths` lists hand-wired leftovers under the edge root, removed once the tenant
-  is up and healthy (never a core path or anything under `tenants/`). `retire_networks` lists networks the tenant
-  replaces, removed before it starts; it is needed only during the migrations.
+  missing and never removes one. During the migrations, `retire_paths` listed hand-wired leftovers under the edge
+  root, removed once the tenant was up and healthy (never a core path or anything under `tenants/`), and
+  `retire_networks` listed networks the tenant replaced, removed before it started. Both were removed, keys and code,
+  once the three moves were deployed (6.9); the registry schema now refuses them.
 
 ### 6.6 Networks and address plan
 
@@ -287,9 +289,10 @@ Authelia's notifier must reach an SMTP listener, and with commsgun as a tenant t
 4. Render the core: compose file (with the link networks), Caddyfile, Gatus config, Authelia clients, split-horizon
    records, backup scripts. Tenant-derived parts come from loops over the validated tenants. Bring the core up
    (unchanged "Start the stack", with `remove_orphans`).
-5. For each tenant: check secrets (reported by key), remove `retire_networks`, write env files and secret files, render
-   its compose file, create a missing adopted volume, `docker compose up --wait`, restart a service whose secret files
-   changed, then remove `retire_paths`. A tenant failure is recorded and the loop continues.
+5. For each tenant: check secrets (reported by key), write env files and secret files, render its compose file,
+   create a missing adopted volume, `docker compose up --wait`, then restart a service whose secret files changed. A
+   tenant failure is recorded and the loop continues. (During the migrations the loop also removed `retire_networks`
+   first and `retire_paths` last; 6.5.)
 6. The later roles run as before; the dead-man (`roles/monitoring`) and `diag-boot` cover every tenant project as they
    do the core, and `tls-check` lists the tenants' public names.
 7. A `post_tasks` entry fails the play naming the tenants that failed, so the core and the later roles converge first.
@@ -311,10 +314,11 @@ Per tenant, the cutover deploy:
   no data moves and the backup paths stay valid; the deploy creates it if it is missing (a rebuilt host).
 - Expected downtime is the seconds between the old container stopping and the new one passing its health check.
 - Rollback is reverting the PR and deploying: the tenant is stopped as a departed tenant before the core starts, and
-  the service returns to the core project on the same volume.
+  the service returns to the core project on the same volume. Since the one-time settings were removed, revert that
+  clean-up first, then the move's PR (`docs/runbooks/onboard-service.md`).
 
-commsgun's deploy keeps the `authelia-smtp` network where it was: the link is a network of the core project with the
-Docker name it already had (6.7), so only commsgun's own network (`retire_networks`) is replaced.
+commsgun's deploy kept the `authelia-smtp` network where it was: the link is a network of the core project with the
+Docker name it already had (6.7), so only commsgun's own network (`retire_networks`) was replaced.
 
 ### 6.10 Tests
 
@@ -401,13 +405,14 @@ the migration pull requests, and `docs/decisions.md`.
 - Secret problems are computed under `no_log` and reported by key name from a task without it (6.3, 6.4).
 - Tenants with no directory on the edge have their secrets checked before any role runs; only a directory counts (6.8).
 - Departed tenants are stopped before the core, by directory name, only when that name is a valid tenant name, never
-  with `-v`; registry `retire_paths` and, during the migrations, `retire_networks` remove what a tenant replaced (6.5,
-  6.8).
+  with `-v` (6.8). During the migrations, registry `retire_paths` and `retire_networks` removed what a tenant replaced;
+  both were removed once the three moves were deployed (6.5).
 - An adopted volume is created when missing and never removed (6.5, 6.9).
 - "Every tenant is deployed" is a `post_tasks` check, so the core and the later roles converge first; the dead-man and
   `diag-boot` cover tenant projects; `tls-check` lists tenant public names (6.8).
 - Patterns: `$` is the end of the string, `[]`/`[^]` keep their ECMA meaning, an uncompilable pattern is refused, and
-  `patternProperties` is refused in a declared schema; the remaining dialect differences are listed (6.3).
+  `patternProperties` is refused in a declared schema; the remaining dialect differences are listed (6.3). A declared
+  schema must pass the 2020-12 meta-schema (6.3).
 - Authelia's `custom` lifespans key is absent when no manifest declares a lifespan; the MCP route's rate limit is the
   shared `ratelimit.mcp`; the general zone is named per tenant, or per route when a tenant has several (6.3).
 - The tests that pin the real edge (its tenant list, its OIDC clients and groups, the OIDC pair count) list a new tenant
