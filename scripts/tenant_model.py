@@ -299,7 +299,7 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     tenant = {
         "name": name, "dir": f"tenants/{name}", "subnet": str(subnet), "ip_range": str(_halves(subnet)[0]), "network": name,
         "services": services, "volumes": volumes, "secret_keys": secret_keys, "settings": settings,
-        "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
+        "retire_networks": list(entry.get("retire_networks", [])), "secrets": declared, "setting_schemas": {k: d["schema"] for k, d in setting_decl.items() if d["type"] == "object"},
         "refs": refs,
     }
     _check_references(tenant, setting_decl)

@@ -23,6 +23,7 @@ import tenant_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "roles/stack/templates"
+TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
 # Tenants still wired by hand in roles/stack; a migrated tenant is read from the model instead.
 HAND_WIRED = ("commsgun", "happybabytracker", "webhooks-mcp")
 SECTIONS = ("env", "caddy", "gatus", "oidc_clients", "sso_groups", "private_names", "backups", "compose")
@@ -179,7 +180,18 @@ def short_service(tenant: str, service: str) -> str:
     return service[len(tenant) + 1:] if service.startswith(tenant + "-") else service
 
 
-def capture_env(ctx, text, native, model, compose) -> dict:
+def tenant_files(text, ctx: dict, tenant: dict, rendered: dict) -> dict:
+    """What roles/tenant writes in a tenant's directory, by file name: its compose file and one env file per service."""
+    tasks = yaml.safe_load(TENANT_TASKS.read_text())
+    env_task = next(t for t, _ in tasks_with_vars(tasks) if t.get("name") == "Env files")["ansible.builtin.copy"]
+    out = {"compose.yml": text.get_template("roles/tenant/templates/compose.yml.j2").render(**{**ctx, "tenant": tenant})}
+    for s in tenant["services"]:
+        scope = {**ctx, "_tenant_rendered": rendered, "item": s, "_dir": "."}
+        out[text.from_string(env_task["dest"]).render(**scope).removeprefix("./")] = text.from_string(env_task["content"]).render(**scope)
+    return out
+
+
+def capture_env(ctx, text, native, model, compose, tenants) -> dict:
     out = {}
 
     def put(key, value):
@@ -200,14 +212,9 @@ def capture_env(ctx, text, native, model, compose) -> dict:
         values = parse_dotenv(text.from_string(copy["content"]).render(**task_scope(scope, ctx, native)))
         for name in services:
             put(f"{tenant}/{short_service(tenant, name)}", values)
-    secrets = ctx["edge_secrets"]
     for t in model["tenants"]:
-        for key in t["secret_keys"].values():
-            secrets.setdefault(key, fake(key))
-        rendered = tenant_model.render(t, secrets, ctx)["env"]
         for s in t["services"]:
-            body = "".join(f"{k}='{v}'\n" for k, v in rendered[s["name"]].items())
-            put(f"{t['name']}/{s['key']}", parse_dotenv(body))
+            put(f"{t['name']}/{s['key']}", parse_dotenv(tenants[t["name"]][f"{s['name']}.env"]))
     return out
 
 
@@ -377,11 +384,11 @@ def compose_volume(entry: str, volumes: dict) -> str | None:
     return f"{(volumes.get(source) or {}).get('name') or 'edge_' + source}:{target}"
 
 
-def capture_compose(ctx, compose, model) -> dict:
-    """Settings the core template and the model state alike; health checks, networks and bind mounts differ by design."""
+def compose_services(compose: dict, tenants) -> dict:
+    """Per tenant service, the settings a migration keeps; health checks, networks and bind mounts differ by design."""
     out = {}
     for name, s in compose["services"].items():
-        tenant = next((t for t in HAND_WIRED if name == t or name.startswith(t + "-")), None)
+        tenant = next((t for t in tenants if name == t or name.startswith(t + "-")), None)
         if tenant is None:
             continue
         deps = s.get("depends_on") or []
@@ -390,32 +397,39 @@ def capture_compose(ctx, compose, model) -> dict:
             "stop_grace_period": s.get("stop_grace_period"), "depends_on": sorted(deps),
             "extra_hosts": s.get("extra_hosts", []), "profiles": s.get("profiles", []),
             "volumes": [v for v in (compose_volume(x, compose.get("volumes") or {}) for x in s.get("volumes", [])) if v]}
-    for t in model["tenants"]:
-        for s in t["services"]:
-            key = f"{t['name']}/{s['key']}"
+    return out
+
+
+def capture_compose(compose: dict, tenants: dict) -> dict:
+    """The core compose file's hand-wired tenants, then each tenant's own compose file as roles/tenant renders it."""
+    out = compose_services(compose, HAND_WIRED)
+    for name, files in tenants.items():
+        for key, value in compose_services(yaml.safe_load(files["compose.yml"]), [name]).items():
             if key in out:
                 raise ValueError(f"compose {key} is declared twice")
-            out[key] = {
-                "image": s["image"], "ports": [f"127.0.0.1:{p['host_port']}:{p['container_port']}" for p in s["ports"]],
-                "mem_limit": s["mem_limit"], "stop_grace_period": s["stop_grace_period"], "depends_on": sorted(s["depends_on"]),
-                "extra_hosts": [f"{ctx['authelia_public_hostname']}:host-gateway"] if s["needs_sso_issuer"] else [],
-                "profiles": [s["profile"]] if s["profile"] else [], "volumes": [f"{v['name']}:{v['target']}" for v in s["volumes"]]}
+            out[key] = value
     return out
 
 
 def capture() -> dict:
     ctx, text, native, model = context()
     compose = yaml.safe_load(text.get_template("compose.yml.j2").render(**ctx))
+    secrets = ctx["edge_secrets"]
+    tenants = {}
+    for t in model["tenants"]:
+        for key in t["secret_keys"].values():
+            secrets.setdefault(key, fake(key))
+        tenants[t["name"]] = tenant_files(text, ctx, t, tenant_model.render(t, secrets, ctx))
     oidc = authelia(ctx, text)
     return {
-        "env": capture_env(ctx, text, native, model, compose),
+        "env": capture_env(ctx, text, native, model, compose, tenants),
         "caddy": capture_caddy(ctx, text),
         "gatus": capture_gatus(ctx, text),
         "oidc_clients": capture_oidc_clients(oidc),
         "sso_groups": capture_sso_groups(ctx, oidc, native),
         "private_names": capture_private_names(ctx, native),
         "backups": capture_backups(ctx, text),
-        "compose": capture_compose(ctx, compose, model),
+        "compose": capture_compose(compose, tenants),
     }
 
 
