@@ -160,8 +160,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     262144 bytes) must equal the API's own cap.
   - `resend_api_key` must be a full-access Resend key: bounce tracking reads email status, and a sending-only key makes every status poll fail.
   - Compose treats `\'` as an escape inside the single-quoted env files, so the deploy refuses a commsgun secret that reaches an env line
-    as is and contains a quote, backslash or line break (the tenant role's "Secret problems"); app keys and senders reach only
-    `COMMSGUN_CONFIG`, whose JSON escapes them.
+    as is and contains a quote, backslash or line break (the tenant role's "Secret problems", also run before the core changes
+    for a tenant new to the edge). In the tenant, app keys and senders reach only `COMMSGUN_CONFIG`, whose JSON escapes them;
+    but `commsgun_app_key_authelia` is also Authelia's `EDGE_SMTP_PASSWORD` env line and `commsgun_senders.authelia.default_sender`
+    its single-quoted `sender`, both checked by the stack role ("Authelia's SMTP password fits…", "Authelia's sender fits…").
   - **The dashboard's filters live in the URL query, and recipient addresses are in them.** Caddy's default JSON access log
     would carry them, so the `*.private` and `*.public` sites log to their own access logs (`private.access.log`, `public.access.log`) that
     drop the query, `Referer` and `Location`. The trap that remained: Caddy's `http.handlers.reverse_proxy` logger (not per host) and the `http.log.error.*` loggers

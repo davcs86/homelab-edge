@@ -98,6 +98,10 @@ The Gatus endpoint named `xstockstrat-staging-ui-vm` is a probe label; it probes
 An edge service described by a manifest and an `edge_tenants` entry (`inventories/prod/group_vars/all/tenants.yml`) runs as
 its own Compose project under `/opt/edge/tenants/<name>/`.
 
+- A tenant whose directory does not exist yet (a first deploy, or services moving out of the core in the same deploy) has
+  its secrets checked before any role changes the edge: an unusable one stops the deploy there, naming the tenant and the
+  keys. Once deployed, a tenant's secret problem fails only that tenant, and the play fails at its end.
+
 - `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
   when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
   holds no data, so restore it from the backup.

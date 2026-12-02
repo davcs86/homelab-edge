@@ -52,8 +52,9 @@ Then in this repository:
    ```
 
    A secret that reaches an env line as is (the Resend key, the session secret, the admin API token) may not contain a
-   quote, backslash or line break; the deploy refuses it (see `docs/decisions.md`). App keys and senders reach only the
-   JSON value `COMMSGUN_CONFIG`, which escapes them.
+   quote, backslash or line break; the deploy refuses it (see `docs/decisions.md`). The other app keys and the senders
+   reach commsgun only in the JSON value `COMMSGUN_CONFIG`, which escapes them; `commsgun_app_key_authelia` is also
+   Authelia's SMTP password and `authelia`'s `default_sender` Authelia's sender, so those two may not hold one either.
    Commit both hand-added keys and get them merged to `main` before step 5; the deploy does not see a value that is
    only in your working copy or on an unmerged branch.
 4. **Check the limits.** `settings.config.providers` and `settings.config.apps` of the `commsgun` entry in
@@ -153,8 +154,7 @@ SOPS file lacks, and the deploy writes no commsgun file and ends with "Tenants t
 by the keys at fault when a secret is unusable: `secret <key> is missing`, `is shorter than 32 characters` (an app key,
 the session secret or the API token), `holds a character an env file cannot carry`, or `secret commsgun_senders does not
 match its schema` (not a map, an entry without `senders` or `default_sender`, an empty list, or a sender not one line
-shaped `address` or `Name <address>`). An email app with no entry in `commsgun_senders` fails at "Render env values and
-secret files", whose output is hidden, so the message names only the tenant. The hub itself refuses at start a
+shaped `address` or `Name <address>`), or `commsgun_senders has no <app id>.senders` (an email app with no entry). The hub itself refuses at start a
 `default_sender` that is not one of `senders` (the container exits and the tenant fails). An entry for an app that is not
 registered is unused. Check: send one email as the new app (the `send` function above with its id and key) and see
 `202`, then the message on the dashboard filtered by that app.
@@ -298,3 +298,22 @@ on purpose: it lets the server certificate be reissued alone. Read the expiry da
 deploy gives it the new one), merge and deploy. The deploy writes the files (the tenant's `files/api/server.{crt,key}`,
 Authelia's `certs/authelia-smtp-ca.crt`) and the hash-compare tasks restart commsgun-api and Authelia, which read them
 only at start.
+
+## 11. The move from the core project (stage 1 migration)
+
+Before the deploy that moves commsgun out of the core, check that nothing but the two services sits on its old network,
+since the tenant removes it (`docker network rm edge_commsgun`) and a stale `compose run` container would block that:
+`ssh david_admin@edge 'sudo docker ps -a --filter network=edge_commsgun --format "{{.Names}}"'` lists only
+`edge-commsgun-api-1` and `edge-commsgun-ui-1` (remove anything else with `docker rm -f`). A tenant new to the edge is
+checked for unusable secrets before anything changes, so a secrets refusal stops the deploy with the old services still
+running. Mail from Authelia pauses from "Start the stack" until the tenant's API starts (minutes).
+
+After it, confirm:
+
+- a password-reset mail from Authelia arrives;
+- the `commsgun-smtp` probe is healthy;
+- `docker network inspect edge_authelia-smtp` shows only Authelia and `commsgun-api` (containers `edge-authelia-1` and
+  `commsgun-commsgun-api-1`).
+
+Rollback is reverting the PR and deploying: the services return to the core project on the same volume. Then remove the
+CA copy under the new name, which the reverted tasks no longer manage (Authelia reads every file in `certs/`): `ssh david_admin@edge 'sudo rm /opt/edge/authelia/config/certs/authelia-smtp-ca.crt'`.
