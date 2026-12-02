@@ -60,14 +60,18 @@ class Lazy(dict):
             return jinja2.StrictUndefined(name=f"sso_smtp.{key}")
 
 
-def load_vars():
+def load_raw():
     raw = {}
     for f in sorted(VARS_DIR.glob("*.yml")):
         raw.update(yaml.safe_load(f.read_text()) or {})
-    lazy = {k for k, v in raw.items() if "edge_secrets" in json.dumps(v)}  # resolved by with_secrets
+    return raw
+
+
+def load_vars():
+    raw = load_raw()
     resolved = dict(raw)
     for _ in range(10):
-        nxt = {k: v if k in lazy else resolve(v, resolved) for k, v in resolved.items()}
+        nxt = {k: v if k in LAZY_KEYS else resolve(v, resolved) for k, v in resolved.items()}
         if nxt == resolved:
             break
         resolved = nxt
@@ -75,11 +79,13 @@ def load_vars():
 
 
 def with_secrets(vars, s):
+    assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading edge_secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
     ctx = {**vars, "edge_secrets": s}
     ctx["sso_smtp"] = Lazy(vars["sso_smtp"], ctx)
     return ctx
 
 
+LAZY_KEYS = {k for k, v in load_raw().items() if "edge_secrets" in json.dumps(v)}  # load_vars leaves them to with_secrets
 V = tenant_test_vars.with_model(load_vars())
 FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 # trim_blocks as Ansible's template module; b64encode as Ansible's filter.
@@ -260,7 +266,10 @@ class Secrets(unittest.TestCase):
 
     def test_notifier_reads_only_sso_smtp(self):
         source = TEMPLATE.read_text()
-        self.assertEqual([line for line in source.splitlines() if "commsgun" in line and not line.startswith("#")], [])
+        # The one rendered comment that stays until commsgun migrates (byte-identical config, no restart).
+        trust = "# Trusts the edge-local CA of commsgun's SMTP listener (SSO spec § 9)."
+        self.assertEqual(source.splitlines().count(trust), 1)
+        self.assertEqual([line for line in source.splitlines() if "commsgun" in line.lower() and line != trust], [])
         other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
         self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
         for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
