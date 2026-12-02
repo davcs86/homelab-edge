@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -444,6 +445,20 @@ def compares(calls):
     return [c["argv"] for c in calls if c["cmd"] == "gh" and c["argv"][:2] == ["api", COMPARE]]
 
 
+def with_instance(d):
+    """The checkout's scripts/instance.sh and an instance in d, with the env a workflow step needs to find it."""
+    Path(d, "scripts").mkdir(exist_ok=True)
+    shutil.copy(ROOT / "scripts/instance.sh", Path(d, "scripts/instance.sh"))
+    inst = Path(d, "inst")
+    inst.mkdir(exist_ok=True)
+    return inst, {"EDGE_INSTANCE_DIR": str(inst)}
+
+
+def staged(inst):
+    """What the PR step must stage: the instance's tenant pin file and its docs, nothing else."""
+    return ["add", str(instance.tenant_versions(inst)), str(instance.tenant_versions_doc(inst))]
+
+
 class OpenPrStep(unittest.TestCase):
     """Runs the PR step with fake git and gh first in PATH."""
 
@@ -475,6 +490,8 @@ class OpenPrStep(unittest.TestCase):
                    "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": d, "GITHUB_SHA": MAIN_SHA, "FAKE_BEHIND_BY": behind}
             if fail:
                 env["FAKE_FAIL_CMD"], env["FAKE_FAIL_VERB"] = fail
+            self.inst, ienv = with_instance(d)
+            env.update(ienv)
             r = subprocess.run(["bash", "-e", "-c", pr_step()["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
             calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
             return r, calls, summary.read_text() if summary.exists() else ""
@@ -491,6 +508,7 @@ class OpenPrStep(unittest.TestCase):
 
     def assert_branch_rebuilt_and_ci_started(self, calls):
         self.assertEqual(self.sub(calls, "git", "checkout")[0]["argv"], ["checkout", "-B", self.BRANCH])
+        self.assertEqual([c["argv"] for c in self.sub(calls, "git", "add")], [staged(self.inst)])
         commits = self.sub(calls, "git", "commit")
         self.assertEqual(len(commits), 1)
         self.assertIn("github-actions[bot]", " ".join(commits[0]["argv"]))
@@ -734,15 +752,17 @@ class PairWorkflow:
 def run_guard(app, api_rev, ui_rev, docs_commits=None, extra_docs=""):
     docs_commits = docs_commits or (app.short, app.short)
     with tempfile.TemporaryDirectory() as d:
-        Path(d, "inventories/prod/group_vars/all").mkdir(parents=True)
-        Path(d, "docs").mkdir()
-        Path(d, "inventories/prod/group_vars/all/versions.yml").write_text(
+        inst, ienv = with_instance(d)
+        for p in (instance.tenant_versions(inst), instance.tenant_versions_doc(inst)):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        instance.tenant_versions(inst).write_text(
             f'{app.api_var}: "{app.api_img}@{API_NEW}"\n{app.ui_var}: "{app.ui_img}@{UI_NEW}"\n')
-        Path(d, "docs/versions.md").write_text(
+        instance.tenant_versions_doc(inst).write_text(
             f"| a (`{app.api_var}`) | `{app.api_img}@sha256:c3c3c3c3…`, digest only (commit `{docs_commits[0]}`, {app.date}) | x |\n"
             f"| u (`{app.ui_var}`) | `{app.ui_img}@sha256:d4d4d4d4…`, digest only (commit `{docs_commits[1]}`, {app.date}) | x |\n" + extra_docs)
         out, summary = Path(d, "out"), Path(d, "summary")
-        env = {"PATH": os.environ["PATH"], "API_REV": api_rev, "UI_REV": ui_rev, "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
+        env = {"PATH": os.environ["PATH"], "API_REV": api_rev, "UI_REV": ui_rev, "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary),
+               **ienv}
         r = subprocess.run(["bash", "-e", "-c", cstep(app, "guard")["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
         outputs = dict(l.split("=", 1) for l in out.read_text().splitlines()) if out.exists() else {}
         return r, outputs, summary.read_text() if summary.exists() else ""
@@ -829,6 +849,8 @@ class PairPrStep:
                    "FAKE_RUN_LIST": "[]", "GITHUB_REPOSITORY": "owner/repo", "API_PREV": api_prev, "UI_PREV": ui_prev,
                    "API_DIGEST": API_NEW, "UI_DIGEST": UI_NEW, "REVISION": revision or self.APP.rev, "GITHUB_STEP_SUMMARY": str(summary),
                    "RUNNER_TEMP": d, "GITHUB_SHA": MAIN_SHA, "FAKE_BEHIND_BY": behind}
+            self.inst, ienv = with_instance(d)
+            env.update(ienv)
             r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, env=env, capture_output=True, text=True, check=False)
             calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
             return r, calls, summary.read_text() if summary.exists() else ""
@@ -839,6 +861,7 @@ class PairPrStep:
         r, calls, summary = self.run_step(api_prev="")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.sub(calls, "git", "checkout")[0]["argv"], ["checkout", "-B", self.BRANCH])
+        self.assertEqual([c["argv"] for c in self.sub(calls, "git", "add")], [staged(self.inst)])
         self.assertEqual([c["argv"] for c in self.sub(calls, "git", "push")],
                          [["push", "--force", f"https://x-access-token:{SECRET}@github.com/owner/repo.git", f"HEAD:refs/heads/{self.BRANCH}"]])
         self.assertEqual(self.dispatches(calls), [["workflow", "run", "ci.yml", "--ref", self.BRANCH]])

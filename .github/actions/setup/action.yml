@@ -13,23 +13,28 @@ runs:
         python-version: "3.13"
     - shell: bash
       run: pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml -p collections
+    - name: Instance directory for the later steps (scripts/instance.sh)
+      shell: bash
+      run: |
+        . "$GITHUB_WORKSPACE/scripts/instance.sh"
+        { echo "EDGE_INSTANCE_DIR=$EDGE_INSTANCE_DIR"; echo "ANSIBLE_INVENTORY=$ANSIBLE_INVENTORY"; } >> "$GITHUB_ENV"
     - name: sops (pinned, checksum-verified)
       shell: bash
       run: |
-        v="$(awk '/^sops_version:/{print $2}' "$GITHUB_WORKSPACE/inventories/prod/group_vars/all/versions.yml")"
+        v="$(awk '/^sops_version:/{print $2}' "$GITHUB_WORKSPACE/versions.yml")"
         cd "$RUNNER_TEMP"
         curl -fsSLO "https://github.com/getsops/sops/releases/download/${v}/sops-${v}.linux.amd64"
-        sum="$(awk '/^sops_linux_amd64_sha256:/{print $2}' "$GITHUB_WORKSPACE/inventories/prod/group_vars/all/versions.yml")"
+        sum="$(awk '/^sops_linux_amd64_sha256:/{print $2}' "$GITHUB_WORKSPACE/versions.yml")"
         echo "${sum}  sops-${v}.linux.amd64" | sha256sum -c -
         sudo install -m 0755 "sops-${v}.linux.amd64" /usr/local/bin/sops
     - name: tailscale (pinned, checksum-verified)
       if: inputs.tailscale == 'true'
       shell: bash
       run: |
-        v="$(awk -F'"' '/^tailscale_package_version:/{print $2}' "$GITHUB_WORKSPACE/inventories/prod/group_vars/all/versions.yml")"
+        v="$(awk -F'"' '/^tailscale_package_version:/{print $2}' "$GITHUB_WORKSPACE/versions.yml")"
         cd "$RUNNER_TEMP"
         curl -fsSLO "https://pkgs.tailscale.com/stable/tailscale_${v}_amd64.tgz"
-        sum="$(awk '/^tailscale_tgz_amd64_sha256:/{print $2}' "$GITHUB_WORKSPACE/inventories/prod/group_vars/all/versions.yml")"
+        sum="$(awk '/^tailscale_tgz_amd64_sha256:/{print $2}' "$GITHUB_WORKSPACE/versions.yml")"
         echo "${sum}  tailscale_${v}_amd64.tgz" | sha256sum -c -
         tar xzf "tailscale_${v}_amd64.tgz"
         sudo install -m 0755 "tailscale_${v}_amd64/tailscale" "tailscale_${v}_amd64/tailscaled" /usr/local/bin/

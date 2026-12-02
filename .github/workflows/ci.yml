@@ -34,11 +34,13 @@ jobs:
         run: shellcheck scripts/*.sh templates/app-deploy/*.sh
       - name: App-deploy template (pins, secret handling, source and report steps)
         run: python3 scripts/app-deploy-template-test.py
+      - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
+        run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit to main (PUSH_TOKEN PAT only when needed, key confined to production)
         run: python3 scripts/workflow-push-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
-      - name: Every secret key the roles read exists in secrets/edge.sops.yaml
+      - name: Every secret key the roles read exists in the instance's edge.sops.yaml
         run: python3 scripts/secrets-keys-test.py
       - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (fixtures and real)
         run: python3 scripts/tenant-manifest-test.py
@@ -60,9 +62,10 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
           sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" python3 scripts/edge-backup-test.py
-      - name: No plaintext secrets in secrets/
+      - name: No plaintext secrets in the instance's secrets
         run: |
-          for f in secrets/*.sops.yaml; do
+          . scripts/instance.sh
+          for f in "$EDGE_SECRETS_DIR"/*.sops.yaml; do
             [ -e "$f" ] || continue
             grep -q '^sops:' "$f" || { echo "::error file=$f::not SOPS-encrypted"; exit 1; }
           done
@@ -111,7 +114,7 @@ jobs:
       - run: ansible-galaxy collection install -r requirements.yml -p collections
       - name: Build Caddy with pinned plugins
         run: |
-          v=inventories/prod/group_vars/all/versions.yml
+          v=versions.yml
           docker build \
             --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
             --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \

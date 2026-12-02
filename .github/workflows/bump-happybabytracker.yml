@@ -50,7 +50,7 @@ jobs:
       - name: Already pinned
         if: steps.api.outputs.changed == 'false' && steps.ui.outputs.changed == 'false'
         run: echo "happybabytracker pins are up to date." >> "$GITHUB_STEP_SUMMARY"
-      # An unchanged image prints no revision, so its pinned commit is read from docs/versions.md.
+      # An unchanged image prints no revision, so its pinned commit is read from the instance's docs/tenant-versions.md.
       - name: Refuse a pair from different commits
         id: guard
         if: steps.api.outputs.changed == 'true' || steps.ui.outputs.changed == 'true'
@@ -58,10 +58,11 @@ jobs:
           API_REV: ${{ steps.api.outputs.revision }}
           UI_REV: ${{ steps.ui.outputs.revision }}
         run: |
+          . scripts/instance.sh
           # More than one docs row for an image is ambiguous: its commit is then unknown.
           pinned_commit() {
             local found
-            found="$(grep -F "\`$1\`" docs/versions.md | sed -nE 's/.*commit `([0-9a-f]{7}|unknown)`.*/\1/p')"
+            found="$(grep -F "\`$1\`" "$EDGE_TENANT_VERSIONS_DOC" | sed -nE 's/.*commit `([0-9a-f]{7}|unknown)`.*/\1/p')"
             case "$found" in *$'\n'*) echo unknown ;; *) echo "$found" ;; esac
           }
           # A 7-character value is the docs row's: only then is a prefix compared.
@@ -73,7 +74,7 @@ jobs:
             esac
           }
           pinned_digest() {
-            sed -nE "s/^$1: \".*@(sha256:[0-9a-f]{64})\"\$/\\1/p" inventories/prod/group_vars/all/versions.yml
+            sed -nE "s/^$1: \".*@(sha256:[0-9a-f]{64})\"\$/\\1/p" "$EDGE_TENANT_VERSIONS"
           }
           API_REV="${API_REV:-$(pinned_commit happybabytracker_api_image)}"
           UI_REV="${UI_REV:-$(pinned_commit happybabytracker_ui_image)}"
@@ -100,6 +101,7 @@ jobs:
           UI_PREV: ${{ steps.ui.outputs.previous }}
           REVISION: ${{ steps.guard.outputs.revision }}
         run: |
+          . scripts/instance.sh
           branch="bump/happybabytracker"
           title="Bump happybabytracker to api sha256:${API_DIGEST:7:12}… / ui sha256:${UI_DIGEST:7:12}…"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -138,7 +140,7 @@ jobs:
             exit 0
           fi
           git checkout -B "$branch"
-          git add inventories/prod/group_vars/all/versions.yml docs/versions.md
+          git add "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "$title"
           # One branch, rebuilt from main each time: the force push is what lets the open PR be reused.

@@ -39,7 +39,8 @@ jobs:
       - name: Join tailnet as ephemeral tag:ci
         id: ts
         run: |
-          test -s secrets/ci-authkey.sops.yaml || { echo "::error::no tag:ci key: run node-admin -> mint-ci-key first (24 h)"; exit 1; }
+          . scripts/instance.sh
+          test -s "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml" || { echo "::error::no tag:ci key: run node-admin -> mint-ci-key first (24 h)"; exit 1; }
           scripts/runner-tailnet.sh up ci
       - name: Converge the database host
         run: ansible-playbook playbooks/db.yml -e db_tailnet_address=${{ steps.ts.outputs.db_ip }}

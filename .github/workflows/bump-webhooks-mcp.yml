@@ -50,6 +50,7 @@ jobs:
           PREVIOUS: ${{ steps.bump.outputs.previous }}
           REVISION: ${{ steps.bump.outputs.revision }}
         run: |
+          . scripts/instance.sh
           branch="bump/webhooks-mcp"
           title="Bump webhooks-mcp to sha256:${SHORT}…"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -88,7 +89,7 @@ jobs:
             exit 0
           fi
           git checkout -B "$branch"
-          git add inventories/prod/group_vars/all/versions.yml docs/versions.md
+          git add "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "$title"
           # One branch, rebuilt from main each time: the force push is what lets the open PR be reused.
