@@ -506,6 +506,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   oldest schema each version still reads; going back to an older ntfy needs `UPDATE schema_version SET version = <n>` first (the v2.31.1
   release notes give the statement). Daily usage counters also restart at the v2.38.0 upgrade, which only matters with visitor limits.
 - **Check mode skips a `command`, `shell` or `script` task and still registers a result with empty output** (ansible-core 2.22):
-  a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken edge. Every
-  such task site.yml reaches is therefore either read-only with `check_mode: false` or skipped with `not ansible_check_mode` plus a
-  `Would run: <task>` debug; `scripts/check-mode-test.py` fails on an unclassified one (runbook: `recovery.md` § Plan a deploy).
+  a later `stdout_lines[1]` or `from_json` then fails, and a tenant fails into its rescue, so a plan reads as a broken edge.
+  `scripts/check-mode-test.py` walks `site.yml` (its plays, every role and task file they reach, every file under those roles'
+  `tasks/` and `handlers/`) and fails on: a `check_mode: false` on any module that is not on its reviewed read-only list; a
+  `command`, `shell`, `raw` or `script` task (any prefix) neither on that list nor guarded by `not ansible_check_mode`, except
+  its two listed `creates:` tasks; a `Would run: <task>` debug not gated on `ansible_check_mode` (runbook: `recovery.md` § Plan a deploy).

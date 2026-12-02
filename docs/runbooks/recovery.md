@@ -138,15 +138,24 @@ rm plan.json
 - `ansible.posix.json` is the `ansible.posix` collection's stdout callback (pinned in `requirements.yml`); it is the only
   setting needed. Keep stderr out of `plan.json`. The file holds the diff of every changed task without `no_log`, so it never
   leaves the machine; the report prints only host, play, task name and task file.
-- Exit 0: nothing changed, or only tasks in `plan-allow.txt` (`ALLOWED` lines). Exit 1: a `CHANGED` line, or a `STALE`
-  allow-list entry that matched nothing (remove it). Exit 2: the plan did not complete (a host failed or was unreachable,
-  the output is not callback JSON, or an allow-list line has no reason), so it proves nothing.
+- Exit 0: nothing changed, or only tasks in `plan-allow.txt` (`ALLOWED` lines). Exit 1: a `CHANGED` line. A `STALE` line
+  (an allow-list entry that matched nothing) leaves the exit as it is: remove the entry. Exit 2: the plan did not complete (a
+  host failed or was unreachable, the output is not callback JSON, or an allow-list line has no reason), so it proves nothing.
+- Until the Docker and Tailscale apt keys are pinned by checksum, a plan may list `docker : Docker apt key` and
+  `tailscale : Tailscale apt key`: in check mode the download sends only a HEAD and compares an empty body, so it cannot tell
+  a new key from the same one. When it does, fetch the key from the task's URL and compare its `sha256sum` with the file on
+  the edge (`/etc/apt/keyrings/docker.asc`, `/usr/share/keyrings/tailscale-archive-keyring.gpg`); if they differ, find out
+  why before deploying, because the deploy installs it as a key apt trusts.
 - Read-only commands still run (`docker inspect`/`ps`, `headscale ... list`, hash compares, health and certificate probes).
   Every command that would change something is skipped and prints `would run: ...` in a task named `Would run: <task>`,
   which reports changed exactly when the deploy would run it (a handler's command is skipped silently: the task that notified
   it is listed); `scripts/check-mode-test.py` keeps every command task classified.
 - A plan cannot show: a restart that a not-yet-written file would cause (the file's own task is listed instead); a Caddyfile
   that `caddy validate` would refuse (validation runs only on a write); a tenant not deployed yet (its tasks fail, exit 2).
+- A plan needs an edge that is already set up: on a new host it fails (exit 2) at the first task that reads something only a
+  deploy creates, such as the stack's project directory ("Start the stack"), the Authelia configuration or the restore-test
+  key. While a certificate is missing or untrusted, a plan waits on "Every site presents a publicly trusted certificate" for
+  its full retry time (about 13 minutes) and then exits 2.
 
 ## Break glass
 
