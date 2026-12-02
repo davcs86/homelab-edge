@@ -114,8 +114,8 @@ def _patterns(value, where: str):
 
 
 def _unresolved_refs(schema):
-    """Each `$ref` in a declared schema's subschemas (as 2020-12 defines them) that does not resolve with no registry but
-    the schema itself: validating with one raises instead of reporting. `$dynamicRef` is not checked."""
+    """Each `$ref` in a declared schema's subschemas (as 2020-12 defines them) that does not resolve within the schema
+    itself, with no other registry (not even jsonschema's bundled meta-schemas). `$dynamicRef` is not checked."""
     root = DRAFT202012.create_resource(schema)
     pending = [(root, Registry().resolver_with_root(root))]
     while pending:
@@ -192,7 +192,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
                     where = ".".join([section, sname, "schema", *map(str, e.absolute_path)])
                     raise fail(f"{where}: {e.message}") from None
                 for ref in _unresolved_refs(decl["schema"]):
-                    raise fail(f"{section}.{sname}.schema: $ref {ref!r} does not resolve within the schema")
+                    raise fail(f"{section}.{sname}.schema: $ref {ref!r} does not resolve within the schema"
+                               " (a declared schema may reference only itself)")
     if manifest["name"] != name:
         raise fail(f"manifest name {manifest['name']} does not match the registry name")
     subnet = _subnet(name, entry["subnet"])

@@ -258,9 +258,13 @@ class Refusals(unittest.TestCase):
             m["secrets"]["senders"]["schema"]["additionalProperties"]["properties"]["senders"] = {"allOf": [{"$ref": "#/$defs/x"}]}
         def external(m):
             m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "https://example.com/apps.json"}
+        def meta_schema(m):  # jsonschema would resolve it from its bundled copies; a declared schema stands alone
+            m["settings"]["config"]["schema"]["properties"]["apps"] = {"$ref": "https://json-schema.org/draft/2020-12/schema"}
         cases = ((dangling, r"^ok-files: settings\.config\.schema: \$ref '#/\$defs/nope' does not resolve"),
                  (nested_secret, r"^ok-files: secrets\.senders\.schema: \$ref '#/\$defs/x' does not resolve"),
-                 (external, r"^ok-files: settings\.config\.schema: \$ref 'https://example\.com/apps\.json' does not resolve"))
+                 (external, r"^ok-files: settings\.config\.schema: \$ref 'https://example\.com/apps\.json' does not resolve"),
+                 (meta_schema, r"^ok-files: settings\.config\.schema: \$ref 'https://json-schema\.org/draft/2020-12/schema' does not "
+                               r"resolve within the schema \(a declared schema may reference only itself\)"))
         for edit, message in cases:
             with self.subTest(edit.__name__), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with("ok-files", manifest_edit=edit)
