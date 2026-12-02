@@ -87,9 +87,19 @@ identity_providers:
 {% endfor %}
 {% endfor %}
 {% endif %}
+{% set groups_kinds = (authelia_oidc_clients + edge_tenant_model.oidc_clients) | selectattr('groups', 'defined')
+   | selectattr('groups') | map(attribute='kind') | list %}
     claims_policies:
       web:
         id_token: [email, preferred_username]
+{% if 'web' in groups_kinds %}
+      web_groups:
+        id_token: [email, preferred_username, groups]
+{% endif %}
+{% if 'mcp' in groups_kinds %}
+      mcp_groups:
+        access_token: [groups]
+{% endif %}
     authorization_policies:
 {% for group in sso_groups + edge_tenant_model.sso_groups if group != 'sso_people' %}
       {{ group }}:
@@ -100,6 +110,7 @@ identity_providers:
 {% endfor %}
     clients:
 {% macro oidc_client(client) %}
+{% set groups = client.groups | default(false) %}
       - client_id: '{{ client.id }}'
         authorization_policy: '{{ client.group }}'
         consent_mode: explicit
@@ -110,14 +121,14 @@ identity_providers:
         client_secret: '{{ edge_secrets[client.key] }}'
         token_endpoint_auth_method: client_secret_basic
         redirect_uris: ['{{ client.redirect_uri }}']
-        scopes: [openid, profile, email]
+        scopes: [openid, profile, email{{ ', groups' if groups else '' }}]
         grant_types: [authorization_code]
-        claims_policy: web
+        claims_policy: web{{ '_groups' if groups else '' }}
 {% else %}
         public: true
         token_endpoint_auth_method: none
         redirect_uris: ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']
-        scopes: [{{ client.scopes | join(', ') }}]
+        scopes: [{{ (client.scopes + (['groups'] if groups else [])) | join(', ') }}]
         audience: ['{{ client.audience }}']
         requested_audience_mode: implicit
         access_token_signed_response_alg: RS256
@@ -125,6 +136,9 @@ identity_providers:
         response_types: [code]   # offline_access without it is deprecated in 4.39.28 (a future error)
 {% if client.lifespan is defined %}
         lifespan: '{{ client.lifespan }}'
+{% endif %}
+{% if groups %}
+        claims_policy: mcp_groups
 {% endif %}
 {% endif %}
 {% endmacro %}

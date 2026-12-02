@@ -748,6 +748,15 @@ class DeployOrder(unittest.TestCase):
         self.assertTrue(before(START, "The portal answers on its public name"))
 
 
+FAKE_OK = fake_secrets() | {"authelia_client_secret_ok_pbkdf2": "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}
+
+
+def client_block(text, client_id):
+    """One client's lines of the rendered configuration, exactly as written."""
+    [block] = [b for b in text.split("\n      - client_id: '")[1:] if b.startswith(f"{client_id}'")]
+    return "      - client_id: '" + block.rstrip("\n") + "\n"
+
+
 class TenantModel(unittest.TestCase):
     """Clients, groups, lifespans and links from the tenant model, rendered with the fixture registry."""
 
@@ -757,10 +766,11 @@ class TenantModel(unittest.TestCase):
         clients = {c["client_id"]: c for c in oidc["clients"]}
         real = {c["id"] for c in V["edge_tenant_model"]["oidc_clients"]}  # the fixture registry replaces the real one
         self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, {k: v for k, v in CLIENTS.items() if k not in real})
-        self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude"})
+        self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude", "ok-mcp-claude-roles"})
         origin = f"https://ok.{FV['public_zone']}"
         self.assertEqual(clients["ok"], {**CLIENTS["commsgun"], "client_id": "ok", "authorization_policy": "ok",
-                                         "client_secret": s["authelia_client_secret_ok_pbkdf2"], "redirect_uris": [f"{origin}/auth/callback"]})
+                                         "client_secret": s["authelia_client_secret_ok_pbkdf2"], "redirect_uris": [f"{origin}/auth/callback"],
+                                         "scopes": ["openid", "profile", "email", "groups"], "claims_policy": "web_groups"})
         self.assertEqual(clients["ok-mcp-claude"], {**CLIENTS["webhooks-mcp-claude"], "client_id": "ok-mcp-claude",
                                                     "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
                                                     "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
@@ -771,7 +781,49 @@ class TenantModel(unittest.TestCase):
             g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
         argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
-        self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")], FV["sso_groups"] + ["ok", "ok-mcp"])
+        self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")],
+                         FV["sso_groups"] + ["ok", "ok-mcp", "ok-admin", "ok-member", "ok-mcp-reader"])
+
+    def test_roles_become_directory_groups(self):
+        self.assertEqual([(g["name"], g["tenant"]) for g in FV["edge_tenant_model"]["role_groups"]],
+                         [("ok-admin", "ok"), ("ok-member", "ok"), ("ok-mcp-reader", "ok-mcp")])
+        argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
+        groups = ENV.compile_expression(argv.strip()[2:-2])(**FV)
+        groups = groups[groups.index("--groups") + 1:groups.index("--bind-user")]
+        self.assertEqual(groups[-3:], ["ok-admin", "ok-member", "ok-mcp-reader"])  # the sync is asked to ensure each
+        policies = parse(render(FAKE_OK, FV))["identity_providers"]["oidc"]["authorization_policies"]
+        self.assertFalse({"ok-admin", "ok-member", "ok-mcp-reader"} & set(policies))  # not an access gate by itself
+
+    def test_groups_claim_released_only_when_asked(self):
+        text = render(FAKE_OK, FV)
+        oidc = parse(text)["identity_providers"]["oidc"]
+        clients = {c["client_id"]: c for c in oidc["clients"]}
+        asking = {cid for cid, c in clients.items() if "groups" in c["scopes"]}
+        self.assertEqual(asking, {"ok", "ok-mcp-claude-roles"})
+        self.assertEqual((clients["ok"]["claims_policy"], clients["ok-mcp-claude-roles"]["claims_policy"]), ("web_groups", "mcp_groups"))
+        self.assertEqual(clients["ok-mcp-claude-roles"]["scopes"], ["ok-mcp", "offline_access", "groups"])
+        self.assertEqual(oidc["claims_policies"], {"web": {"id_token": ["email", "preferred_username"]},
+                                                   "web_groups": {"id_token": ["email", "preferred_username", "groups"]},
+                                                   "mcp_groups": {"access_token": ["groups"]}})
+        self.assertNotIn("scopes", oidc)  # `groups` is Authelia's standard scope: no custom scope, no custom claim
+        # The client that does not ask renders byte for byte as before this change.
+        zone = FV["public_zone"]
+        before = ("      - client_id: 'ok-mcp-claude'\n        authorization_policy: 'ok-mcp'\n        consent_mode: explicit\n"
+                  "        require_pkce: true\n        pkce_challenge_method: S256\n        public: true\n"
+                  "        token_endpoint_auth_method: none\n        redirect_uris: ['https://claude.ai/api/mcp/auth_callback', "
+                  "'https://claude.com/api/mcp/auth_callback']\n        scopes: [ok-mcp, offline_access]\n"
+                  f"        audience: ['https://ok-mcp.{zone}/mcp']\n        requested_audience_mode: implicit\n"
+                  "        access_token_signed_response_alg: RS256\n        grant_types: [authorization_code, refresh_token]\n"
+                  "        response_types: [code]   # offline_access without it is deprecated in 4.39.28 (a future error)\n"
+                  "        lifespan: 'ok-mcp-claude'\n")
+        self.assertEqual(client_block(text, "ok-mcp-claude"), before)
+        for cid in (c["id"] for c in V["authelia_oidc_clients"]):  # the inventory's clients, rendered beside them
+            self.assertEqual(client_block(text, cid), client_block(TEXT, cid), cid)
+        # With no client asking, no claims policy is added.
+        none = tenant_test_vars.with_edited_fixtures(load_vars(), {n: lambda m: [c.pop("groups", None) for c in m["oidc"]]
+                                                                   for n in ("ok", "ok-mcp")})
+        self.assertEqual(parse(render(FAKE_OK, none))["identity_providers"]["oidc"]["claims_policies"],
+                         {"web": {"id_token": ["email", "preferred_username"]}})
 
     def test_no_tenant_lifespan_renders_no_custom_key(self):  # Authelia's `custom` is an optional map, never null
         empty = tenant_test_vars.with_model({**load_vars(), "edge_tenants": [], "edge_links": []})

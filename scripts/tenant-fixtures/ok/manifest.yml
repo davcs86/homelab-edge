@@ -1,6 +1,7 @@
 ---
 schema: 1
 name: ok
+roles: [admin, member]
 images:
   api: {repository: ghcr.io/example/ok-api}
   ui: {repository: ghcr.io/example/ok-ui}
@@ -18,7 +19,7 @@ routes:
       - {name: login, methods: [POST], paths: [/login, /account]}
       - {name: login_hourly, methods: [POST], paths: [/login, /account]}
 oidc:
-  - {client: web, route: ui, redirect_path: /auth/callback}
+  - {client: web, route: ui, redirect_path: /auth/callback, groups: true}
 services:
   api:
     image: api

@@ -32,6 +32,8 @@ CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
 LINK_CORE_SERVICES = ("authelia",)
 # The registry schema's tenant name: also the only directory name under tenants/ the retire tasks act on.
 TENANT_NAME_PATTERN = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
+# lldap v0.6.3 stores a group name in a 255-character column, unique without regard to case.
+LLDAP_GROUP_NAME_MAX = 255
 
 
 def python_pattern(pattern: str) -> str:
@@ -359,19 +361,28 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
             key = f"authelia_client_secret_{name.replace('-', '_')}"
             secret_keys["oidc.web"] = key
             oidc_pairs.append(key)
-            oidc_clients.append({"id": name, "kind": "web", "group": name, "redirect_uri": origin + c["redirect_path"], "key": f"{key}_pbkdf2"})
+            oidc_clients.append({"id": name, "kind": "web", "group": name, "redirect_uri": origin + c["redirect_path"], "key": f"{key}_pbkdf2",
+                                 "groups": c.get("groups", False)})
             refs["oidc.web.id"] = name
         else:
             cid = f"{name}-{c['name']}"
             if f"oidc.{c['name']}.id" in refs:
                 raise fail(f"oidc client {c['name']} is declared twice")
-            client = {"id": cid, "kind": "mcp", "group": name, "audience": origin + (r["path"] or ""), "scopes": c["scopes"]}
+            client = {"id": cid, "kind": "mcp", "group": name, "audience": origin + (r["path"] or ""), "scopes": c["scopes"],
+                      "groups": c.get("groups", False)}
             lifespan = {k: c[k] for k in ("access_token", "refresh_token") if k in c}
             if lifespan:
                 lifespans[cid] = lifespan
                 client["lifespan"] = cid
             oidc_clients.append(client)
             refs[f"oidc.{c['name']}.id"] = cid
+
+    role_groups = []
+    for role in manifest.get("roles", []):
+        group = f"{name}-{role}"
+        if len(group) > LLDAP_GROUP_NAME_MAX:
+            raise fail(f"role {role}: group {group} is longer than lldap's {LLDAP_GROUP_NAME_MAX} characters")
+        role_groups.append({"name": group, "tenant": name, "role": role})
 
     probes = []
     for p in manifest.get("probes", []):
@@ -411,7 +422,7 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for r in routes:
         del r["service"], r["container_port"]
     return {"tenant": tenant, "routes": routes, "probes": probes, "oidc_clients": oidc_clients, "lifespans": lifespans,
-            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs}
+            "backups": backups, "generated": generated, "owner": owner, "oidc_pairs": oidc_pairs, "role_groups": role_groups}
 
 
 def _check_reference(tenant: dict, ref: str) -> bool:
@@ -449,6 +460,19 @@ def _core_ports(vars: dict) -> dict:
     if missing:
         raise TenantError("registry", f"core port variables missing: {', '.join(missing)}")
     return {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}
+
+
+def _check_groups(built: list[dict], core_groups: list) -> None:
+    """One directory group per name, compared as lldap compares them (case-insensitively). A tenant's name is reserved
+    for its access group, whether or not it declares a client yet."""
+    sources = {g.lower(): f"core group {g} (sso_groups)" for g in core_groups}
+    for b in built:
+        name = b["tenant"]["name"]
+        for group, source in [(name, f"the access group of tenant {name}")] + [
+                (g["name"], f"role {g['role']} of tenant {name}") for g in b["role_groups"]]:
+            if group.lower() in sources:
+                raise TenantError(name, f"group {group} is {source} and {sources[group.lower()]}")
+            sources[group.lower()] = source
 
 
 def _check_collisions(built: list[dict], links: list[dict], core_ports: dict) -> None:
@@ -505,6 +529,7 @@ def build(vars: dict, root: Path) -> dict:
 
     built = [_build_tenant(e, Path(root), vars, links_by_tenant.get(e["name"], {})) for e in registry["edge_tenants"]]
     _check_collisions(built, registry["edge_links"], core_ports)
+    _check_groups(built, vars.get("sso_groups") or [])
 
     model_links = []
     for lk in registry["edge_links"]:
@@ -521,6 +546,7 @@ def build(vars: dict, root: Path) -> dict:
         "probes": [p for b in built for p in b["probes"]],
         "oidc_clients": [c for b in built for c in b["oidc_clients"]],
         "sso_groups": [b["tenant"]["name"] for b in built if b["oidc_clients"]],
+        "role_groups": [g for b in built for g in b["role_groups"]],
         "lifespans": {k: v for b in built for k, v in b["lifespans"].items()},
         "private_names": [r["hostname"] for r in routes if r["zone"] == "private"],
         "backups": [x for b in built for x in b["backups"]],
