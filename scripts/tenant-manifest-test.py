@@ -177,7 +177,7 @@ class Model(FixtureModel):
         self.assertEqual(m["tenants"][0]["retire_paths"], ["ok", "old/ok.env", "ok-data.d"])
         for bad in ("", "/opt/edge/ok", "/ok", "../ok", "ok/../authelia", "./ok", "ok/.", "ok/", "ok//x", "a b",
                     "tenants", "tenants/ok", "tenants/ok/ok-api.env", "compose.yml", "authelia", "authelia/config/certs",
-                    "authelia/db", "commsgun/smtp-tls", "headscale"):
+                    "authelia/db", "headscale"):
             with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^(ok|registry): .*retire_paths"):  # model or schema
                 build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_paths=[bad]))
         with self.assertRaisesRegex(tenant_model.TenantError, "retire_paths"):
@@ -271,8 +271,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(literals, {8080, 9090, 2586})
         self.assertLessEqual(literals | {2019}, set(tenant_model.CORE_HOST_PORTS))
         by_var = set(re.findall(r'"127\.0\.0\.1:\{\{ (\w+) \}\}:', text))
-        hand_wired = {v for v in by_var if v.startswith("commsgun_")}  # freed as each migrates
-        self.assertLessEqual(by_var - hand_wired, set(tenant_model.CORE_PORT_VARS))
+        self.assertLessEqual(by_var, set(tenant_model.CORE_PORT_VARS))
         self.assertNotIn("app_ui_port", tenant_model.CORE_PORT_VARS)  # upstreams on other machines
         self.assertNotIn("app_agent_port", tenant_model.CORE_PORT_VARS)
 
@@ -473,10 +472,57 @@ class Render(FixtureModel):
         self.assertEqual(tenant_model.secret_problems(tenant("ok"), SECRETS, VARS), [])
         self.assertEqual(tenant_model.secret_problems(tenant("ok-files"), SECRETS, VARS), [])  # PEM files may hold LF
 
+    def test_a_tls_set_member_is_a_pem(self):
+        for bad in ("", "not a pem", "AAAA\n-----BEGIN X-----\n"):
+            with self.subTest(repr(bad)):
+                problems = " | ".join(tenant_model.secret_problems(tenant("ok-files"), {**SECRETS, "ok_files_smtp_tls_server_key": bad}, VARS))
+                self.assertEqual(problems, "secret ok_files_smtp_tls_server_key is not a PEM")
+
     def test_secret_files(self):
         files = render_with("ok-files")["files"]
         self.assertEqual(files[1], {"path": "files/api/server.key", "content": PEM, "uid": 10001, "mode": "0400",
                                     "service": "ok-files-api"})
+
+
+class ExtraSecrets(FixtureModel):
+    """The registry's extra_secrets: more secrets of the one kind the manifest's extra_secrets declares."""
+    DECL = {"source": "generated", "kind": "token", "length": 48, "min_length": 32}
+
+    def build(self, names, decl=DECL):
+        def manifest(m):
+            if decl is not None:
+                m["extra_secrets"] = decl
+            m["services"]["api"]["env"]["KEY_B"] = "${secret.app_key_b}"
+        return build_with("ok-files", manifest_edit=manifest,
+                          registry_edit=lambda v: v["edge_tenants"][2].update(extra_secrets=names))
+
+    def test_each_name_is_a_secret_of_the_declared_kind(self):
+        m = self.build(["app_key_b", "app_key_c"])
+        t = next(t for t in m["tenants"] if t["name"] == "ok-files")
+        self.assertEqual((t["secret_keys"]["app_key_b"], t["secret_keys"]["app_key_c"]), ("ok_files_app_key_b", "ok_files_app_key_c"))
+        self.assertEqual((t["secrets"]["app_key_b"], t["secrets"]["app_key_c"]), (self.DECL, self.DECL))
+        self.assertEqual([g for g in m["generated_secrets"] if g["key"].startswith("ok_files_app_key_")],
+                         [{"key": "ok_files_app_key_a", "kind": "token", "params": {"length": 36}},
+                          {"key": "ok_files_app_key_b", "kind": "token", "params": {"length": 48}},
+                          {"key": "ok_files_app_key_c", "kind": "token", "params": {"length": 48}}])
+        secrets = {**SECRETS, "ok_files_app_key_b": "b" * 32, "ok_files_app_key_c": "c" * 32}
+        self.assertEqual(tenant_model.render(t, secrets, VARS)["env"]["ok-files-api"]["KEY_B"], "b" * 32)
+        self.assertRegex(" ".join(tenant_model.secret_problems(t, {**secrets, "ok_files_app_key_b": "b" * 31}, VARS)),
+                         "ok_files_app_key_b is shorter than 32")
+        missing = {k: v for k, v in secrets.items() if k != "ok_files_app_key_c"}
+        self.assertRegex(" ".join(tenant_model.secret_problems(t, missing, VARS)), "ok_files_app_key_c is missing")
+
+    def test_a_name_needs_the_manifests_declaration_and_must_be_new(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets: the manifest declares no extra_secrets"):
+            self.build(["app_key_b"], decl=None)
+        with self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets: app_key_a is already a manifest secret"):
+            self.build(["app_key_a", "app_key_b"])
+        for bad in (["App"], ["app-key"], ["app_key_b", "app_key_b"]):
+            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^registry: .*extra_secrets"):
+                self.build(bad)
+        for decl in ({**self.DECL, "kind": "tls_set"}, {**self.DECL, "source": "owner"}, {"source": "generated", "kind": "token"}):
+            with self.subTest(decl), self.assertRaisesRegex(tenant_model.TenantError, "^ok-files: extra_secrets"):
+                self.build(["app_key_b"], decl=decl)
 
 
 class RealModel(unittest.TestCase):
@@ -490,8 +536,8 @@ class RealModel(unittest.TestCase):
 
 class Inventory(RealModel):
     def test_tenants_and_links(self):
-        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker", "webhooks-mcp"])
-        self.assertEqual(self.m["links"], [])
+        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker", "webhooks-mcp", "commsgun"])
+        self.assertEqual([lk["name"] for lk in self.m["links"]], ["authelia-smtp"])
 
 
 class WebhooksMcp(RealModel):
@@ -556,6 +602,239 @@ class WebhooksMcp(RealModel):
 
     def test_the_retired_static_key_is_not_in_use(self):  # AUTH_MODE=oauth takes no MCP_AUTH_KEY (C4)
         self.assertNotIn("webhooks_mcp_auth_key", secret_keys.used_keys(ROOT))
+
+
+class Commsgun(RealModel):
+    """What the tenant kept from its hand-wired days (the successors of scripts/commsgun-config-test.py's checks)."""
+    TRICKY = "O'Brien \"Ops\" $HOME #1 <ops@example.com>"  # quote, double quotes, $ and # must survive
+    BACKSLASH = r'"Ops\\Team \'q\'" <team@example.com>'  # backslashes and a backslash before a quote
+    SENDERS = {
+        "xstockstrat": {"senders": ["Alerts <alerts@example.com>", TRICKY], "default_sender": "Alerts <alerts@example.com>"},
+        "xstockstrat-staging": {"senders": ["Staging <staging@example.com>"], "default_sender": "Staging <staging@example.com>"},
+        "ops": {"senders": [TRICKY, BACKSLASH], "default_sender": TRICKY},
+        "authelia": {"senders": ["Authelia <auth@example.com>"], "default_sender": "Authelia <auth@example.com>"},
+    }
+    APP_KEYS = ["commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
+    PEM = {"commsgun_smtp_tls_ca_crt": PEM, "commsgun_smtp_tls_ca_key": PEM, "commsgun_smtp_tls_server_crt": PEM,
+           "commsgun_smtp_tls_server_key": "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n"}
+
+    @staticmethod
+    def fake(key):
+        return f"fake-{key}-".ljust(48, "x")
+
+    def secrets(self, **over):
+        s = {k: self.fake(k) for k in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS,
+                                        "authelia_client_secret_commsgun"]}
+        s |= {"resend_api_key": "re_fake_resend_key", "commsgun_senders": copy.deepcopy(self.SENDERS), **self.PEM}
+        s |= over
+        return {k: v for k, v in s.items() if v is not None}
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "commsgun")
+        self.s = {s["key"]: s for s in self.t["services"]}
+        self.ui_origin = f"https://commsgun.{self.v['public_zone']}"
+        self.enqueue_origin = f"https://comms.{self.v['private_zone']}"
+
+    def problems(self, **over):
+        return " | ".join(tenant_model.secret_problems(self.t, self.secrets(**over), self.v))
+
+    def test_commsgun_config_json_equals_todays(self):
+        """Equal as parsed JSON to what commsgun-config.json.j2 rendered on main for these secrets (key order and spacing
+        carry no meaning: commsgun parses the value)."""
+        config = tenant_model.render(self.t, self.secrets(), self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
+        self.assertEqual(json.loads(config), json.loads((FIXTURES / "commsgun-config.json").read_text()))
+        self.assertEqual((len(config.splitlines()), "'" in config), (1, False))  # one single-quoted env line
+        self.assertEqual(json.loads(config)["apps"][2]["channels"]["email"]["senders"], [self.TRICKY, self.BACKSLASH])
+        self.assertEqual([list(a) for a in json.loads(config)["apps"]],
+                         [["id", "key", "channels"]] * 3 + [["id", "key", "channels", "smtp_submission", "send_window_seconds"]])
+
+    def test_services_images_ports_and_networks(self):
+        api, ui, admin = self.s["api"], self.s["ui"], self.s["admin"]
+        self.assertEqual([s["name"] for s in self.t["services"]], ["commsgun-api", "commsgun-ui", "commsgun-admin"])
+        self.assertEqual((api["image"], ui["image"], admin["image"]),
+                         (self.v["commsgun_api_image"], self.v["commsgun_ui_image"], self.v["commsgun_api_image"]))
+        self.assertEqual(api["ports"], [{"host_port": 9200, "container_port": 9200}])  # 9201 is never published
+        self.assertEqual(ui["ports"], [{"host_port": 9202, "container_port": 9202}])
+        self.assertEqual((self.t["subnet"], self.t["ip_range"]), ("172.16.200.0/28", "172.16.200.0/29"))
+        self.assertEqual(api["addresses"], {"default": "172.16.200.10", "smtp": "172.16.200.26"})
+        self.assertEqual((api["links"], api["gw_priority"]), ([{"name": "authelia-smtp", "network": "edge_authelia-smtp",
+                                                                "address": "172.16.200.26"}], 1))
+        self.assertEqual((ui["addresses"], ui["links"], admin["addresses"], admin["links"]), ({}, [], {}, []))
+        self.assertEqual(self.m["links"], [{"name": "authelia-smtp", "network": "edge_authelia-smtp", "subnet": "172.16.200.16/28",
+                                            "ip_range": "172.16.200.16/29", "core_service": "authelia", "tenant": "commsgun",
+                                            "service": "commsgun-api", "address": "172.16.200.26"}])
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], admin["mem_limit"], api["stop_grace_period"]), ("96m", "192m", "96m", "30s"))
+        self.assertEqual((ui["depends_on"], ui["needs_sso_issuer"], api["needs_sso_issuer"]), (["commsgun-api"], True, False))
+        self.assertEqual((api["healthcheck"], ui["healthcheck"]), (None, {"http": {"port": 9202, "path": "/healthz", "runtime": "node"}}))
+        self.assertEqual((admin["profile"], admin["ports"], admin["files"], admin["env"]), ("admin", [], [], {}))
+        self.assertEqual((self.t["retire_networks"], self.t["retire_paths"]), (["edge_commsgun"], ["commsgun"]))
+
+    def test_the_smtp_tls_files_are_the_api_users_and_the_key_is_private(self):
+        self.assertEqual(self.s["api"]["files"], [
+            {"path": "/smtp-tls/server.crt", "source": "files/api/server.crt", "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"},
+            {"path": "/smtp-tls/server.key", "source": "files/api/server.key", "secret": "smtp_tls.server_key", "uid": 10001, "mode": "0400"}])
+        files = tenant_model.render(self.t, self.secrets(), self.v)["files"]
+        self.assertEqual([(f["path"], f["content"], f["uid"], f["mode"], f["service"]) for f in files],
+                         [("files/api/server.crt", self.PEM["commsgun_smtp_tls_server_crt"], 10001, "0444", "commsgun-api"),
+                          ("files/api/server.key", self.PEM["commsgun_smtp_tls_server_key"], 10001, "0400", "commsgun-api")])
+
+    def test_the_existing_volume_is_adopted_and_backed_up(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_commsgun-data", "external": True}])
+        self.assertEqual([s["volumes"] for s in self.t["services"]],
+                         [[{"key": "data", "name": "edge_commsgun-data", "target": "/data"}], [],
+                          [{"key": "data", "name": "edge_commsgun-data", "target": "/data"}]])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "commsgun"],
+                         [{"tenant": "commsgun", "volume": "edge_commsgun-data", "file": "commsgun.db", "uid": 10001}])
+
+    def test_routes_probes_client_and_group(self):
+        login = {"methods": ["POST"], "paths": ["/login", "/account"]}
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "commsgun"], [
+            {"tenant": "commsgun", "name": "ui", "zone": "public", "hostname": f"commsgun.{self.v['public_zone']}", "host_port": 9202,
+             "kind": "proxy", "path": None, "body_limit": None, "strip_sso_cookie": True, "staging_vm": "deny", "flush": False,
+             "general_zone": "commsgun_general", "rate_limits": [{"zone": "commsgun_login", "like": "login", **login},
+                                                                  {"zone": "commsgun_login_hourly", "like": "login_hourly", **login}]},
+            {"tenant": "commsgun", "name": "enqueue", "zone": "private", "hostname": f"comms.{self.v['private_zone']}", "host_port": 9200,
+             "kind": "proxy", "path": None, "body_limit": 262144, "strip_sso_cookie": False, "staging_vm": "deny", "flush": False,
+             "general_zone": None, "rate_limits": []}])
+        self.assertIn(f"comms.{self.v['private_zone']}", self.m["private_names"])  # the dashboard is *.public: no record (Rule 8)
+        self.assertNotIn(f"commsgun.{self.v['public_zone']}", self.m["private_names"])
+        self.assertEqual({p["name"]: (p["group"], p["kind"], p["url"], p["status"], p["interval"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("commsgun-")}, {
+            "commsgun-backlog": ("edge", "http", f"{self.enqueue_origin}/healthz/backlog", 200, "1m", None),
+            "commsgun-api-private": ("edge", "http", f"{self.enqueue_origin}/healthz", 200, "1m", None),
+            "commsgun-ui-public": ("public", "http", f"{self.ui_origin}/healthz", 200, "1m", 336),
+            "commsgun-smtp": ("edge", "starttls", "starttls://172.16.200.26:9203", None, "1m", 720)})
+        self.assertEqual([c for c in self.m["oidc_clients"] if c["group"] == "commsgun"], [
+            {"id": "commsgun", "kind": "web", "group": "commsgun", "redirect_uri": f"{self.ui_origin}/auth/callback",
+             "key": "authelia_client_secret_commsgun_pbkdf2"}])
+        self.assertIn("commsgun", self.m["sso_groups"])
+        self.assertNotIn("commsgun", self.v["sso_groups"])  # the model adds it, once
+
+    def test_sops_keys_keep_their_names(self):
+        self.assertEqual(self.t["secret_keys"], {
+            "session_secret": "commsgun_session_secret", "admin_api_token": "commsgun_admin_api_token",
+            "resend_api_key": "resend_api_key", **{f"smtp_tls.{m}": f"commsgun_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS},
+            "senders": "commsgun_senders", **{k.removeprefix("commsgun_"): k for k in self.APP_KEYS},
+            "oidc.web": "authelia_client_secret_commsgun"})
+        self.assertEqual([k for k in self.m["owner_secrets"] if k in ("resend_api_key", "commsgun_senders")],
+                         ["resend_api_key", "commsgun_senders"])
+        self.assertIn({"key": "commsgun_smtp_tls", "kind": "tls_set", "params": {"server_name": "smtp.commsgun.invalid"}},
+                      self.m["generated_secrets"])
+        for key in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS]:  # 48 characters, as before
+            self.assertIn({"key": key, "kind": "token", "params": {"length": 48}}, self.m["generated_secrets"])
+        self.assertNotIn("commsgun_admin_password", secret_keys.used_keys(ROOT))  # retired: the UI ignores it while users exist
+
+    def test_env_files_hold_exactly_the_contracted_variables(self):
+        s = self.secrets()
+        env = tenant_model.render(self.t, s, self.v)["env"]
+        api = env["commsgun-api"]
+        self.assertEqual(list(api), ["COMMSGUN_CONFIG", "RESEND_API_KEY", "ADMIN_API_TOKEN", "AUTH_MODE", "ENQUEUE_ADDR", "ADMIN_ADDR",
+                                     "SMTP_ADDR", "SMTP_TLS_CERT_FILE", "SMTP_TLS_KEY_FILE"])
+        self.assertEqual({k: v for k, v in api.items() if k != "COMMSGUN_CONFIG"}, {
+            "RESEND_API_KEY": "re_fake_resend_key", "ADMIN_API_TOKEN": self.fake("commsgun_admin_api_token"), "AUTH_MODE": "oidc",
+            "ENQUEUE_ADDR": "172.16.200.10:9200", "ADMIN_ADDR": "172.16.200.10:9201", "SMTP_ADDR": "172.16.200.26:9203",
+            "SMTP_TLS_CERT_FILE": "/smtp-tls/server.crt", "SMTP_TLS_KEY_FILE": "/smtp-tls/server.key"})
+        self.assertEqual(env["commsgun-ui"], {
+            "SESSION_SECRET": self.fake("commsgun_session_secret"), "ADMIN_API_TOKEN": self.fake("commsgun_admin_api_token"),
+            "API_BASE_URL": "http://commsgun-api:9201", "ORIGIN": self.ui_origin,
+            "OIDC_ISSUER": f"https://{self.v['authelia_public_hostname']}", "OIDC_CLIENT_ID": "commsgun",
+            "OIDC_CLIENT_SECRET": self.fake("authelia_client_secret_commsgun")})  # never OIDC_AUTO_PROVISION: the UI refuses it
+        self.assertEqual(env["commsgun-admin"], {})  # the CLI reads only its volume
+
+    def test_the_link_is_what_authelias_notifier_reads(self):
+        raw = yaml.safe_load((ROOT / "inventories/prod/group_vars/all/main.yml").read_text())["sso_smtp"]
+        [link] = self.m["links"]
+        self.assertEqual((raw["address"], raw["port"], raw["tls_server_name"]),
+                         (link["address"], 9203, self.t["secrets"]["smtp_tls"]["server_name"]))
+        self.assertEqual((raw["password"], raw["ca_crt"]), ("{{ edge_secrets.commsgun_app_key_authelia }}",
+                                                            "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"))
+        self.assertEqual(raw["sender"], "{{ edge_secrets.commsgun_senders.authelia.default_sender }}")
+
+    def test_auth_mode_is_one_the_hub_accepts(self):
+        for mode in ("local", "oidc", "both"):
+            v = copy.deepcopy(self.v)
+            next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
+            t = next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "commsgun")
+            self.assertEqual(tenant_model.render(t, self.secrets(), v)["env"]["commsgun-api"]["AUTH_MODE"], mode)
+        for mode in ("", "OIDC", "sso", "both "):
+            v = copy.deepcopy(self.v)
+            next(e for e in v["edge_tenants"] if e["name"] == "commsgun")["settings"]["auth_mode"] = mode
+            with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^commsgun: setting auth_mode"):
+                tenant_model.build(v, ROOT)
+
+    def test_complete_secrets_pass_and_each_missing_or_empty_one_is_named(self):
+        self.assertEqual(self.problems(), "")
+        for key in ["resend_api_key", "commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS,
+                    "authelia_client_secret_commsgun", "commsgun_senders", *self.PEM]:
+            with self.subTest(key):
+                self.assertRegex(self.problems(**{key: None}), f"{key} is missing")
+                if key != "commsgun_senders":
+                    self.assertRegex(self.problems(**{key: ""}), key)
+        for key in self.PEM:
+            self.assertEqual(self.problems(**{key: "not a pem"}), f"secret {key} is not a PEM")
+
+    def test_secrets_shorter_than_the_service_accepts_fail(self):  # api/internal/constants MinSecretLen = 32
+        for key in ["commsgun_session_secret", "commsgun_admin_api_token", *self.APP_KEYS]:
+            with self.subTest(key):
+                self.assertRegex(self.problems(**{key: "x" * 31}), f"{key} is shorter than 32")
+                self.assertEqual(self.problems(**{key: "x" * 32}), "")
+
+    def test_a_value_that_would_break_its_env_line_is_named_never_shown(self):
+        for key in ("resend_api_key", "commsgun_admin_api_token", "commsgun_session_secret", "authelia_client_secret_commsgun"):
+            for bad in ("a'b", "a\\b", "a\nb", "a\rb"):
+                with self.subTest((key, bad)):
+                    problems = self.problems(**{key: bad + "x" * 40})
+                    self.assertRegex(problems, f"{key} holds a character")
+                    self.assertNotIn(bad, problems)
+        # The app keys reach only the JSON value, which escapes ' as ' and \ as \\.
+        s = self.secrets(commsgun_app_key_ops="k'\\" + "x" * 40)
+        self.assertEqual(tenant_model.secret_problems(self.t, s, self.v), [])
+        config = tenant_model.render(self.t, s, self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
+        self.assertNotIn("'", config)
+        self.assertEqual(json.loads(config)["apps"][2]["key"], "k'\\" + "x" * 40)
+
+    def test_the_sender_map_has_the_shape_the_hub_reads(self):
+        def bad(entry=None, senders=None):
+            return self.problems(commsgun_senders=senders if senders is not None else {**self.SENDERS, "ops": entry})
+        for entry in ({"senders": [], "default_sender": self.TRICKY}, {"senders": [self.TRICKY]},
+                      {"senders": {"a": "Alerts <alerts@example.com>"}, "default_sender": "a"},
+                      {"senders": [self.TRICKY], "default_sender": self.TRICKY, "extra": 1}):
+            with self.subTest(entry):
+                self.assertEqual(bad(entry), "secret commsgun_senders does not match its schema")
+        self.assertRegex(bad(senders="Alerts <alerts@example.com>"), "commsgun_senders does not match its schema")
+        for sender in ("A <a@example.com>\nBcc: x@example.com", "A <a@example.com>\r", "Ann\r <a@example.com>", 7, ["A <a@example.com>"],
+                       "Alerts", "alerts@", "@example.com", "Alerts alerts@example.com", "Alerts <alerts@example.com",
+                       "a@b@example.com", "Alerts <alerts@example.com> x", "<>"):
+            for entry in ({"senders": [self.TRICKY, sender], "default_sender": self.TRICKY},
+                          {"senders": [self.TRICKY], "default_sender": sender}):
+                with self.subTest((sender, list(entry))):
+                    problems = bad(entry)
+                    self.assertEqual(problems, "secret commsgun_senders does not match its schema")  # the key only, never a value
+        self.assertEqual(bad({"senders": ["ops@example.com", self.TRICKY], "default_sender": "ops@example.com"}), "")
+
+    def test_an_email_app_without_senders_is_refused_by_key(self):
+        senders = {k: v for k, v in self.SENDERS.items() if k != "ops"}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^commsgun: commsgun_senders has no ops\.senders$"):
+            tenant_model.render(self.t, self.secrets(commsgun_senders=senders), self.v)
+
+    def test_image_pins_are_in_the_form_the_bump_script_rewrites(self):  # EDGE-01
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import bump_image_pin
+        versions = (ROOT / "inventories/prod/group_vars/all/versions.yml").read_text()
+        docs = (ROOT / "docs/versions.md").read_text()
+        for var, image in (("commsgun_api_image", "ghcr.io/davcs86/commsgun-api"), ("commsgun_ui_image", "ghcr.io/davcs86/commsgun-ui")):
+            self.assertEqual(self.v[var], f"{image}@{bump_image_pin.current_pin(versions, var, image)}")
+            self.assertNotEqual(bump_image_pin.replace_docs_row(docs, var, image, "sha256:" + "0" * 64, "1" * 40, "2026-01-01"), docs, var)
+
+    def test_no_hand_wiring_remains(self):
+        self.assertFalse([k for k in self.v if k.startswith("commsgun_") and not k.endswith("_image")])
+        self.assertNotIn("commsgun_enqueue", self.v["body_limits"])
+        self.assertNotIn("commsgun", [c["id"] for c in self.v["authelia_oidc_clients"]])
+        self.assertFalse((ROOT / "roles/stack/templates/commsgun-config.json.j2").exists())
+        for path in ("roles/stack/templates/compose.yml.j2", "roles/stack/templates/Caddyfile.j2",
+                     "roles/stack/templates/gatus-config.yaml.j2", "roles/stack/templates/authelia-config.yml.j2",
+                     "roles/tailscale/tasks/main.yml", "roles/backup/templates/edge-backup-verify.sh.j2"):
+            self.assertNotIn("commsgun", (ROOT / path).read_text().lower(), path)
 
 
 class Happybabytracker(RealModel):

@@ -87,52 +87,6 @@ services:
       timeout: 5s
       retries: 3
 
-  # Its own network: nothing else may reach the admin port 9201 or spoof the dashboard's forwarded headers.
-  commsgun-api:
-    <<: *hardening
-    image: {{ commsgun_api_image }}
-    read_only: true
-    ports: ["127.0.0.1:{{ commsgun_enqueue_port }}:9200"]
-    env_file: [./commsgun/api.env]
-    volumes:
-      - commsgun-data:/data
-      - ./commsgun/smtp-tls:/smtp-tls:ro
-    # Each listener binds one fixed address; gw_priority keeps the 9200 publish and the default route on commsgun.
-    networks:
-      commsgun: {ipv4_address: "{{ commsgun_api_address }}", gw_priority: 1}
-      authelia-smtp: {ipv4_address: "{{ commsgun_smtp_address }}"}
-    mem_limit: 96m
-    stop_grace_period: 30s
-
-  # The CLI (commsgun spec 12.6): `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started.
-  commsgun-admin:
-    <<: *hardening
-    restart: "no"
-    image: {{ commsgun_api_image }}
-    profiles: [admin]
-    read_only: true
-    network_mode: none
-    volumes:
-      - commsgun-data:/data
-    mem_limit: 96m
-
-  commsgun-ui:
-    <<: *hardening
-    image: {{ commsgun_ui_image }}
-    read_only: true
-    ports: ["127.0.0.1:{{ commsgun_ui_port }}:9202"]
-    env_file: [./commsgun/ui.env]
-    networks: [commsgun]
-    # Its OIDC back-channel reaches the portal through Caddy on the host, under the portal's own name.
-    extra_hosts: ["{{ authelia_public_hostname }}:host-gateway"]
-    depends_on: [commsgun-api]
-    mem_limit: 192m
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9202/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
   # Never publish LDAP 3890: only Authelia, on this network, may bind to it.
   lldap:
     <<: *hardening
@@ -163,7 +117,7 @@ services:
     volumes:
       - ./authelia/config:/config:ro
       - authelia-data:/data
-    networks: [authelia, authelia-smtp{% for link in edge_tenant_model.links if link.core_service == 'authelia' %}, {{ link.name }}{% endfor %}]
+    networks: [authelia{% for link in edge_tenant_model.links if link.core_service == 'authelia' %}, {{ link.name }}{% endfor %}]
     depends_on:
       lldap: {condition: service_healthy}
     mem_limit: 128m
@@ -174,15 +128,8 @@ services:
       retries: 3
 
 networks:
-  # Fixed subnets (SSO spec § 5) outside Docker's default pools; commsgun-api's addresses sit outside each ip_range.
-  commsgun:
-    ipam:
-      config: [{subnet: 172.16.200.0/28, ip_range: 172.16.200.0/29}]
   authelia: {}
-  # Only Authelia and commsgun-api: the notifier reaches the SMTP listener's address and nothing else.
-  authelia-smtp:
-    ipam:
-      config: [{subnet: 172.16.200.16/28, ip_range: 172.16.200.16/29}]
+  # Links: only the core service and the tenant service that provides it join; tenants name it edge_<link>, external.
 {% for link in edge_tenant_model.links %}
   {{ link.name }}:
     ipam:
@@ -196,6 +143,5 @@ volumes:
   caddy-config:
   gatus-data:
   ntfy-data:
-  commsgun-data:
   authelia-data:
   lldap-data:

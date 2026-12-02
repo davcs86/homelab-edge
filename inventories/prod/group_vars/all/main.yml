@@ -67,7 +67,6 @@ ratelimit:
   authelia_backchannel: {events: 600, window: 1m}
 body_limits:
   mcp: 1MB
-  commsgun_enqueue: 262144  # bytes; equals the enqueue listener's cap
   login: 8KB
   register: 16KB
   default: 64KB
@@ -75,44 +74,6 @@ body_limits:
 # ---------- Monitoring ----------
 ntfy_alert_topic: homelab-alerts
 gatus_port: 8081
-
-# ---------- commsgun (email/SMS delivery hub) ----------
-commsgun_enqueue_private_hostname: "comms.{{ private_zone }}"
-commsgun_enqueue_port: 9200
-commsgun_ui_port: 9202
-commsgun_ui_public_hostname: "commsgun.{{ public_zone }}"   # the dashboard's ORIGIN from P5 on
-# commsgun-api's fixed addresses on the commsgun and authelia-smtp networks; each listener binds one of them.
-commsgun_api_address: 172.16.200.10
-commsgun_smtp_address: 172.16.200.26
-commsgun_auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
-commsgun_smtp_tls_server_name: smtp.commsgun.invalid   # the SMTP listener certificate's only name; Authelia's notifier tls.server_name
-# `key` names the SOPS key holding the app's bearer key; every email app needs an entry in the SOPS map commsgun_senders.
-# App daily limits may sum above the provider's: the provider cap wins and the excess is deferred, not dropped.
-commsgun_providers:
-  email: {name: resend, per_minute: 60, per_day: 100}
-  sms: null
-commsgun_apps:
-  - id: xstockstrat
-    key: commsgun_app_key_xstockstrat
-    channels:
-      email: {per_minute: 10, per_day: 60}
-      sms: {per_minute: 5, per_day: 50}
-  - id: xstockstrat-staging
-    key: commsgun_app_key_xstockstrat_staging
-    channels:
-      email: {per_minute: 10, per_day: 40}
-      sms: {per_minute: 5, per_day: 50}
-  - id: ops
-    key: commsgun_app_key_ops
-    channels:
-      email: {per_minute: 2, per_day: 5}
-      sms: {per_minute: 5, per_day: 50}
-  - id: authelia   # Authelia's notifier; its key works on SMTP only
-    key: commsgun_app_key_authelia
-    smtp_submission: true
-    send_window_seconds: 3600
-    channels:
-      email: {per_minute: 5, per_day: 30}
 
 # Public hostnames on 443, all under the *.public wildcard certificate, one view for every client. `name`: rate-limit zone prefix.
 # kind app: MCP and OAuth routes (+ the whole UI with `ui_public`).
@@ -137,23 +98,21 @@ authelia_ldap_bind_user: authelia
 authelia_ldap_bind_email: authelia@ldap.invalid
 # Authelia's template and tasks read SMTP settings only from here.
 sso_smtp:
-  address: "{{ commsgun_smtp_address }}"
+  address: 172.16.200.26
   port: 9203
   username: authelia
   password: "{{ edge_secrets.commsgun_app_key_authelia }}"
   sender: "{{ edge_secrets.commsgun_senders.authelia.default_sender }}"
-  tls_server_name: "{{ commsgun_smtp_tls_server_name }}"
+  tls_server_name: smtp.commsgun.invalid
   ca_crt: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
 # Each name except sso_people is an Authelia authorization policy; a client's `group` must be one of them.
-sso_groups: [sso_people, xstockstrat, xstockstrat-staging, commsgun]
+sso_groups: [sso_people, xstockstrat, xstockstrat-staging]
 # `key` names the SOPS key holding the web client's pbkdf2 hash (init_secrets.OIDC_CLIENT_KEYS + _pbkdf2).
 authelia_oidc_clients:
   - {id: xstockstrat-web, kind: web, group: xstockstrat, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_xstockstrat_web_pbkdf2}
   - {id: xstockstrat-staging-web, kind: web, group: xstockstrat-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
      key: authelia_client_secret_xstockstrat_staging_web_pbkdf2}
-  - {id: commsgun, kind: web, group: commsgun, redirect_uri: "https://{{ commsgun_ui_public_hostname }}/auth/callback",
-     key: authelia_client_secret_commsgun_pbkdf2}
   - {id: xstockstrat-mcp-claude, kind: mcp, group: xstockstrat, audience: "https://{{ public_app_hostname }}/agent",
      scopes: [xstockstrat.read, xstockstrat.write, xstockstrat.admin, xstockstrat.trade, offline_access]}
   - {id: xstockstrat-staging-mcp-claude, kind: mcp, group: xstockstrat-staging, audience: "https://{{ staging_public_hostname }}/agent",

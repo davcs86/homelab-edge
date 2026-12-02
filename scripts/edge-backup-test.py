@@ -26,8 +26,7 @@ AS_ARG_UID = 'setpriv --reuid="$5" --regid="$5" --clear-groups'
 SRC_DIR = "$vol_root/$1/_data"
 # (Docker volume, database file, archive dir): each snapshotted as uid 10001 (the calls' fourth argument) by snapshot_as_app.
 # The core's, written in the templates; the tenants' lines follow them, from the model (DATABASES below).
-CORE_DATABASES = [("edge_authelia-data", "db.sqlite3", "authelia"), ("edge_lldap-data", "users.db", "lldap"),
-                  ("edge_commsgun-data", "commsgun.db", "commsgun")]
+CORE_DATABASES = [("edge_authelia-data", "db.sqlite3", "authelia"), ("edge_lldap-data", "users.db", "lldap")]
 APP_DATABASE = ("edge_happybabytracker-data", "happybabytracker.db", "happybabytracker")  # the root test's stand-in app
 SNAPSHOT_FN = [
     "snapshot_as_app() {",
@@ -237,7 +236,7 @@ class Structure(unittest.TestCase):
         for name, item in ((i["name"], i) for i in UNITS_TASK["loop"]):
             desc = next(ln for ln in lines(render(item["content"], fv)) if ln.startswith("Description="))
             self.assertEqual(desc, next(ln for ln in lines(UNITS[name]) if ln.startswith("Description=")).replace(
-                f"lldap{real} and commsgun", "lldap, ok, ok-files and commsgun"), name)
+                f"lldap{real} backup", "lldap, ok, ok-files backup"), name)
 
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], r"^backup\.ts\.\S+ ssh-ed25519 [A-Za-z0-9+/]{40,}$")

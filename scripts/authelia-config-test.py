@@ -222,7 +222,7 @@ class Clients(unittest.TestCase):
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "commsgun", "happybabytracker", "webhooks-mcp"])
+        self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "happybabytracker", "webhooks-mcp", "commsgun"])
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
@@ -258,25 +258,22 @@ class Secrets(unittest.TestCase):
         self.assertEqual(OIDC["jwks"], [{"algorithm": "RS256", "key": "ENV:EDGE_OIDC_JWKS_KEY_B64"}])
 
     def test_the_notifier_submits_to_commsgun_over_starttls(self):
+        [link] = V["edge_tenant_model"]["links"]  # the address and name commsgun's listener binds and presents
+        commsgun = next(t for t in V["edge_tenant_model"]["tenants"] if t["name"] == link["tenant"])
+        self.assertEqual((link["core_service"], link["tenant"]), ("authelia", "commsgun"))
         self.assertEqual(C["notifier"], {"disable_startup_check": True, "smtp": {
-            "address": f"submission://{V['commsgun_smtp_address']}:9203", "username": "authelia",
+            "address": f"submission://{link['address']}:9203", "username": "authelia",
             "password": "ENV:EDGE_SMTP_PASSWORD", "sender": SENDER,
-            "tls": {"server_name": V["commsgun_smtp_tls_server_name"], "minimum_version": "TLS1.2"}}})
+            "tls": {"server_name": commsgun["secrets"]["smtp_tls"]["server_name"], "minimum_version": "TLS1.2"}}})
         self.assertNotIn("filesystem", C["notifier"])
 
     def test_notifier_reads_only_sso_smtp(self):
-        source = TEMPLATE.read_text()
-        # The one rendered comment that stays until commsgun migrates (byte-identical config, no restart).
-        trust = "# Trusts the edge-local CA of commsgun's SMTP listener (SSO spec § 9)."
-        self.assertEqual(source.splitlines().count(trust), 1)
-        self.assertEqual([line for line in source.splitlines() if "commsgun" in line.lower() and line != trust], [])
+        self.assertNotIn("commsgun", TEMPLATE.read_text().lower())
         other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
         self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
         for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
             self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
-        # The CA's file name stays until commsgun migrates: renaming it moves a deployed file.
-        block = yaml.safe_dump(BLOCK).replace("/authelia/config/certs/commsgun-smtp-ca.crt", "/authelia/config/certs/CA")
-        self.assertNotIn("commsgun", block.lower())
+        self.assertNotIn("commsgun", yaml.safe_dump(BLOCK).lower())  # the CA is named after the link
         self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
 
     def test_the_sender_is_commsguns_default_sender_for_authelia(self):
@@ -288,8 +285,15 @@ class Secrets(unittest.TestCase):
         self.assertEqual(C["certificates_directory"], "/config/certs")
         task = find_task(TASKS, CA_TASK)
         self.assertEqual({k: task["ansible.builtin.copy"][k] for k in ("dest", "content", "mode")},
-                         {"dest": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
+                         {"dest": "{{ edge_root }}/authelia/config/certs/authelia-smtp-ca.crt",
                           "content": "{{ sso_smtp.ca_crt }}", "mode": "0644"})
+        # Its old name goes before Authelia's restart, which would otherwise keep trusting it from certs/.
+        old = find_task(TASKS, "Remove the SMTP CA under its old name")
+        self.assertEqual(old["ansible.builtin.file"], {"path": "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt",
+                                                       "state": "absent"})
+        names = [t.get("name") for t in TASKS]
+        self.assertLess(names.index(BLOCK_NAME), names.index("Remove the SMTP CA under its old name"))
+        self.assertLess(names.index("Remove the SMTP CA under its old name"), names.index("Start the stack"))
         self.assertIn(task, BLOCK["block"])
         self.assertNotIn("notify", task)
         self.assertIn({"path": "{{ edge_root }}/authelia/config/certs", "mode": "0755"}, find_task(TASKS, "Stack directories")["loop"])
@@ -438,7 +442,6 @@ class StackAssertions(unittest.TestCase):
         self.assertEqual(kinds, ["ansible.builtin.assert"] * (len(kinds) - len(writes)) + writes, kinds)
         self.assertEqual(sorted(writes), ["ansible.builtin.copy"] * 3 + ["ansible.builtin.template"])  # 2 env files, the SMTP CA
         names = [t.get("name") for t in TASKS]
-        self.assertLess(names.index("Commsgun secrets and configuration"), names.index(BLOCK_NAME))
         self.assertLess(names.index(BLOCK_NAME), names.index("Compose file"))
         dirs = find_task(TASKS, "Stack directories")["loop"]
         for d in ({"path": "{{ edge_root }}/authelia", "mode": "0750"}, {"path": "{{ edge_root }}/authelia/config", "mode": "0755"},
@@ -698,7 +701,7 @@ class DeployOrder(unittest.TestCase):
         h = find_task(TASKS, HASH_TASK)
         self.assertNotIn("when", h)
         # the CA joins the hash: Authelia reads both only at start
-        self.assertIn("cat {{ edge_root }}/authelia/config/configuration.yml {{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
+        self.assertIn("cat {{ edge_root }}/authelia/config/configuration.yml {{ edge_root }}/authelia/config/certs/authelia-smtp-ca.crt"
                       " | sha256sum", h["ansible.builtin.shell"])
         self.assertIn("{{ edge_root }}/authelia/config.applied.sha256", h["ansible.builtin.shell"])
         block = find_task(TASKS, RESTART_BLOCK)
@@ -772,11 +775,15 @@ class TenantModel(unittest.TestCase):
 
     def test_fixture_link_network_is_joined_by_its_core_service(self):
         compose = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**FV, ansible_managed="test"))
-        self.assertEqual(compose["services"]["authelia"]["networks"], ["authelia", "authelia-smtp", "core-smtp"])
+        self.assertEqual(compose["services"]["authelia"]["networks"], ["authelia", "core-smtp"])  # the real link left with the registry
+        self.assertEqual(S["authelia"]["networks"], ["authelia", "authelia-smtp"])
         self.assertEqual({k: v for k, v in compose["services"].items() if k != "authelia"}, {k: v for k, v in S.items() if k != "authelia"})
         # The core project owns it, so Docker names it edge_core-smtp, the name the tenant declares external.
-        self.assertEqual(compose["networks"], {**COMPOSE["networks"], "core-smtp": {
+        self.assertEqual(compose["networks"], {"authelia": {}, "core-smtp": {
             "ipam": {"config": [{"subnet": "172.16.201.48/28", "ip_range": "172.16.201.48/29"}]}}})
+        # edge_authelia-smtp keeps today's subnet and range: Docker reuses the network, Authelia stays attached.
+        self.assertEqual(COMPOSE["networks"], {"authelia": {}, "authelia-smtp": {
+            "ipam": {"config": [{"subnet": "172.16.200.16/28", "ip_range": "172.16.200.16/29"}]}}})
 
 
 if __name__ == "__main__":

@@ -156,7 +156,14 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
     for key in sorted(set(entry["images"]) - set(manifest["images"])):
         raise fail(f"registry pins image {key}, which the manifest does not declare")
 
-    declared = manifest.get("secrets", {})
+    declared = dict(manifest.get("secrets", {}))
+    # The instance names more secrets of the one kind the manifest declares for them, e.g. a key per app it registers.
+    for sname in entry.get("extra_secrets", []):
+        if "extra_secrets" not in manifest:
+            raise fail("extra_secrets: the manifest declares no extra_secrets")
+        if sname in declared:
+            raise fail(f"extra_secrets: {sname} is already a manifest secret")
+        declared[sname] = manifest["extra_secrets"]
     overrides = entry.get("secret_keys", {})
     for logical in sorted(set(overrides) - set(declared)):
         raise fail(f"secret_keys names {logical}, which the manifest does not declare")
@@ -577,6 +584,8 @@ def _shape_problems(tenant: dict, secrets: Mapping):
                     yield f"secret {key} does not match its schema"
             elif not isinstance(value, str):
                 yield f"secret {key} is not a string"
+            elif decl.get("kind") == "tls_set" and not value.startswith("-----BEGIN "):
+                yield f"secret {key} is not a PEM"
             elif len(value) < decl.get("min_length", 0):
                 yield f"secret {key} is shorter than {decl['min_length']} characters"
             elif "pattern" in decl and not re.search(python_pattern(decl["pattern"]), value):

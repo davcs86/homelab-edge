@@ -994,5 +994,87 @@ class WebhooksMcp(unittest.TestCase):
             shutil.rmtree(d)
 
 
+# ---------- the real commsgun tenant ----------
+
+CG_API, CG_UI, CG_ADMIN = "commsgun-api", "commsgun-ui", "commsgun-admin"
+
+
+class Commsgun(unittest.TestCase):
+    """The tenant as the real registry and manifest render it through roles/tenant (the compose services, networks and env
+    files the hand-wired core project held)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.t = tenant_of(tenant_model.build(cls.v, ROOT), "commsgun")
+        cls.secrets = mt.Commsgun().secrets()
+
+    def files(self):
+        text, _ = snapshot.environments({})
+        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
+        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, self.secrets, self.v))
+
+    def test_the_compose_file_keeps_the_services_addresses_link_and_volume(self):
+        c = yaml.safe_load(self.files()["compose.yml"])
+        self.assertEqual((c["name"], list(c["services"])), ("commsgun", [CG_API, CG_UI, CG_ADMIN]))
+        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_commsgun-data"}})
+        # The core project owns the link; the tenant's own network keeps today's subnet, the addresses outside its ip_range.
+        self.assertEqual(c["networks"], {"commsgun": {"ipam": {"config": [{"subnet": "172.16.200.0/28", "ip_range": "172.16.200.0/29"}]}},
+                                         "authelia-smtp": {"external": True, "name": "edge_authelia-smtp"}})
+        api, ui, admin = (c["services"][n] for n in (CG_API, CG_UI, CG_ADMIN))
+        hardening = c["x-hardening"]
+        for name, svc in ((CG_API, api), (CG_UI, ui)):
+            self.assertEqual({k: svc[k] for k in hardening}, hardening, name)
+            self.assertIs(svc["read_only"], True, name)
+        self.assertEqual((api["image"], ui["image"], admin["image"]), (self.v["commsgun_api_image"], self.v["commsgun_ui_image"],
+                                                                       self.v["commsgun_api_image"]))
+        self.assertEqual(api["ports"], ["127.0.0.1:9200:9200"])  # never 9201
+        self.assertEqual(api["volumes"], ["data:/data", "./files/api/server.crt:/smtp-tls/server.crt:ro",
+                                          "./files/api/server.key:/smtp-tls/server.key:ro"])
+        self.assertEqual(api["networks"], {"commsgun": {"ipv4_address": "172.16.200.10", "gw_priority": 1},
+                                           "authelia-smtp": {"ipv4_address": "172.16.200.26"}})
+        self.assertEqual((api["mem_limit"], api["stop_grace_period"], api["env_file"]), ("96m", "30s", [f"./{CG_API}.env"]))
+        for absent in ("healthcheck", "extra_hosts", "depends_on", "environment"):
+            self.assertNotIn(absent, api)
+        self.assertEqual((ui["ports"], ui["networks"], ui["depends_on"]), (["127.0.0.1:9202:9202"], ["commsgun"], [CG_API]))
+        self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])  # SSO spec § 4.2
+        self.assertEqual((ui["mem_limit"], ui["env_file"]), ("192m", [f"./{CG_UI}.env"]))
+        self.assertEqual(ui["healthcheck"], {
+            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9202/healthz").then(r => process.exit(r.ok ? 0 : 1), '
+                                         "() => process.exit(1))"],
+            "interval": "30s", "timeout": "5s", "retries": 3})
+        # The CLI: `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started with the project.
+        self.assertEqual({k: admin[k] for k in hardening if k != "restart"}, {k: v for k, v in hardening.items() if k != "restart"})
+        self.assertEqual((admin["restart"], admin["profiles"], admin["network_mode"], admin["read_only"], admin["mem_limit"]),
+                         ("no", ["admin"], "none", True, "96m"))
+        self.assertEqual(admin["volumes"], ["data:/data"])
+        for absent in ("ports", "networks", "environment"):
+            self.assertNotIn(absent, admin)
+
+    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
+    def test_docker_compose_reads_back_env_ports_volume_and_networks(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            write_files(d, {"commsgun": self.files()})
+            r = run("docker", "compose", "-f", str(d / "commsgun/compose.yml"), "--profile", "admin", "config", "--format", "json",
+                    check=True)
+            cfg = json.loads(r.stdout)
+            svc = cfg["services"]
+            env = tenant_model.render(self.t, self.secrets, self.v)["env"]
+            # `config` prints a literal $ as $$ so its output stays interpolation-safe.
+            got = {n: {k: v.replace("$$", "$") for k, v in (svc[n].get("environment") or {}).items()} for n in (CG_API, CG_UI, CG_ADMIN)}
+            self.assertEqual(got, env)
+            senders = json.loads(got[CG_API]["COMMSGUN_CONFIG"])["apps"][2]["channels"]["email"]["senders"]
+            self.assertEqual(senders, [mt.Commsgun.TRICKY, mt.Commsgun.BACKSLASH])  # quotes, $, # and backslashes survive
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_API]["ports"]], [("127.0.0.1", "9200", 9200)])
+            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_UI]["ports"]], [("127.0.0.1", "9202", 9202)])
+            self.assertEqual([(v["source"], v["target"]) for v in svc[CG_API]["volumes"]][0], ("data", "/data"))
+            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_commsgun-data", "external": True})
+            self.assertEqual({k: cfg["networks"]["authelia-smtp"][k] for k in ("name", "external")}, {"name": "edge_authelia-smtp", "external": True})
+            self.assertEqual(svc[CG_ADMIN]["network_mode"], "none")
+        finally:
+            shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     unittest.main()

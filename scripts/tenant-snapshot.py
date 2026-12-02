@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "roles/stack/templates"
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
 # Tenants still wired by hand in roles/stack; a migrated tenant is read from the model instead.
-HAND_WIRED = ("commsgun",)
+HAND_WIRED = ()
 SECTIONS = ("env", "caddy", "gatus", "oidc_clients", "sso_groups", "private_names", "backups", "compose")
 
 
@@ -42,13 +42,14 @@ class FakeSecrets(dict):
 
 
 def fake_secrets() -> FakeSecrets:
-    """The committed SOPS file's shape (its key names and nesting are plaintext) with every leaf faked."""
+    """The committed SOPS file's shape (its key names and nesting are plaintext) with every leaf faked; a leaf inside a
+    map (commsgun's sender map) is an address, the shape its manifest's schema checks."""
     def leaf(value, path):
         if isinstance(value, dict):
             return {k: leaf(v, f"{path}.{k}") for k, v in value.items()}
         if isinstance(value, list):
             return [leaf(v, f"{path}[{i}]") for i, v in enumerate(value)]
-        return fake(path)
+        return f"{fake(path)}@example.com" if "." in path else fake(path)
     doc = yaml.safe_load((ROOT / "secrets/edge.sops.yaml").read_text())
     return FakeSecrets({k: leaf(v, k) for k, v in doc.items() if k != "sops"})
 
@@ -419,6 +420,10 @@ def capture() -> dict:
     for t in model["tenants"]:
         for key in t["secret_keys"].values():
             secrets.setdefault(key, fake(key))
+        for sname in (n for n, decl in t["secrets"].items() if decl.get("kind") == "tls_set"):  # the model checks the PEM shape
+            for m in tenant_model.TLS_MEMBERS:
+                key = t["secret_keys"][f"{sname}.{m}"]
+                secrets[key] = f"-----BEGIN FAKE-----\n{fake(key)}\n-----END FAKE-----\n"
         tenants[t["name"]] = tenant_files(text, ctx, t, tenant_model.render(t, secrets, ctx))
     oidc = authelia(ctx, text)
     return {

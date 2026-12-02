@@ -46,8 +46,8 @@ class PortalZones(unittest.TestCase):
         d = V["domain"]
         self.assertEqual((V["public_zone"], V["private_zone"]), (f"public.{d}", f"private.{d}"))
         self.assertNotIn("commsgun_ui_private_hostname", V)  # SSO P5: the dashboard left *.private (EDGE-07 undone)
-        self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.public.{d}")
-        self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.private.{d}")
+        self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "commsgun"],
+                         [f"commsgun.public.{d}", f"comms.private.{d}"])
         self.assertNotIn("happybabytracker_ui_private_hostname", V)  # SSO P6: the UI left *.private (EDGE-07 undone)
         self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "happybabytracker"],
                          [f"happybaby.public.{d}"])
@@ -134,14 +134,15 @@ class PortalZones(unittest.TestCase):
 
     def test_private_name_gets_a_record_and_a_certificate_probe(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
-        self.assertNotIn("commsgun_ui", names)
-        self.assertIn("commsgun_enqueue_private_hostname", names)
+        self.assertNotIn("commsgun", names)
         self.assertNotIn("happybabytracker_ui", names)
         self.assertIn("lldap_ui_private_hostname", names)
         self.assertIn("status_private_hostname", names)
         self.assertIn("ntfy_private_hostname", names)
         self.assertIn("edge_tenant_model.private_names", names)
         self.assertIn(f"webhooks.{V['private_zone']}", V["edge_tenant_model"]["private_names"])
+        self.assertIn(f"comms.{V['private_zone']}", V["edge_tenant_model"]["private_names"])
+        self.assertNotIn(f"commsgun.{V['public_zone']}", V["edge_tenant_model"]["private_names"])  # *.public: no record
         check = re.search(r"_cert_check: >-\n(.*?)\n  block:", (ROOT / "roles/stack/tasks/main.yml").read_text(), re.S).group(1)
         self.assertIn("status_private_hostname", check)  # one SNI under the *.private wildcard
         self.assertNotIn("commsgun_ui", check)
@@ -192,8 +193,7 @@ class TenantRoutes(unittest.TestCase):
     def test_fixture_route_renders_a_handle(self):
         pz, vz = FV["public_zone"], FV["private_zone"]
         _, ui = handle(self.public, f"ok.{pz}")
-        self.same(ui, handle(self.public, FV["commsgun_ui_public_hostname"])[1],
-                  ("commsgun_", "ok_"), (f":{FV['commsgun_ui_port']}", ":9312"))
+        self.same(ui, handle(self.real_public, f"commsgun.{pz}")[1], ("commsgun_", "ok_"), (":9202", ":9312"))
         _, mcp = handle(self.public, f"ok-mcp.{pz}")
         self.same(mcp, handle(self.real_public, f"webhooks-mcp.{pz}")[1], ("webhooks-mcp_mcp", "ok-mcp_mcp"), (":9100", ":9300"))
         deny = self.private.index("\timport deny_staging_vm")
@@ -204,7 +204,9 @@ class TenantRoutes(unittest.TestCase):
         self.same(hooks, real_hooks, (":9101", ":9301"))
         at, files = handle(self.private, f"files.{vz}")
         self.assertGreater(at, deny)
-        self.same(files, handle(self.private, FV["commsgun_enqueue_private_hostname"])[1], (f":{FV['commsgun_enqueue_port']}", ":9302"))
+        real_at, real_files = handle(self.real_private, f"comms.{vz}")
+        self.assertGreater(real_at, self.real_private.index("\timport deny_staging_vm"))
+        self.same(files, real_files, (":9200", ":9302"))
         for lines in (ui, mcp, hooks, files):  # EDGE-02
             self.assertFalse([ln for ln in lines if "trusted_proxies" in ln or "X-Forwarded" in ln])
         real_routes = sum(1 for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public")  # replaced by the fixtures

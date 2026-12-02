@@ -411,44 +411,6 @@
 		reverse_proxy 127.0.0.1:{{ authelia_port }}
 	}
 
-	# The dashboard derives its origin and login rate-limit key from Caddy's default X-Forwarded-*; do not strip them.
-	@commsgun_ui host {{ commsgun_ui_public_hostname }}
-	handle @commsgun_ui {
-		import deny_staging_vm
-		rate_limit {
-			zone commsgun_general {
-				key {remote_host}
-				window {{ ratelimit.general.window }}
-				events {{ ratelimit.general.events }}
-				ipv6_prefix 64
-			}
-			# The two password POSTs (commsgun spec 12.3); Caddy's zones and the UI's limiter are their only throttle.
-			zone commsgun_login {
-				match {
-					method POST
-					path /login /account
-				}
-				key {remote_host}
-				window {{ ratelimit.login.window }}
-				events {{ ratelimit.login.events }}
-				ipv6_prefix 64
-			}
-			zone commsgun_login_hourly {
-				match {
-					method POST
-					path /login /account
-				}
-				key {remote_host}
-				window {{ ratelimit.login_hourly.window }}
-				events {{ ratelimit.login_hourly.events }}
-				ipv6_prefix 64
-			}
-		}
-		reverse_proxy 127.0.0.1:{{ commsgun_ui_port }} {
-			header_up Cookie "^(\s*authelia_session=[^;]*(;\s*|$))+|;\s*authelia_session=[^;]*" ""
-		}
-	}
-
 {% for r in edge_tenant_model.routes if r.zone == 'public' %}
 {{ tenant_route(r) }}{% endfor %}
 {% for site in edge_sites if site.zone | default('') == 'public' %}
@@ -502,14 +464,6 @@
 		reverse_proxy 127.0.0.1:2586 {
 			flush_interval -1
 		}
-	}
-
-	@commsgun_enqueue host {{ commsgun_enqueue_private_hostname }}
-	handle @commsgun_enqueue {
-		request_body {
-			max_size {{ body_limits.commsgun_enqueue }}
-		}
-		reverse_proxy 127.0.0.1:{{ commsgun_enqueue_port }}
 	}
 
 {% for r in edge_tenant_model.routes if r.zone == 'private' and r.staging_vm == 'deny' %}

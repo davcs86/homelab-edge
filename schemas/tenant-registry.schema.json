@@ -50,6 +50,11 @@
           "propertyNames": {"$ref": "#/$defs/key"},
           "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}
         },
+        "extra_secrets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 48}
+        },
         "secret_keys": {
           "type": "object",
           "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},

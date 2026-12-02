@@ -1,0 +1,156 @@
+---
+# Env names and values, the service names commsgun-api/-ui/-admin, the fixed addresses and ports 9200-9203 are the app's
+# contract (EDGE-11); 9201 is never published, only the UI reaches it. Authelia's notifier submits on provides.smtp.
+schema: 1
+name: commsgun
+images:
+  api: {repository: ghcr.io/davcs86/commsgun-api}
+  ui: {repository: ghcr.io/davcs86/commsgun-ui}
+secrets:
+  # The service's own start-up minimums (api MinSecretLen).
+  session_secret: {source: generated, kind: token, length: 48, min_length: 32}
+  admin_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+  resend_api_key: {source: owner, min_length: 1}
+  smtp_tls: {source: generated, kind: tls_set, server_name: smtp.commsgun.invalid}
+  # Per app id: single-line "address" or "Name <address>" senders and a default; the app checks the default is a sender.
+  senders:
+    source: owner
+    type: object
+    schema:
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: false
+        required: [senders, default_sender]
+        properties:
+          senders:
+            type: array
+            minItems: 1
+            items: {type: string, pattern: '^([^<>@\s]+@[^<>@\s]+|[^\r\n]*<[^<>@\s]+@[^<>@\s]+>)$'}
+          default_sender: {type: string, pattern: '^([^<>@\s]+@[^<>@\s]+|[^\r\n]*<[^<>@\s]+@[^<>@\s]+>)$'}
+# Each app's bearer key, one per name in the registry's extra_secrets.
+extra_secrets: {source: generated, kind: token, length: 48, min_length: 32}
+settings:
+  auth_mode: {type: string, enum: [local, oidc, both]}
+  config:
+    type: object
+    schema:
+      type: object
+      additionalProperties: false
+      required: [apps, providers]
+      properties:
+        apps:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, key, channels]
+            properties:
+              id: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,31}$'}
+              key: {type: string}
+              channels:
+                type: object
+                additionalProperties: false
+                properties:
+                  email:
+                    type: object
+                    additionalProperties: false
+                    required: [per_minute, per_day, senders, default_sender]
+                    properties:
+                      per_minute: {type: integer, minimum: 1}
+                      per_day: {type: integer, minimum: 1}
+                      senders: {type: array, minItems: 1, items: {type: string}}
+                      default_sender: {type: string}
+                  sms:
+                    type: object
+                    additionalProperties: false
+                    required: [per_minute, per_day]
+                    properties:
+                      per_minute: {type: integer, minimum: 1}
+                      per_day: {type: integer, minimum: 1}
+              smtp_submission: {type: boolean}
+              send_window_seconds: {type: integer, minimum: 1}
+        providers:
+          type: object
+          additionalProperties: false
+          properties:
+            email: {$ref: '#/$defs/provider'}
+            sms: {$ref: '#/$defs/provider'}
+      $defs:
+        provider:
+          oneOf:
+            - {type: 'null'}
+            - type: object
+              additionalProperties: false
+              required: [name, per_minute, per_day]
+              properties:
+                name: {type: string}
+                per_minute: {type: integer, minimum: 1}
+                per_day: {type: integer, minimum: 1}
+routes:
+  # The dashboard derives its origin and login rate-limit key from Caddy's default X-Forwarded-*; never trust a proxy (EDGE-02).
+  ui:
+    service: ui
+    port: 9202
+    strip_sso_cookie: true
+    # The two password POSTs (commsgun spec 12.3); these zones and the UI's limiter are their only throttle.
+    rate_limits:
+      - {name: login, methods: [POST], paths: [/login, /account]}
+      - {name: login_hourly, methods: [POST], paths: [/login, /account]}
+  # Equals the enqueue listener's cap.
+  enqueue: {service: api, port: 9200, body_limit: 262144}
+oidc:
+  - {client: web, route: ui, redirect_path: /auth/callback}
+provides:
+  smtp: {service: api, port: 9203}
+services:
+  # Each listener binds one fixed address; the link gives the API gw_priority on its own network (publish, default route).
+  api:
+    image: api
+    env:
+      COMMSGUN_CONFIG: {json: "${setting.config}"}
+      RESEND_API_KEY: "${secret.resend_api_key}"
+      ADMIN_API_TOKEN: "${secret.admin_api_token}"
+      AUTH_MODE: "${setting.auth_mode}"
+      ENQUEUE_ADDR: "${service.api.address.default}:9200"
+      ADMIN_ADDR: "${service.api.address.default}:9201"
+      SMTP_ADDR: "${service.api.address.smtp}:9203"
+      SMTP_TLS_CERT_FILE: /smtp-tls/server.crt
+      SMTP_TLS_KEY_FILE: /smtp-tls/server.key
+    # Read once at start (commsgun spec 12.8): the tenant role's hash-compare restart applies a change.
+    files:
+      - {path: /smtp-tls/server.crt, secret: smtp_tls.server_crt, uid: 10001, mode: "0444"}
+      - {path: /smtp-tls/server.key, secret: smtp_tls.server_key, uid: 10001, mode: "0400"}
+    volumes: {data: /data}
+    addresses: {default: 172.16.200.10}
+    mem_limit: 96m
+    stop_grace_period: 30s
+  ui:
+    image: ui
+    env:
+      SESSION_SECRET: "${secret.session_secret}"
+      ADMIN_API_TOKEN: "${secret.admin_api_token}"
+      API_BASE_URL: "http://${service.api.host}:9201"
+      ORIGIN: "${route.ui.origin}"
+      OIDC_ISSUER: "${platform.sso_issuer}"
+      OIDC_CLIENT_ID: "${oidc.web.id}"
+      OIDC_CLIENT_SECRET: "${oidc.web.secret}"
+    depends_on: [api]
+    needs_sso_issuer: true
+    mem_limit: 192m
+    healthcheck: {http: {port: 9202, path: /healthz, runtime: node}}
+  # The CLI (commsgun spec 12.6): `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started.
+  admin:
+    image: api
+    profile: admin
+    volumes: {data: /data}
+    mem_limit: 96m
+probes:
+  - {name: backlog, route: enqueue, path: /healthz/backlog, status: 200}
+  - {name: api-private, route: enqueue, path: /healthz, status: 200}
+  - {name: ui-public, route: ui, path: /healthz, status: 200, certificate: true}
+  # Authelia's notifier skips its startup check, so only this sees the listener down or its private-CA leaf expiring.
+  - {name: smtp, kind: starttls, service: api, network: smtp, port: 9203, certificate: 720h}
+backup:
+  - {volume: data, sqlite: commsgun.db, uid: 10001}

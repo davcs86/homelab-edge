@@ -50,10 +50,6 @@ jobs:
         run: python3 scripts/monitoring-test.py
       - name: Portal zones (*.public, *.private) - names, first tenants, tailnet DNS route
         run: python3 scripts/portal-zones-test.py
-      - name: Commsgun config, env files (read back by docker compose), assertions and compose services
-        env:
-          COMMSGUN_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/commsgun-config-test.py
       - name: Authelia configuration renders to the SSO spec (portal, limits, LDAP, the nine OIDC clients)
         run: python3 scripts/authelia-config-test.py
       - name: SSO sync - lldap ensure and sub reconcile (fake lldap GraphQL, fake docker)

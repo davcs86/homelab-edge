@@ -19,4 +19,52 @@ edge_tenants:
       ingest: {zone: private, label: webhooks, host_port: 9101}
     adopt_volumes: {data: edge_webhooks-data}
     retire_paths: [webhooks-mcp]
-edge_links: []
+  - name: commsgun
+    manifest: tenants/commsgun/manifest.yml
+    images: {api: {pin: commsgun_api_image}, ui: {pin: commsgun_ui_image}}
+    subnet: 172.16.200.0/28
+    routes:
+      ui: {zone: public, label: commsgun, host_port: 9202}
+      enqueue: {zone: private, label: comms, host_port: 9200}
+    secret_keys: {resend_api_key: resend_api_key}
+    extra_secrets: [app_key_xstockstrat, app_key_xstockstrat_staging, app_key_ops, app_key_authelia]
+    settings:
+      auth_mode: oidc   # local | both | oidc; a switch is a PR plus a deploy, no app login
+      # Every email app needs an entry in the SOPS map commsgun_senders. App daily limits may sum above the provider's:
+      # the provider cap wins and the excess is deferred, not dropped.
+      config:
+        apps:
+          - id: xstockstrat
+            key: "${secret.app_key_xstockstrat}"
+            channels:
+              email: {per_minute: 10, per_day: 60, senders: "${secret.senders.xstockstrat.senders}",
+                      default_sender: "${secret.senders.xstockstrat.default_sender}"}
+              sms: {per_minute: 5, per_day: 50}
+          - id: xstockstrat-staging
+            key: "${secret.app_key_xstockstrat_staging}"
+            channels:
+              email: {per_minute: 10, per_day: 40, senders: "${secret.senders.xstockstrat-staging.senders}",
+                      default_sender: "${secret.senders.xstockstrat-staging.default_sender}"}
+              sms: {per_minute: 5, per_day: 50}
+          - id: ops
+            key: "${secret.app_key_ops}"
+            channels:
+              email: {per_minute: 2, per_day: 5, senders: "${secret.senders.ops.senders}",
+                      default_sender: "${secret.senders.ops.default_sender}"}
+              sms: {per_minute: 5, per_day: 50}
+          - id: authelia   # Authelia's notifier; its key works on SMTP only
+            key: "${secret.app_key_authelia}"
+            channels:
+              email: {per_minute: 5, per_day: 30, senders: "${secret.senders.authelia.senders}",
+                      default_sender: "${secret.senders.authelia.default_sender}"}
+            smtp_submission: true
+            send_window_seconds: 3600
+        providers:
+          email: {name: resend, per_minute: 60, per_day: 100}
+          sms: null
+    adopt_volumes: {data: edge_commsgun-data}
+    retire_networks: [edge_commsgun]
+    retire_paths: [commsgun]
+# The core project owns a link network (edge_<name>) and joins core_service to it; the tenant declares it external.
+edge_links:
+  - {name: authelia-smtp, subnet: 172.16.200.16/28, core_service: authelia, tenant: commsgun, provides: smtp, address: 172.16.200.26}
