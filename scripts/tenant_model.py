@@ -568,14 +568,18 @@ def secret_keys(root: Path, vars: dict) -> set[str]:
 
 def bump_matrix(vars: dict, root: Path) -> list[dict]:
     """The bump workflow's matrix: each tenant's source repository and, in manifest order, its images' pin variables and
-    repositories. These values reach a shell and the GitHub API, so each is checked by tenant before the model is built."""
+    repositories. A tenant with none of them is not bumped; these values reach a shell and the GitHub API."""
     defs = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]
-    shapes = {"source": "<owner>/<repo> on GitHub", "image_repository": "ghcr.io/<owner>/<name>, without tag or digest"}
+    shapes = {"source": "<owner>/<repo> on GitHub", "image_repository": "<registry host>/<path>, without tag or digest"}
+    skipped = set()
     for e in vars.get("edge_tenants") or []:
         if not isinstance(e, Mapping) or not isinstance(e.get("name"), str) or not isinstance(e.get("images"), Mapping):
             continue  # build() refuses the entry
         fields = [("source", e.get("source"), "source")] + [
             (f"images.{k}.repository", i.get("repository"), "image_repository") for k, i in e["images"].items() if isinstance(i, Mapping)]
+        if all(value is None for _, value, _ in fields):
+            skipped.add(e["name"])
+            continue
         for field, value, shape in fields:
             if value is None:
                 raise TenantError(e["name"], f"{field} is missing")
@@ -584,6 +588,8 @@ def bump_matrix(vars: dict, root: Path) -> list[dict]:
     build(vars, root)
     matrix = []
     for e in vars["edge_tenants"]:
+        if e["name"] in skipped:
+            continue
         images = []
         for key, image in yaml.safe_load((Path(root) / e["manifest"]).read_text())["images"].items():
             repository = e["images"][key]["repository"]

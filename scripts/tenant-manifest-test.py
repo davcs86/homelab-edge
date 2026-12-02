@@ -707,6 +707,12 @@ class BumpMatrix(FixtureModel):
         m = build_with(registry_edit=reorder, model=tenant_model.bump_matrix)
         self.assertEqual([i["name"] for i in m[0]["images"]], ["api", "ui"])
 
+    def test_bump_matrix_skips_a_tenant_with_neither_source_nor_repository(self):
+        def opt_out(v):
+            del v["edge_tenants"][1]["source"], v["edge_tenants"][1]["images"]["app"]["repository"]
+        m = build_with(registry_edit=opt_out, model=tenant_model.bump_matrix)
+        self.assertEqual([t["tenant"] for t in m], ["ok", "ok-files"])
+
     def test_bump_matrix_refuses_a_tenant_without_source_or_repository(self):
         def drop(index, *path):
             def edit(v):
@@ -716,7 +722,8 @@ class BumpMatrix(FixtureModel):
                 del d[path[-1]]
             return edit
         for index, path, message in ((1, ("source",), "^ok-mcp: source is missing"),
-                                     (0, ("images", "ui", "repository"), "^ok: images.ui.repository is missing")):
+                                     (0, ("images", "ui", "repository"), "^ok: images.ui.repository is missing"),
+                                     (0, ("source",), "^ok: source is missing")):
             with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, message):
                 build_with(registry_edit=drop(index, *path), model=tenant_model.bump_matrix)
         build_with(registry_edit=drop(1, "source"))  # the deploy does not read them
@@ -724,11 +731,13 @@ class BumpMatrix(FixtureModel):
     def test_bump_matrix_refuses_a_source_or_repository_of_another_shape(self):
         sources = ("example/ok x", "example/..", "example/.", "../ok", "example", "example/ok/more", "-example/ok",
                    "https://github.com/example/ok", "github.com/example/ok", "example/ok;id", "example/$(id)",
-                   "example/ok`id`", "example/ok\n", "example/ok@v1", "")
+                   "example/ok`id`", "example/ok\n", "example/ok@v1", "", "example/ok.git", "example/ok.GIT",
+                   "exa--mple/ok", "example-/ok", "e" * 40 + "/ok", "example/" + "o" * 101, "exa_mple/ok")
         repositories = ("ghcr.io/example/ok-ui:1.0", "ghcr.io/example/ok-ui@sha256:" + "2" * 64, "https://ghcr.io/example/ok-ui",
                         "ghcr.io/example/ok ui", "ghcr.io/example/../ok-ui", "ghcr.io/example/..", "ghcr.io/Example/ok-ui",
-                        "ghcr.io/example/ok-ui;id", "ghcr.io/example/$(id)", "ghcr.io/example/ok-ui\n", "docker.io/example/ok-ui",
-                        "ghcr.io/ok-ui", "ghcr.io/example/ok/ui", "")
+                        "ghcr.io/example/ok-ui;id", "ghcr.io/example/$(id)", "ghcr.io/example/ok-ui\n", "GHCR.io/example/ok-ui",
+                        "ghcr.io", "ghcr.io/", "example/ok-ui", "ok-ui", "ghcr.io:443/example/ok-ui", "-ghcr.io/example/ok-ui",
+                        "ghcr..io/example/ok-ui", "ghcr.io//ok-ui", "ghcr.io/example/ok-ui/", "ghcr.io/example/ok_-ui", "")
         cases = [("source", s, lambda v, s=s: v["edge_tenants"][1].update(source=s), "ok-mcp") for s in sources]
         cases += [("images.ui.repository", r, lambda v, r=r: v["edge_tenants"][0]["images"]["ui"].update(repository=r), "ok")
                   for r in repositories]
@@ -738,6 +747,15 @@ class BumpMatrix(FixtureModel):
                     build_with(registry_edit=edit, model=tenant_model.bump_matrix)
                 with self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.[01]\\.{re.escape(field)}: "):
                     build_with(registry_edit=edit)
+
+    def test_bump_matrix_accepts_any_registry_host_the_manifest_does(self):
+        repository = "registry.example.com/team/sub/ok-ui"
+        def elsewhere(v):
+            v["edge_tenants"][0]["images"]["ui"]["repository"] = repository
+            v["ok_ui_image"] = f"{repository}@sha256:" + "2" * 64
+        m = build_with(manifest_edit=lambda m: m["images"]["ui"].update(repository=repository), registry_edit=elsewhere,
+                       model=tenant_model.bump_matrix)
+        self.assertEqual(m[0]["images"][1], {"name": "ui", "pin": "ok_ui_image", "repository": repository})
 
     def test_bump_matrix_refuses_a_repository_that_is_not_the_manifests(self):
         def other(v):
