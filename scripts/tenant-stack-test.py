@@ -305,6 +305,44 @@ class Template(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class LdapTemplate(unittest.TestCase):
+    """The LDAP fixture tenant: its API alone on the directory link, with the five values and the CA file."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.model = tenant_model.build(mt.LDAP_VARS, FIXTURES)
+        cls.t = tenant_of(cls.model, "ok-ldap")
+        cls.rendered = tenant_model.render(cls.t, mt.LDAP_SECRETS, mt.LDAP_VARS)
+        text, _ = snapshot.environments({})
+        cls.files = snapshot.tenant_files(text, {"authelia_public_hostname": AUTH, "ansible_managed": "t"}, cls.t, cls.rendered)
+        cls.compose = yaml.safe_load(cls.files["compose.yml"])
+
+    def test_only_the_api_joins_the_link_without_a_fixed_address(self):
+        api, ui = self.compose["services"]["ok-ldap-api"], self.compose["services"]["ok-ldap-ui"]
+        self.assertEqual(api["networks"], {"ok-ldap": {"gw_priority": 1}, "ok-ldap-dir": {}})
+        self.assertEqual(ui["networks"], ["ok-ldap"])
+        self.assertEqual(self.compose["networks"]["ok-ldap-dir"], {"external": True, "name": "edge_ok-ldap-dir"})
+        self.assertEqual(api["volumes"], ["./files/api/ldap-ca.pem:/etc/ssl/ldap-ca.pem:ro"])
+        self.assertNotIn("volumes", ui)
+
+    def test_the_env_file_carries_the_five_values(self):
+        env = snapshot.parse_dotenv(self.files["ok-ldap-api.env"])
+        self.assertEqual({k: v for k, v in env.items() if k.startswith("LDAP_")}, mt.LDAP_ENV)
+        self.assertFalse([k for k in snapshot.parse_dotenv(self.files["ok-ldap-ui.env"]) if k.startswith("LDAP_")])
+
+    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
+    def test_compose_config_accepts_it_and_the_values_survive(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            write_files(d, {"ok-ldap": self.files})
+            r = run("docker", "compose", "-f", str(d / "ok-ldap/compose.yml"), "config", "--format", "json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            services = json.loads(r.stdout)["services"]
+            self.assertEqual({k: v for k, v in services["ok-ldap-api"]["environment"].items() if k.startswith("LDAP_")}, mt.LDAP_ENV)
+        finally:
+            shutil.rmtree(d)
+
+
 class RoleTasks(unittest.TestCase):
     """The task file read as data: secret handling, the restart shape and the hash command."""
 

@@ -69,7 +69,7 @@
     "link": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "subnet", "core_service", "tenant", "provides", "address"],
+      "required": ["name", "subnet", "core_service", "tenant"],
       "properties": {
         "name": {"$ref": "#/$defs/tenant_name"},
         "subnet": {"$ref": "#/$defs/subnet"},
@@ -77,7 +77,10 @@
         "tenant": {"$ref": "#/$defs/tenant_name"},
         "provides": {"$ref": "#/$defs/key"},
         "address": {"type": "string", "format": "ipv4"}
-      }
+      },
+      "if": {"properties": {"core_service": {"const": "lldap"}}},
+      "then": {"not": {"anyOf": [{"required": ["provides"]}, {"required": ["address"]}]}},
+      "else": {"required": ["provides", "address"]}
     }
   }
 }

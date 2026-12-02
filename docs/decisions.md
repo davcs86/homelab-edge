@@ -71,7 +71,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     writer is what makes self-service reset possible (Authelia's file backend would rewrite a file rendered from SOPS). The
     cost, accepted: no git audit trail for people, and no rebuild of people without a backup. The repo declares only the group
     names Authelia's rules use, the role groups manifests list, and an `sso-sub` attribute; a deploy ensures they exist
-    and never touches people or memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27). Login requires lldap
+    and never touches people or memberships, except Authelia's bind account, which it creates and owns (owner, 2026-11-27), and the LDAP tenants' read-only accounts (Task 9). Login requires lldap
     group `sso_people`, and offboarding removes it, since lldap cannot disable a user; the filter also keeps lldap's `admin`
     and Authelia's bind account off the portal. lldap's `key_seed` never rotates.
   - Reset links last 1 h, to absorb Resend's rate limiting. Emails come from `auth@<domain>` (commsgun app `authelia`, 5 a
@@ -88,6 +88,22 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     (option A, SSO spec § 4.8; Known traps, "SSO P1").
   - Authelia's, lldap's and commsgun's databases are in the twice-daily edge backup; the storage encryption key is in SOPS. A
     deploy runs the backup before an Authelia or lldap digest change, because both migrate their storage on start.
+- **Tenants sign in through the directory over verified LDAPS** (Task 9, 2026-12-02; owner decisions). A manifest's
+  `ldap: true` gives the tenant's service `api` the tenant kit's five values (`LDAP_URL=ldaps://lldap:6360`,
+  `LDAP_BASE_DN`, `LDAP_BIND_DN` of `svc-<tenant>`, `LDAP_BIND_PASSWORD`, `LDAP_CA_FILE`) and a network to lldap, an
+  `edge_links` entry with `core_service: lldap` that only lldap and that `api` join. Verified LDAPS for tenants; Authelia
+  stays on plain LDAP on its own network. The account is in `lldap_strict_readonly` only and can read every person and
+  group (accepted); sessions of a person removed from the directory last until their next sign-in attempt (accepted).
+  The account is the deploy's only when its email is the marker `svc-<tenant>@ldap.invalid`: a person or a hand-made user
+  holding the name is refused, never adopted, and an unmarked `svc-` user is never deleted. LDAPS is on only while a
+  tenant asks, so an edge without one renders what it did before. The certificate is a `tls_set` of its own (a
+  dedicated CA: no other CA's certificate is trusted for the directory), for the name `lldap`, the Compose service name
+  Docker resolves on every network lldap joins. **Ports 3890 and 17170 stay reachable from that `api` on its link**
+  (decision, 2026-12-02, pending the owner's review): lldap binds LDAP and LDAPS to one address and Docker networks have
+  no per-port rule, so keeping them off needs host packet filtering or a TLS-passthrough proxy (a new image), and
+  neither port gives the API anything LDAPS does not (it can bind as anyone whose password it holds either way; its
+  account reads the same over HTTP; no third container is on the link to see plaintext). `sso-stack-test.py` pins the
+  fact, so blocking them later flips that assertion on purpose. Runbook: `docs/runbooks/sso.md` § 9.10.
 - **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
   the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
   tenant (`docker compose -p <directory name> down`, never `-v`), then removes the directory, whose
@@ -267,6 +283,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     path; the owner accepted that, and those lines age out (720 h). No log shipper exists on the edge; any future one must scrub `/invite/*` and
     `/reset/*`, since the app's rule is that those tokens never reach OTEL.
   - The two image pins move together: `bump-tenants` proposes a pair only when both images carry the same revision label.
+- **Python 3.13's default TLS context refuses the edge's `tls_set` CAs.** `init_secrets.tls_set_pki` makes the CA with
+  `openssl req -x509`, which adds no keyUsage, and `ssl.create_default_context` sets `VERIFY_X509_STRICT` since 3.13
+  ("CA cert does not include key usage extension"). OpenSSL's `verify` and Go's `crypto/x509` (Authelia, the tenant
+  kit) accept them, so the deploy is unaffected; a Python client clears that flag (`scripts/sso-stack-test.py`, Task 9).
+  Adding keyUsage to the generator would change only sets created after it.
 - **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28
     reads no other name, and without it every template stays literal and `validate-config` fails. So `configuration.yml` holds

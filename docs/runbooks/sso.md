@@ -22,7 +22,8 @@ xstockstrat deployments never use SSO (`AUTH_MODE=local`).
 | Second factor (passkey / TOTP) | Authelia SQLite | the person | Any TOTP app (e.g. Authy) works. Another device needs an existing one; losing every device needs an admin. |
 | App access | the person's groups | platform admin | One group per app; a person holds any number. |
 | App account, role, link to the `sub` | each app's database | each app's admin | Never in Authelia. xstockstrat roles: `manage-users.py update-roles`. |
-| Role, in a tenant whose manifest lists `roles` | the person's lldap groups `<tenant>-<role>` | platform admin, in lldap's UI | The deploy creates the groups; the app reads them from the `groups` claim. |
+| Role, in a tenant whose manifest lists `roles` | the person's lldap groups `<tenant>-<role>` | platform admin, in lldap's UI | The deploy creates the groups; the app reads them from the `groups` claim, or, with `ldap: true`, from the person's `memberOf` (§ 9.10). |
+| Directory account of a tenant with `ldap: true` | lldap user `svc-<tenant>`, its password in SOPS | the deploy | Read-only (`lldap_strict_readonly` only); the tenant's API binds as it over LDAPS (§ 9.10). Not a person: never in `sso_people`. |
 
 | Group | Opens |
 |---|---|
@@ -239,6 +240,8 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
    of those groups, and sets its password from SOPS (`authelia_ldap_bind_password`) with `lldap_set_password`: the
    password in that exec's environment, the admin side as the script's session token, which it then revokes by logging out
    (Docker's exec events record argv, not env). The logout ends every lldap UI session of `admin` open at that moment.
+   It also ensures each LDAP tenant's directory account and its access group (§ 9.10), and deletes an account no tenant
+   asks for any more.
 5. `edge-sso-sync reconcile`: `storage migrate up`, an export, then for each `sso_people` member (usernames case-insensitive):
    a `sub` only in Authelia is copied to lldap (`copied_to_lldap`), one only in lldap is added to Authelia
    (`added_to_authelia`), equal ones are left (`unchanged` counts the `sso_people` members nothing was done for). Two different values, an lldap value that is not a
@@ -246,8 +249,11 @@ In `roles/stack/tasks/main.yml` order, all before "Start the stack" unless noted
 6. "Start the stack" starts Authelia if it is not running.
 7. Authelia restarts when `configuration.yml` differs from the last applied one (portal sessions end, § 8); then the deploy
    checks `/api/health` and the discovery issuer through Caddy on `auth.public.<domain>`.
+8. With a tenant that sets `ldap: true`: before step 1, a missing directory key stops the deploy naming the tenants and
+   the key; lldap starts in step 3 with LDAPS and that tenant's link, and restarts after step 6 when its LDAPS pair differs
+   from the last applied one (§ 9.10).
 
-It never creates, changes or deletes any other person or membership, never deletes a group, attribute or identifier,
+Beyond the directory accounts (§ 9.10), it never creates, changes or deletes any other user or membership, never deletes a group, attribute or identifier,
 and the reconcile ignores users outside `sso_people`. lldap treats group names that differ only in case as one group,
 and so does the ensure: a group made by hand as `OK-Admin` counts as `ok-admin`, keeps its name and is not created
 again. A role dropped from a manifest leaves its group and its members in
@@ -269,7 +275,7 @@ it in lldap by mistake, so correct or clear that person's `sso-sub`.
 
 ### 9.6 The bind account
 
-`authelia` is the one user the deploy owns. Never add it to `sso_people` or an app group (the ensure refuses to continue) and
+`authelia` is a user the deploy owns (the other ones are the directory accounts, § 9.10). Never add it to `sso_people` or an app group (the ensure refuses to continue) and
 never set its password in lldap's UI (each deploy sets it back from SOPS).
 
 ### 9.7 Consent
@@ -305,3 +311,42 @@ logins fail. In P1 no app holds a secret yet.
    commsgun reads `authelia_client_secret_commsgun` from the deploy (`OIDC_CLIENT_SECRET` in its `commsgun-ui.env`; the env-file
    change recreates the UI); happybabytracker likewise reads `authelia_client_secret_happybabytracker` from the deploy
    (`OIDC_CLIENT_SECRET` in its `happybabytracker-ui.env`; the env-file change recreates the UI).
+
+### 9.10 Directory accounts (tenants with `ldap: true`)
+
+A tenant whose manifest sets `ldap: true` signs people in by binding to lldap as them, over LDAPS (the tenant kit's
+`ldap` source). What it needs from the platform, and what the deploy gives it:
+
+- **Its API on a link.** The registry entry's `edge_links` item `{name, subnet, core_service: lldap, tenant}` is a
+  network that only lldap and the tenant's service `api` join; the deploy refuses `ldap: true` without one. Authelia keeps
+  its own plain LDAP on the `authelia` network, which no tenant joins.
+- **Five values on `api`, and on no other service:** `LDAP_URL=ldaps://lldap:6360`, `LDAP_BASE_DN` (`lldap_base_dn`),
+  `LDAP_BIND_DN=uid=svc-<tenant>,ou=people,<base DN>`, `LDAP_BIND_PASSWORD` (SOPS `lldap_bind_password_<tenant>`, with
+  `-` as `_`) and `LDAP_CA_FILE=/etc/ssl/ldap-ca.pem`, the CA certificate mounted read-only. A manifest may not set any of
+  the five itself.
+- **Its account.** `edge-sso-sync ensure` creates `svc-<tenant>` with email `svc-<tenant>@ldap.invalid` (the marker that
+  makes it the deploy's), in `lldap_strict_readonly` only, sets its password from SOPS on every deploy, and creates the
+  tenant's own group if it has no OIDC client. The account can read every person and every group in the directory, not
+  only this tenant's (accepted, owner, 2026-12-02); it sees no password and can change nothing. It is not in
+  `sso_people`, so it never logs in at the portal.
+- **Refusals (exit 2, nothing written).** An lldap user already named `svc-<tenant>` without the marker email (a person,
+  or an account made by hand) is never adopted: rename or remove that user in lldap's UI, then deploy. A directory
+  account in any group besides `lldap_strict_readonly` is refused too: remove the membership. So never add a `svc-` account
+  to a group.
+- **Ports.** On its link the API can also reach lldap's plain LDAP (3890) and its web UI and API (17170): lldap listens
+  for LDAP and LDAPS on one address, and Docker networks have no per-port rule. Neither gives the API anything LDAPS
+  does not (decisions.md, "Tenants sign in through the directory over verified LDAPS"). Nothing is published.
+- **Rotation.** Change `lldap_bind_password_<tenant>` in SOPS (or `sops unset` it and run **init-secrets**
+  `fill_missing`) and deploy: the ensure sets the new password, then the tenant role rewrites the API's env file and
+  Compose recreates it. Directory sign-ins answer "unavailable" in between.
+- **Removal.** When a tenant drops `ldap: true` or leaves the registry, the next deploy deletes `svc-<tenant>` (only
+  with the marker email). Sessions and tokens a person already holds in the tenant last until their next sign-in attempt
+  (accepted, owner; the kit's README).
+- **The certificate.** `lldap_ldaps_{ca,server}_{crt,key}` in SOPS: an ECDSA P-256 CA valid 10 years and a server
+  certificate valid 3 years for `lldap`, created whole by **init-secrets** `fill_missing` once a tenant sets `ldap: true`
+  (the same generator and rules as commsgun's SMTP set, `docs/runbooks/commsgun.md` § 10). The CA key stays in SOPS only,
+  for reissuing. LDAPS is on only while a tenant sets `ldap: true`; the deploy writes the pair to
+  `/opt/edge/lldap/ldaps/` and restarts lldap when it changes (lldap reads it only at start). Read the expiry dates with
+  `sops decrypt --extract '["lldap_ldaps_server_crt"]' instance/secrets/edge.sops.yaml | openssl x509 -noout -enddate` (and
+  `…_ca_crt`). No probe alerts on it. To renew: on a branch, `sops unset` the four keys, run **init-secrets**
+  `fill_missing` on it, merge and deploy; lldap and each LDAP tenant's API restart on the new files.

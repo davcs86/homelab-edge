@@ -19,11 +19,13 @@ CORE_HAND_KEYS = [f"app_gate_xstockstrat_{env}_public_key" for env in ("staging"
 # Sets that are created whole, never completed: the TLS CA of the database host, and the certs the pull direction adds.
 DB_TLS_KEYS = [f"db_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 PGBACKREST_DB_KEYS = ["pgbackrest_db_server_crt", "pgbackrest_db_server_key", "pgbackrest_edge_client_crt", "pgbackrest_edge_client_key"]
+# The directory's LDAPS set (tenant_model.LDAPS_SET): reserved always, generated whole only while a tenant sets `ldap: true`.
+LDAPS_KEYS = [f"lldap_ldaps_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
 
 
 def core_keys() -> dict[str, str]:
     """Each core key and the set it belongs to; a client secret's `_pbkdf2` half included."""
     sets = {"CORE_GENERATED": CORE_GENERATED_KEYS, "CORE_OIDC_CLIENT_KEYS": CORE_OIDC_CLIENT_KEYS + [f"{k}_pbkdf2" for k in CORE_OIDC_CLIENT_KEYS],
             "OPERATOR_KEYS": OPERATOR_KEYS, "PKI_KEYS": PKI_KEYS, "CORE_HAND_KEYS": CORE_HAND_KEYS, "DB_TLS_KEYS": DB_TLS_KEYS,
-            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS}
+            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS, "LDAPS_KEYS": LDAPS_KEYS}
     return {key: name for name, keys in sets.items() for key in keys}

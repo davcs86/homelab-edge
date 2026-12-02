@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
 import secret_keys  # noqa: E402
@@ -78,13 +80,23 @@ class Extraction(unittest.TestCase):
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
                     "authelia_public_hostname: auth.public.example.com\nheadscale_hostname: hs.example.com\n"
                     "status_private_hostname: status.private.example.com\nntfy_private_hostname: ntfy.private.example.com\n"
-                    "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nauthelia_oidc_clients: []\nsso_groups: []\n")
+                    "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
+                    "lldap_base_dn: dc=example,dc=test\nauthelia_ldap_bind_user: authelia\n")
         d = tree({f"{VARS}/platform.yml": platform,
                   str(instance.registry_file(Path())): (fixtures / "registry.yml").read_text(),
                   **{f"{n}/manifest.yml": (fixtures / n / "manifest.yml").read_text() for n in ("ok", "ok-mcp", "ok-files")}})
         used = secret_keys.used_keys(d, d)
         self.assertIn("ok_internal_api_token", used)
         self.assertTrue({"ok_admin_login", "authelia_client_secret_ok_pbkdf2", "ok_files_smtp_tls_ca_crt"} <= used)
+        self.assertFalse({k for k in used if k.startswith("lldap_")})  # the directory's keys only with an LDAP tenant
+        ldap = yaml.safe_load((fixtures / "registry-ldap.yml").read_text())
+        reg = yaml.safe_load((fixtures / "registry.yml").read_text())
+        reg = {**reg, **ldap, **{k: reg[k] + ldap[k] for k in ("edge_tenants", "edge_links")}}
+        (d / instance.registry_file(Path())).write_text(yaml.safe_dump(reg))
+        (d / "ok-ldap").mkdir()
+        (d / "ok-ldap/manifest.yml").write_text((fixtures / "ok-ldap/manifest.yml").read_text())
+        self.assertTrue({"lldap_bind_password_ok_ldap", "lldap_ldaps_ca_crt", "lldap_ldaps_server_crt", "lldap_ldaps_server_key"}
+                        <= secret_keys.used_keys(d, d))
 
     def test_other_file_types_are_ignored(self):
         d = tree({"roles/a/README.md": "edge_secrets.documented_only", "roles/a/tasks/main.yml": "x: 1\n"})

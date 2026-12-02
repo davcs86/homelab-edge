@@ -45,6 +45,7 @@ READ_ONLY = {
     (R("stack"), "Staging VM node, as headscale knows it"): "headscale nodes list",
     (R("stack"), "Images of the existing SSO containers"): "docker ps and docker inspect",
     (R("stack"), "Authelia configuration, on disk and as applied"): "cat and sha256sum",
+    (R("stack"), "LDAPS certificate, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "Does the running Caddy read the Caddyfile on disk?"): "sha256sum inside and outside the container",
     (R("stack"), "Headscale users"): "headscale users list",
     (R("stack"), "Probe the certificates"): "tls-check.py: TLS handshakes only",

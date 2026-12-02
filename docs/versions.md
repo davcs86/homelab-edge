@@ -25,6 +25,7 @@ Pins live in three files, each line read by its exact shape (EDGE-01): `versions
 | ansible-core | 2.22.0 | released 2026-11-02, newest ≥ 2 weeks |
 | jsonschema (controller, `requirements.txt`) | 4.26.0 | released 2026-01-07, the newest release; validates tenant manifests and the registry against `schemas/*.schema.json` (Draft 2020-12) in `scripts/tenant_model.py`. Its other dependencies (`attrs`, `rpds-py`, `jsonschema-specifications`) are left to pip, like ansible-core's |
 | referencing (controller, `requirements.txt`) | 0.37.0 | released 2025-10-13, the newest release, and what jsonschema 4.26.0 resolves `$ref` with; `scripts/tenant_model.py` imports it to refuse a declared schema whose `$ref` does not resolve |
+| ldap3 (tests only, `requirements.txt`) | 2.9.1 | released 2021-07-18, the newest release (PyPI, checked 2026-12-02); the LDAP client with which `scripts/sso-stack-test.py` binds to the pinned lldap over verified LDAPS as a tenant's account (Task 9). Its one dependency, `pyasn1`, is left to pip |
 | collections | general 13.4.0, docker 5.3.0, posix 2.2.2, sops 2.4.0, crypto 3.4.0 | newest ≥ 2 weeks |
 | sops | 3.13.3 | SSH-key age recipients need ≥ 3.10 |
 | age (on edge) | Ubuntu archive 1.2.1 | supports ssh-ed25519 recipients |

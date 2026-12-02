@@ -653,5 +653,302 @@ class HardenedStart(unittest.TestCase):
         print("reconcile case 3: mismatch refused with exit 2, both stores unchanged", file=sys.stderr)
 
 
+
+# ---------- Task 9: the directory's LDAPS for a tenant with `ldap: true` (the fixture ok-ldap beside the real tenants) ----------
+LV = tenant_test_vars.with_fixtures_beside_real(cfg.load_vars(), tenant_test_vars.LDAP_FIXTURE_REGISTRY)
+LM = LV["edge_tenant_model"]
+OK_LDAP = next(t for t in LM["tenants"] if t["name"] == "ok-ldap")
+[DIR_LINK] = [lk for lk in LM["links"] if lk["core_service"] == "lldap"]
+[ACCOUNT] = LM["ldap_accounts"]
+LDAPS_PROJECT = "sso-ldaps-test"
+STANDIN = cfg.V["lldap_image"]  # the tenant's API as a container that only sleeps, on the rendered tenant compose file
+
+
+def ldap3():
+    import warnings
+    with warnings.catch_warnings():  # its pyasn1 imports warn at import time
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import ldap3 as module  # requirements.txt, tests only
+    import ldap3.core.tls as tls
+    if not getattr(tls.create_default_context, "lenient", False):
+        strict = tls.create_default_context
+
+        # Python 3.13's default context wants keyUsage on a CA, which the tls_set CAs (openssl req -x509) lack; the kit's
+        # client (Go) and OpenSSL verify them without it.
+        def lenient(*args, **kwargs):
+            ctx = strict(*args, **kwargs)
+            ctx.verify_flags &= ~__import__("ssl").VERIFY_X509_STRICT
+            return ctx
+        lenient.lenient = True
+        tls.create_default_context = lenient
+    return module
+
+
+@unittest.skipUnless(REQUIRE or docker_ready(), "docker is required")
+class TestBindAccountCannotWrite(unittest.TestCase):
+    """The core's lldap rendered with LDAPS on, its link to the fixture tenant ok-ldap, `sso_sync.py ensure` with that tenant's
+    account; the tenant rendered by the model, its API a stand-in on the link. Plan Task 9's TestBindAccountCannotWrite."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp())
+        cls.dir.chmod(0o750)
+        s = stack_test_secrets()
+        s[ACCOUNT["key"]] = "-" + secrets.token_urlsafe(36)
+        s |= init_secrets.tls_set_pki("lldap_ldaps", LM["ldaps"]["host"])
+        cls.secrets = s
+        (cls.dir / "lldap").mkdir(mode=0o750)
+        (cls.dir / "lldap/lldap.env").write_text(cfg.render_env(cfg.LLDAP_ENV_TASK, s))
+        (cls.dir / "lldap/lldap.env").chmod(0o600)
+        cls.write_pair(s["lldap_ldaps_server_crt"], s["lldap_ldaps_server_key"])
+        core = yaml.safe_load(cfg.ENV.from_string(cfg.COMPOSE_TEXT).render(**LV, ansible_managed="t"))
+        # The link keeps its Docker name edge_<link>, which the tenant's compose file names as external.
+        nets = {"authelia": core["networks"]["authelia"], DIR_LINK["name"]: {**core["networks"][DIR_LINK["name"]], "name": DIR_LINK["network"]}}
+        mini = {"name": LDAPS_PROJECT, "services": {"lldap": core["services"]["lldap"]}, "networks": nets, "volumes": {"lldap-data": None}}
+        (cls.dir / "compose.yml").write_text(yaml.safe_dump(mini))
+        cls.compose("down", "-v", check=False)
+        cls.compose("create", "--no-recreate", "lldap")
+        data = cls.docker("volume", "inspect", "--format", "{{.Mountpoint}}", f"{LDAPS_PROJECT}_lldap-data").stdout.strip()
+        subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True)
+        cls.up = cls.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap", check=False)
+        cls.ensure_out = cls.ensure({ACCOUNT["name"]: s[ACCOUNT["key"]]}) if cls.up.returncode == 0 else None
+        cls.person_pw = cls.add_person("t9person", ["ok-ldap", "ok-ldap-member"]) if cls.up.returncode == 0 else None
+        cls.write_tenant()
+
+    @classmethod
+    def write_pair(cls, crt, key):
+        d = cls.dir / "lldap/ldaps"
+        d.mkdir(mode=0o700, exist_ok=True)
+        for name, text, mode in (("cert.pem", crt, "0444"), ("key.pem", key, "0400")):
+            (d / name).unlink(missing_ok=True)
+            (d / name).write_text(text)
+            subprocess.run(["sudo", "-n", "chown", "10001:10001", str(d / name)], check=True)
+            subprocess.run(["sudo", "-n", "chmod", mode, str(d / name)], check=True)
+        subprocess.run(["sudo", "-n", "chown", "10001:10001", str(d)], check=True)
+
+    @classmethod
+    def write_tenant(cls):
+        """roles/tenant's files for ok-ldap; the only test change: each service runs the stand-in, sleeping."""
+        cls.tdir = cls.dir / "tenant"
+        cls.tdir.mkdir(mode=0o750)
+        text, _ = snapshot.environments({})
+        rendered = tenant_model.render(OK_LDAP, cls.secrets | {"ok_ldap_internal_api_token": "t" * 40}, LV)
+        files = snapshot.tenant_files(text, {"authelia_public_hostname": LV["authelia_public_hostname"], "ansible_managed": "t"},
+                                      OK_LDAP, rendered)
+        compose = yaml.safe_load(files.pop("compose.yml"))
+        for svc in compose["services"].values():
+            svc |= {"image": STANDIN, "entrypoint": ["sleep", "infinity"]}
+        (cls.tdir / "compose.yml").write_text(yaml.safe_dump(compose))
+        for name, content in files.items():
+            HardenedStart.write_owner_only(cls.tdir / name, content)
+        cls.api_env = snapshot.parse_dotenv(files["ok-ldap-api.env"])
+        for f in rendered["files"]:
+            (cls.tdir / f["path"]).parent.mkdir(parents=True, exist_ok=True)
+            (cls.tdir / f["path"]).write_text(f["content"])
+            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.tdir / f["path"])], check=True)
+        cls.tenant_up = cls.tcompose("up", "-d", check=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tcompose("down", check=False)
+        cls.compose("down", "-v", check=False)
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    @classmethod
+    def compose(cls, *args, check=True):
+        return subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), *args],
+                              capture_output=True, text=True, check=check, timeout=300)
+
+    @classmethod
+    def tcompose(cls, *args, check=True):
+        return subprocess.run(["docker", "compose", "-f", str(cls.tdir / "compose.yml"), *args],
+                              capture_output=True, text=True, check=check, timeout=300)
+
+    @staticmethod
+    def docker(*args):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=60)
+
+    @classmethod
+    def ensure(cls, accounts):
+        """The deploy's call, argv and stdin rendered from roles/stack/tasks/main.yml with the fixture model."""
+        t = cfg.find_task(cfg.TASKS, cfg.SYNC["ensure"][0])["ansible.builtin.command"]
+        argv = cfg.ENV.compile_expression(t["argv"].strip()[2:-2])(**{**LV, "edge_root": str(cls.dir)})
+        argv[1] = str(ROOT / "scripts/sso_sync.py")
+        argv[argv.index("--lldap-url") + 1] = LLDAP_URL
+        argv[argv.index("--compose") + 1] = str(cls.dir / "compose.yml")
+        stdin = json.loads(cfg.ENV.from_string(t["stdin"]).render(**LV, edge_secrets=cls.secrets))
+        stdin["ldap_accounts"] = accounts
+        return subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, input=json.dumps(stdin), timeout=600)
+
+    @classmethod
+    def lldap(cls):
+        return sso_sync.Lldap(LLDAP_URL, cls.secrets["lldap_admin_password"])
+
+    @classmethod
+    def add_person(cls, uid, groups):
+        ld = cls.lldap()
+        ld.gql("mutation($u: CreateUserInput!) { createUser(user: $u) { id } }", {"u": {"id": uid, "email": f"{uid}@example.test"}})
+        ids = {g["displayName"]: g["id"] for g in ld.state()["groups"]}
+        for g in groups:
+            ld.gql("mutation($u: String!, $g: Int!) { addUserToGroup(userId: $u, groupId: $g) { ok } }", {"u": uid, "g": ids[g]})
+        ld.logout()
+        password = "-" + secrets.token_urlsafe(24)
+        ld = cls.lldap()
+        subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap",
+                        "/app/lldap_set_password", "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", uid],
+                       env={**os.environ, "LLDAP_USER_PASSWORD": password}, capture_output=True, check=True, timeout=60)
+        ld.logout()
+        return password
+
+    def setUp(self):
+        self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr + self.compose("logs", "--no-color", check=False).stdout)
+        self.assertEqual(self.ensure_out.returncode, 0, self.ensure_out.stderr)
+        self.assertEqual(self.tenant_up.returncode, 0, self.tenant_up.stderr)
+
+    def address(self, network):
+        cid = self.compose("ps", "-q", "lldap").stdout.strip()
+        return json.loads(self.docker("inspect", cid).stdout)[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
+
+    def ldaps(self, ca_pem=None):
+        """A verified LDAPS server: lldap's address on the link, its certificate checked for the name in LDAP_URL."""
+        l3 = ldap3()
+        ca = self.dir / "client-ca.pem"
+        ca.write_text(ca_pem or self.secrets["lldap_ldaps_ca_crt"])
+        host = urllib.parse.urlsplit(self.api_env["LDAP_URL"]).hostname
+        tls = l3.Tls(validate=__import__("ssl").CERT_REQUIRED, ca_certs_file=str(ca), valid_names=[host])
+        return l3.Server(self.address(DIR_LINK["network"]), port=urllib.parse.urlsplit(self.api_env["LDAP_URL"]).port,
+                         use_ssl=True, tls=tls, connect_timeout=5)
+
+    def bind(self, dn, password, server=None):
+        c = ldap3().Connection(server or self.ldaps(), dn, password)
+        self.addCleanup(c.unbind)
+        return c, c.bind()
+
+    def person_dn(self, uid):
+        return f"uid={uid},ou=people,{LV['lldap_base_dn']}"
+
+    def test_bind_account_cannot_write(self):
+        env = self.api_env
+        self.assertEqual((env["LDAP_URL"], env["LDAP_BIND_DN"]), ("ldaps://lldap:6360", f"uid=svc-ok-ldap,ou=people,{LV['lldap_base_dn']}"))
+        svc, ok = self.bind(env["LDAP_BIND_DN"], env["LDAP_BIND_PASSWORD"])
+        self.assertTrue(ok, svc.result)
+        base = env["LDAP_BASE_DN"]
+        svc.search(f"ou=people,{base}", "(uid=t9person)", attributes=["uid", "memberOf"])
+        self.assertEqual(sorted(str(v) for v in svc.entries[0].memberOf),
+                         [f"cn=ok-ldap,ou=groups,{base}", f"cn=ok-ldap-member,ou=groups,{base}"])
+        svc.search(f"ou=groups,{base}", f"(member={self.person_dn('t9person')})", attributes=["cn"])
+        self.assertEqual(sorted(str(e.cn) for e in svc.entries), ["ok-ldap", "ok-ldap-member"])
+        l3 = ldap3()
+        svc.modify(self.person_dn("t9person"), {"mail": [(l3.MODIFY_REPLACE, ["x@example.test"])]})
+        self.assertNotEqual(svc.result["result"], 0, svc.result)
+        try:
+            changed = svc.extend.standard.modify_password(self.person_dn("t9person"), None, "-Changed-" + secrets.token_urlsafe(8))
+        except l3.core.exceptions.LDAPException:
+            changed = False
+        self.assertFalse(changed)
+        svc.add(self.person_dn("t9mallory"), ["inetOrgPerson"], {"uid": "t9mallory", "mail": "m@example.test"})
+        self.assertNotEqual(svc.result["result"], 0, svc.result)
+        svc.delete(self.person_dn("t9person"))
+        self.assertNotEqual(svc.result["result"], 0, svc.result)
+        svc.modify(f"cn=ok-ldap-member,ou=groups,{base}", {"member": [(l3.MODIFY_ADD, [env["LDAP_BIND_DN"]])]})
+        self.assertNotEqual(svc.result["result"], 0, svc.result)
+        svc.unbind()
+        _, still = self.bind(self.person_dn("t9person"), self.person_pw)
+        self.assertTrue(still)  # the person's password was not changed
+        users = {u["id"]: u for u in self.lldap().state()["users"]}
+        self.assertEqual([g["displayName"] for g in users["svc-ok-ldap"]["groups"]], ["lldap_strict_readonly"])
+        self.assertNotIn("t9mallory", users)
+        print("\nLDAPS verified for name lldap; the account reads memberOf and members, and modify, password change, add, "
+              "delete and self-membership are refused", file=sys.stderr)
+
+    def test_the_certificate_is_verified_for_its_name_against_the_sets_ca_only(self):
+        other = init_secrets.tls_set_pki("other", "lldap")["other_ca_crt"]
+        with self.assertRaises(ldap3().core.exceptions.LDAPSocketOpenError):
+            self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"], self.ldaps(other))
+        tls = ldap3().Tls(validate=__import__("ssl").CERT_REQUIRED, ca_certs_file=str(self.dir / "client-ca.pem"), valid_names=["ldap"])
+        wrong_name = ldap3().Server(self.address(DIR_LINK["network"]), port=6360, use_ssl=True, tls=tls, connect_timeout=5)
+        with self.assertRaises(ldap3().core.exceptions.LDAPSocketOpenError):
+            self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"], wrong_name)
+
+    def api(self, script):
+        return self.tcompose("exec", "-T", "ok-ldap-api", "sh", "-c", script, check=False)
+
+    def test_from_the_api_lldap_resolves_and_its_ports_are_reachable_but_not_authelias_network(self):
+        nets = self.tcompose("ps", "-q", "ok-ldap-api").stdout.strip()
+        joined = sorted(json.loads(self.docker("inspect", nets).stdout)[0]["NetworkSettings"]["Networks"])
+        self.assertEqual(joined, sorted(["ok-ldap_ok-ldap", DIR_LINK["network"]]))
+        self.assertEqual(self.tcompose("ps", "-q", "ok-ldap-ui").returncode, 0)
+        ui = json.loads(self.docker("inspect", self.tcompose("ps", "-q", "ok-ldap-ui").stdout.strip()).stdout)[0]
+        self.assertEqual(sorted(ui["NetworkSettings"]["Networks"]), ["ok-ldap_ok-ldap"])
+        # Decision (docs/decisions.md): 3890 and 17170 stay reachable on the link; lldap cannot bind them apart from 6360.
+        for port in (6360, 3890, 17170):
+            r = self.api(f"nc -z -w 3 lldap {port}")
+            self.assertEqual(r.returncode, 0, (port, r.stdout, r.stderr))
+        r = self.api(f"nc -z -w 3 {self.address(f'{LDAPS_PROJECT}_authelia')} 3890")
+        self.assertNotEqual(r.returncode, 0, "the API reached lldap on Authelia's network")
+        self.assertNotEqual(self.api("nc -z -w 3 lldap 3891").returncode, 0)  # the control: a closed port is refused
+        # curl speaks no LDAP: past a verified handshake it fails on the protocol (not 35 or 60); another CA fails it (60).
+        r = self.api('curl -sS --max-time 5 --cacert "$LDAP_CA_FILE" https://lldap:6360/ -o /dev/null; echo "rc=$?"')
+        rc = int(r.stdout.strip().rsplit("rc=", 1)[1])
+        self.assertNotIn(rc, (6, 7, 35, 51, 60), r.stderr)
+        r = self.api('curl -sS --max-time 5 https://lldap:6360/ -o /dev/null; echo "rc=$?"')
+        self.assertEqual(int(r.stdout.strip().rsplit("rc=", 1)[1]), 60, r.stderr)
+
+    def test_authelias_plain_path_still_binds(self):
+        plain = ldap3().Server(self.address(f"{LDAPS_PROJECT}_authelia"), port=3890, connect_timeout=5)
+        c = ldap3().Connection(plain, f"uid={LV['authelia_ldap_bind_user']},ou=people,{LV['lldap_base_dn']}",
+                               self.secrets["authelia_ldap_bind_password"])
+        self.addCleanup(c.unbind)
+        self.assertTrue(c.bind(), c.result)
+
+    def test_ensure_is_idempotent_rotates_and_removes_the_account_and_never_a_person(self):
+        again = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]]})
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(json.loads(again.stdout)["created_ldap_accounts"], [])
+        old, new = self.secrets[ACCOUNT["key"]], "-" + secrets.token_urlsafe(36)
+        try:
+            rotated = self.ensure({ACCOUNT["name"]: new})
+            self.assertEqual(rotated.returncode, 0, rotated.stderr)
+            self.assertFalse(self.bind(self.api_env["LDAP_BIND_DN"], old)[1])
+            self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], new)[1])
+            gone = self.ensure({})  # the tenant stopped asking, or was retired
+            self.assertEqual(gone.returncode, 0, gone.stderr)
+            self.assertEqual(json.loads(gone.stdout)["deleted_ldap_accounts"], ["svc-ok-ldap"])
+            users = {u["id"] for u in self.lldap().state()["users"]}
+            self.assertNotIn("svc-ok-ldap", users)
+            self.assertIn("t9person", users)
+            self.assertTrue(self.bind(self.person_dn("t9person"), self.person_pw)[1])
+        finally:
+            back = self.ensure({ACCOUNT["name"]: old})
+            self.assertEqual(back.returncode, 0, back.stderr)
+        self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], old)[1])
+
+    def test_a_person_holding_the_account_name_is_refused_never_adopted(self):
+        pw = self.add_person("svc-intruder", [])
+        before = {u["id"]: u for u in self.lldap().state()["users"]}["svc-intruder"]
+        r = self.ensure({ACCOUNT["name"]: self.secrets[ACCOUNT["key"]], "svc-intruder": "-" + secrets.token_urlsafe(24)})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("svc-intruder", r.stderr)
+        self.assertEqual({u["id"]: u for u in self.lldap().state()["users"]}["svc-intruder"], before)
+        self.assertTrue(self.bind(self.person_dn("svc-intruder"), pw)[1])  # its password unchanged
+
+    def test_a_certificate_change_is_served_after_a_restart(self):
+        fresh = init_secrets.tls_set_pki("lldap_ldaps", "lldap")
+        try:
+            self.write_pair(fresh["lldap_ldaps_server_crt"], fresh["lldap_ldaps_server_key"])
+            self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"])[1])  # read once, at start
+            self.compose("restart", "lldap")
+            self.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap")
+            self.assertTrue(self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"],
+                                      self.ldaps(fresh["lldap_ldaps_ca_crt"]))[1])
+            with self.assertRaises(ldap3().core.exceptions.LDAPSocketOpenError):
+                self.bind(self.api_env["LDAP_BIND_DN"], self.api_env["LDAP_BIND_PASSWORD"])
+        finally:
+            self.write_pair(self.secrets["lldap_ldaps_server_crt"], self.secrets["lldap_ldaps_server_key"])
+            self.compose("restart", "lldap")
+            self.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap")
+
+
 if __name__ == "__main__":
     unittest.main()

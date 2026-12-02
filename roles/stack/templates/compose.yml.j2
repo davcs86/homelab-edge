@@ -95,9 +95,19 @@ services:
     read_only: true
     ports: ["127.0.0.1:{{ lldap_ui_port }}:17170"]
     env_file: [./lldap/lldap.env]
+{% if edge_tenant_model.ldaps %}
+    environment:
+      LLDAP_LDAPS_OPTIONS__ENABLED: "true"
+      LLDAP_LDAPS_OPTIONS__PORT: "{{ edge_tenant_model.ldaps.port }}"
+      LLDAP_LDAPS_OPTIONS__CERT_FILE: /ldaps/cert.pem
+      LLDAP_LDAPS_OPTIONS__KEY_FILE: /ldaps/key.pem
+{% endif %}
     volumes:
       - lldap-data:/data
-    networks: [authelia]
+{% if edge_tenant_model.ldaps %}
+      - ./lldap/ldaps:/ldaps:ro
+{% endif %}
+    networks: [authelia{% for link in edge_tenant_model.links if link.core_service == 'lldap' %}, {{ link.name }}{% endfor %}]
     mem_limit: 128m
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:17170/health"]

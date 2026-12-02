@@ -94,6 +94,8 @@ ENV.filters["b64encode"] = lambda s: base64.b64encode(s.encode()).decode()
 ENV.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
 ENV.filters["from_json"] = json.loads
 ENV.filters["to_json"] = json.dumps
+ENV.filters["zip"] = lambda a, *b: list(zip(a, *b))  # Ansible's zip and extract filters
+ENV.filters["extract"] = lambda key, container: container[key]
 CLIENT_KEYS = [c["key"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"] if "key" in c]
 
 
@@ -669,8 +671,9 @@ class DeployOrder(unittest.TestCase):
             want = {"admin_password": fake["lldap_admin_password"]}
             if cmd == "ensure":
                 want["bind_password"] = fake["authelia_ldap_bind_password"]
+                want["ldap_accounts"] = {}
                 opts |= {"--groups": V["sso_groups"] + V["edge_tenant_model"]["sso_groups"], "--bind-user": [V["authelia_ldap_bind_user"]],
-                         "--bind-email": [V["authelia_ldap_bind_email"]]}
+                         "--bind-email": [V["authelia_ldap_bind_email"]], "--ldap-prefix": ["svc-"], "--ldap-domain": ["ldap.invalid"]}
             got, key = {}, None
             for a in argv[3:]:
                 key = a if a.startswith("--") else key
@@ -678,7 +681,7 @@ class DeployOrder(unittest.TestCase):
             self.assertEqual(got, opts)
             # environment: and argv both land on sudo's command line; stdin does not.
             self.assertNotIn("environment", t)
-            self.assertEqual(json.loads(ENV.from_string(c["stdin"]).render(edge_secrets=fake)), want)
+            self.assertEqual(json.loads(ENV.from_string(c["stdin"]).render(**V, edge_secrets=fake)), want)
             self.assertIn("edge_secrets.lldap_admin_password", c["stdin"])  # EDGE-08: literal reads
             if cmd == "ensure":
                 self.assertIn("edge_secrets.authelia_ldap_bind_password", c["stdin"])
@@ -868,6 +871,109 @@ class TenantModel(unittest.TestCase):
         # edge_authelia-smtp keeps today's subnet and range: Docker reuses the network, Authelia stays attached.
         self.assertEqual(COMPOSE["networks"], {"authelia": {}, "authelia-smtp": {
             "ipam": {"config": [{"subnet": "172.16.200.16/28", "ip_range": "172.16.200.16/29"}]}}})
+
+
+# ---------- the directory's LDAPS for tenants with `ldap: true` (Task 9) ----------
+LV = tenant_test_vars.with_fixtures_beside_real(load_vars(), tenant_test_vars.LDAP_FIXTURE_REGISTRY)
+LCOMPOSE = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**LV, ansible_managed="test"))
+LDAPS_ASSERT, LDAPS_BLOCK, LDAPS_OFF = ("The LDAP tenants' secrets are in edge.sops.yaml", "LDAPS for the directory's tenants",
+                                        "No LDAPS files without an LDAP tenant")
+LDAPS_HASH, LDAPS_RESTART = "LDAPS certificate, on disk and as applied", "Restart lldap on an LDAPS certificate change"
+LDAP_PEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+
+
+def ldap_secrets(**over):
+    s = {"lldap_bind_password_ok_ldap": "b" * 48, "lldap_ldaps_ca_crt": LDAP_PEM, "lldap_ldaps_server_crt": LDAP_PEM,
+         "lldap_ldaps_server_key": "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"} | over
+    return {k: v for k, v in s.items() if v is not None}
+
+
+def ldaps_assert_failure(s):
+    t = find_task(TASKS, LDAPS_ASSERT)
+    a = t["ansible.builtin.assert"]
+    for item in ENV.compile_expression(t["loop"].strip()[2:-2])(**LV):
+        for cond in a["that"]:
+            if not ENV.compile_expression(cond)(**LV, edge_secrets=s, item=item):
+                return ENV.from_string(a["fail_msg"]).render(**LV, edge_secrets=s, item=item)
+    return None
+
+
+class DirectoryLdaps(unittest.TestCase):
+    def test_without_an_ldap_tenant_lldap_is_as_before(self):
+        self.assertIsNone(V["edge_tenant_model"]["ldaps"])
+        self.assertEqual((S["lldap"]["networks"], S["lldap"]["volumes"]), (["authelia"], ["lldap-data:/data"]))
+        self.assertNotIn("environment", S["lldap"])
+        self.assertEqual(ENV.compile_expression(find_task(TASKS, LDAPS_ASSERT)["loop"].strip()[2:-2])(**V), [])
+
+    def test_with_one_lldap_serves_ldaps_on_its_link_and_publishes_nothing_new(self):
+        ld = LCOMPOSE["services"]["lldap"]
+        self.assertEqual(ld["environment"], {"LLDAP_LDAPS_OPTIONS__ENABLED": "true", "LLDAP_LDAPS_OPTIONS__PORT": "6360",
+                                             "LLDAP_LDAPS_OPTIONS__CERT_FILE": "/ldaps/cert.pem",
+                                             "LLDAP_LDAPS_OPTIONS__KEY_FILE": "/ldaps/key.pem"})
+        self.assertEqual(ld["volumes"], ["lldap-data:/data", "./lldap/ldaps:/ldaps:ro"])
+        self.assertEqual(ld["networks"], ["authelia", "ok-ldap-dir"])
+        self.assertEqual(ld["env_file"], ["./lldap/lldap.env"])
+        self.assertEqual(ld["ports"], S["lldap"]["ports"])  # 3890 and 6360 are never published
+        self.assertEqual(LCOMPOSE["services"]["authelia"]["networks"], ["authelia", "authelia-smtp"])
+        self.assertEqual(LCOMPOSE["networks"]["ok-ldap-dir"], {"ipam": {"config": [{"subnet": "172.16.201.80/28",
+                                                                                    "ip_range": "172.16.201.80/29"}]}})
+
+    def test_the_secrets_are_checked_naming_tenant_and_key_before_anything_changes(self):
+        t = find_task(TASKS, LDAPS_ASSERT)
+        self.assertNotIn("no_log", t)  # its message names keys only, and must be seen
+        self.assertTrue(before(LDAPS_ASSERT, BLOCK_NAME) and before(LDAPS_ASSERT, LLDAP_UP_TASK))
+        self.assertIsNone(ldaps_assert_failure(ldap_secrets()))
+        for key, bad in (("lldap_bind_password_ok_ldap", None), ("lldap_bind_password_ok_ldap", ""),
+                         ("lldap_ldaps_server_key", None), ("lldap_ldaps_server_crt", "not a pem"), ("lldap_ldaps_ca_crt", None)):
+            with self.subTest(key=key, bad=bad):
+                msg = ldaps_assert_failure(ldap_secrets(**{key: bad}))
+                self.assertEqual(msg, f"LDAP tenant(s) ok-ldap: edge.sops.yaml lacks {key}, or it is empty or not a PEM; "
+                                      "run the init-secrets workflow (fill-missing) first, then deploy again")
+
+    def test_the_pair_is_written_hidden_for_uid_10001_before_lldap_starts(self):
+        block = find_task(TASKS, LDAPS_BLOCK)
+        self.assertIs(block["no_log"], True)
+        self.assertEqual(block["when"], "edge_tenant_model.ldaps is not none")
+        self.assertTrue(before(LDAPS_BLOCK, "Compose file") and before(BLOCK_NAME, LDAPS_BLOCK))
+        d, copy_task = block["block"]
+        self.assertEqual(d["ansible.builtin.file"], {"path": "{{ edge_root }}/lldap/ldaps", "state": "directory", "owner": "10001",
+                                                     "group": "10001", "mode": "0700"})
+        c = copy_task["ansible.builtin.copy"]
+        s = ldap_secrets()
+        got = [(ENV.from_string(c["dest"]).render(**LV, item=i), ENV.from_string(c["content"]).render(**LV, edge_secrets=s, item=i),
+                c["owner"], ENV.from_string(c["mode"]).render(item=i)) for i in copy_task["loop"]]
+        self.assertEqual(got, [(LV["edge_root"] + "/lldap/ldaps/cert.pem", LDAP_PEM, "10001", "0444"),
+                               (LV["edge_root"] + "/lldap/ldaps/key.pem", s["lldap_ldaps_server_key"], "10001", "0400")])
+        off = find_task(TASKS, LDAPS_OFF)
+        self.assertEqual(off["when"], "edge_tenant_model.ldaps is none")
+        self.assertEqual(off["ansible.builtin.file"]["state"], "absent")
+        self.assertEqual(off["loop"], ["{{ edge_root }}/lldap/ldaps", "{{ edge_root }}/lldap/ldaps.applied.sha256"])
+
+    def test_a_certificate_change_restarts_lldap_by_hash_compare(self):
+        self.assertTrue(before(START, LDAPS_HASH) and before(LDAPS_HASH, LDAPS_RESTART))
+        h = find_task(TASKS, LDAPS_HASH)
+        self.assertEqual((h["when"], h["check_mode"], h["changed_when"]), ("edge_tenant_model.ldaps is not none", False, False))
+        self.assertIn("{{ edge_root }}/lldap/ldaps/cert.pem {{ edge_root }}/lldap/ldaps/key.pem", h["ansible.builtin.shell"])
+        self.assertIn("{{ edge_root }}/lldap/ldaps.applied.sha256", h["ansible.builtin.shell"])
+        block = find_task(TASKS, LDAPS_RESTART)
+        for lines, runs in ((["a" * 64, "none"], True), (["a" * 64, "b" * 64], True), (["a" * 64, "a" * 64], False)):
+            self.assertIs(ENV.compile_expression(block["when"])(**LV, _ldaps_hash={"stdout_lines": lines}), runs)
+        self.assertFalse(ENV.compile_expression(block["when"])(edge_tenant_model={"ldaps": None}, _ldaps_hash={}))
+        restart, wait, record = [t for t in block["block"] if t["name"] in ORDER]
+        self.assertEqual(restart["ansible.builtin.command"], COMPOSE_CMD + "restart lldap")
+        self.assertIs(restart["changed_when"], True)  # EDGE-03
+        self.assertEqual(wait["ansible.builtin.command"], "curl -fsS --max-time 5 http://127.0.0.1:{{ lldap_ui_port }}/health")
+        self.assertEqual(record["ansible.builtin.copy"]["dest"], "{{ edge_root }}/lldap/ldaps.applied.sha256")
+        self.assertNotIn("notify", find_task(TASKS, LDAPS_BLOCK)["block"][1])  # never a handler
+
+    def test_the_sync_gets_each_account_its_password_and_the_access_group(self):
+        t = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]
+        argv = ENV.compile_expression(t["argv"].strip()[2:-2])(**LV)
+        groups = argv[argv.index("--groups") + 1:argv.index("--bind-user")]
+        self.assertEqual(groups[-1], "ok-ldap")  # the tenant's access group: it has no OIDC client
+        self.assertEqual(argv[-4:], ["--ldap-prefix", "svc-", "--ldap-domain", "ldap.invalid"])
+        fake = {"lldap_admin_password": "-a", "authelia_ldap_bind_password": "-b", "lldap_bind_password_ok_ldap": "-c"}
+        self.assertEqual(json.loads(ENV.from_string(t["stdin"]).render(**LV, edge_secrets=fake))["ldap_accounts"], {"svc-ok-ldap": "-c"})
 
 
 if __name__ == "__main__":
