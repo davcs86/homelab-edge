@@ -101,8 +101,8 @@ the Go module through the public module proxy; the kit's protobuf files vendored
 codegen needs no registry.
 
 The template repo contains only: `AGENTS.md`, `edgekit.yaml` with defaults, the pinned kit version, the skills, and a
-README. The kit's release workflow refreshes its pin and skills on every release, so it is never maintained
-by hand. It is a convenience (one-click start, agent-ready from the first commit); `edgekit new` in an empty
+README. A scheduled workflow in the template repo refreshes its pin and skills from the newest kit release with its
+own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `edgekit new` in an empty
 repository gives the same result. Setup is `go run github.com/<owner>/edge-kit/go/cmd/edgekit@<version> new`, run by a person or by an agent
 following the `setup-tenant` skill.
 

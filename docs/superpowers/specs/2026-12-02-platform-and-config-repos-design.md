@@ -3,7 +3,9 @@
 Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-12-02.
 
 Builds on `2026-11-30-tenant-manifest-design.md` (stage 1) and assumes stages 2 and 3 are done: one bump workflow, and
-every personal value already confined to inventory, policy and SOPS files. Names in angle brackets are placeholders.
+every personal value already confined to inventory, policy and SOPS files, with scripts and playbooks taking the
+instance directory as a parameter. Stages 2 and 3 have no design document yet; they need one before this stage can be
+planned. Names in angle brackets are placeholders.
 
 ## 1. Intent
 
@@ -23,7 +25,9 @@ deploy state go to a private config repo that calls the platform at a pinned com
 | 6 | `<owner>/<home>` | Public | Stage 6 | DB host, app VMs, Proxmox tooling, with clean history |
 
 Existing repos: `homelab-edge` keeps only the home-side code after cutover and is archived at stage 6. The tenant repos
-(commsgun, happybabytracker, webhooks-mcp, xstockstrat) are not created or moved by this work.
+are not created or moved. The three edge tenants (commsgun, happybabytracker, webhooks-mcp) each receive one pull
+request in this stage that adds their manifest (6.4). xstockstrat is a home-VM app, not an edge tenant: it is not in
+the tenant registry and is untouched.
 
 One account outside GitHub is needed, at stage 5: an npm scope for the kit's packages.
 
@@ -135,8 +139,9 @@ jobs:
 
 ### 6.3 Config template repo
 
-It is a published copy of `examples/instance/` plus the caller workflows. The platform's release workflow refreshes
-it, so it is never edited by hand. Creating an instance is: use the template (as a private repo), fill in the values
+It is a published copy of `examples/instance/` plus the caller workflows. It refreshes itself: a scheduled workflow in
+the template repo copies the example instance from the newest platform release using its own workflow token, and
+Dependabot moves its caller pins. The platform repo therefore needs no token for it and stays free of secrets. Creating an instance is: use the template (as a private repo), fill in the values
 the schema requires, add the environment secrets, run `init-secrets`, then `deploy` in `provision` and `bootstrap`
 modes, which is today's rebuild-from-scratch path.
 
@@ -144,14 +149,21 @@ modes, which is today's rebuild-from-scratch path.
 
 | Bump | Runs in | Opens a pull request that |
 |---|---|---|
-| Platform | Config repo, on a schedule | Moves every caller to a newer platform commit and lists the platform changes since the old one |
+| Platform | Config repo, by Dependabot | Moves every caller to the commit of the newest platform release |
 | Tenants | Config repo, one matrix job per registry entry | Pins new image digests and replaces the vendored manifest with the one at the images' source commit |
 | Core images | Platform repo | Pins a core image in the platform's `versions.yml`; reaches instances through a platform bump |
 
+- A platform release is a tag on the platform's `main`, made after its CI is green. Dependabot's GitHub Actions
+  updater handles references to reusable workflows and is allowed to change workflow files, which the workflow token
+  is not; this repo already uses it with a 14-day cooldown. A broken `main` never reaches an instance, because only
+  tags are followed. How Dependabot rewrites a commit-pinned reference is to be confirmed when planning.
+- Each edge tenant's manifest lives at `edge-tenant.yml` in the root of its repo, with a contract test against the
+  platform's schema. This stage opens that pull request in each of the three tenant repos. When the images' source
+  commit has no manifest, the bump proposes nothing and says why, as it does today for images from different commits.
 - The tenant bump reads each image's source-commit label, as today, and fetches the manifest from the tenant's repo
   at that commit. Images and manifest therefore come from one commit, the reviewer sees the manifest change as a
   diff, and a deploy or a rebuild never needs to reach a tenant repo.
-- A tenant whose repo is private needs a read token in the config repo; the owner's four are public today.
+- A tenant whose repo is private needs a read token in the config repo; the owner's three are public today.
 - Every bump pull request runs `check-instance`: schema, manifest validation, policy tests, the secret-key test, and a
   full render of the edge configuration. Merging deploys nothing.
 
@@ -169,7 +181,11 @@ owner-specific strings are checked once, at creation, from the config repo.
 and `templates/app-deploy`, and loses everything else at cutover. Its `db-host` and `app-host` workflows become
 reusable, and the config repo gets two more thin callers pinned to a commit of `homelab-edge`. The home side thus
 reads the same inventory and SOPS files as the edge, from the one private place they live, with no extra token.
-Stage 6 moves that code to a clean repo and repoints the two callers. (Author's call.)
+What the home playbooks share with the edge (the `tailnet_host` and `docker` roles, the setup action, the runner's
+tailnet script, the sops and tailscale pins) is not copied: the home workflows check out the platform at a pinned
+commit as a third tree and use it from there. Pins that only the home side uses (PostgreSQL, PgBouncer, TimescaleDB,
+pgBackRest for the DB host) stay with the home code. Stage 6 moves that code to a clean repo and repoints the two
+callers. (Author's calls.)
 
 ### 6.7 Cutover
 
@@ -193,6 +209,28 @@ Rollback before step 6: disable the config repo's workflows, copy the state file
 Create the repositories; set the config repo private; add environment secrets and the push token; set rulesets and
 the `production` environment's branch restriction; enable the template flag on the two template repos.
 
+### 6.9 GitHub plan for the private config repo (owner to decide)
+
+Today's protections exist because `homelab-edge` is public. For a private repository on a personal account, GitHub's
+documentation (read 2026-12-02) says:
+
+| Protection used today | Free | Pro | Notes |
+|---|---|---|---|
+| Environment secrets | No | Yes | "you must use GitHub Pro, GitHub Team, or GitHub Enterprise" |
+| Deployment branch restriction on `production` | No | Yes | |
+| Required reviewers on an environment | No | No | Enterprise only for private repositories |
+| Repository rulesets | No | No | Team and Enterprise only; classic branch protection is the Pro equivalent |
+
+So the model of `docs/runbooks/github-push-token.md` cannot be copied as it is:
+
+- On Pro, environment secrets and the `main`-only restriction carry over, and the ruleset becomes a classic branch
+  protection rule that the owner's push token bypasses. The reviewer click is lost; in a single-owner repository it
+  was a self-approval, and a typed confirmation input on `deploy` replaces it.
+- On Free, secrets become repository secrets readable by a workflow on any branch, and `main` cannot be protected.
+  The only writers are the owner and the bump jobs, but the push token would no longer be confined to `main`.
+
+Pro is the recommendation.
+
 ## 7. Pass conditions
 
 1. The history scan of 6.5 finds nothing in the platform repo.
@@ -212,3 +250,4 @@ the `production` environment's branch restriction; enable the template flag on t
 - The exact split between platform defaults and required instance values.
 - The mechanics of the check-mode deploy for tasks that are not check-safe today.
 - Which runbooks become generic platform docs and which notes stay with the instance.
+- The licence of the public platform repo is the owner's choice; the three tenant repos are MIT.
