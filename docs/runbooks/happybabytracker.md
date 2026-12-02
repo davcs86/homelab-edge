@@ -310,17 +310,24 @@ closed, so a rotated key is picked up within 300 s (`docs/runbooks/sso.md` § 9.
 
 ## 11. Back to the core project (rollback)
 
-The app runs as the tenant project `happybabytracker`; before that, its two services were part of the core project. To go
-back, revert the clean-up that removed the migrations' one-time settings, then the pull request that moved it, and
-run **Actions → deploy** (`tailnet`); no manual step is needed (`docs/runbooks/onboard-service.md`, "Roll back a move
-out of the core", says why both). The move's revert takes the manifest, the registry entry and the removed core wiring; the
-tenant role's departed-tenant tasks and the dead-man's tenant check came in an earlier pull request and stay, and the
-deploy needs them here. Before the core starts, the deploy brings down every tenant project that is no longer in the
-registry (`docker compose -p <name> -f /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its
-directory, so port 9212 is free. The core then recreates both containers on the same volume
-`edge_happybabytracker-data` and rewrites `/opt/edge/happybabytracker/`.
+The app runs as the tenant project `happybabytracker`; before that, its two services were part of the core project. On
+the way in, the cutover deploy removed the core's network `edge_happybabytracker` before the tenant started, and
+`/opt/edge/happybabytracker/` (the old env files) once it was up and healthy: the registry entry's `retire_networks`
+and `retire_paths`. Both, with the code that read them, were removed since by the pull request titled
+"refactor(tenant): drop the migrations' one-time retire settings and the old CA name". The order below is
+`docs/runbooks/onboard-service.md`'s "Roll back a move out of the core", which says why each step is where it is.
 
-On the way in, the cutover deploy removed the core's network `edge_happybabytracker` before the tenant started, and
-`/opt/edge/happybabytracker/` (the old env files) once it was up and healthy: the registry entry's `retire_networks` and
-`retire_paths`, both removed since. The edge dead-man (`edge-deadman`) and node-admin `diagnose-boot` check the tenant
-project the same way as the core one.
+1. **Rollback.** In one PR, revert that pull request's removal (its commit of the same subject), then the pull request
+   that moved the app; run **Actions → deploy** (`tailnet`). No manual step is needed. The move's revert takes the
+   manifest, the registry entry and the removed core wiring; the tenant role's departed-tenant tasks and the
+   dead-man's tenant check came in an earlier pull request and stay, and the deploy needs them here. Before the core
+   starts, the deploy brings down every tenant project that is no longer in the registry (`docker compose -p <name> -f
+   /opt/edge/tenants/<name>/compose.yml down`, never `-v`) and removes its directory, so port 9212 is free. The core
+   then recreates both containers on the same volume `edge_happybabytracker-data`, its network and
+   `/opt/edge/happybabytracker/`.
+2. **Moving it out again.** Revert step 1's revert of the move only (the removal stays reverted, so the registry entry
+   returns with its `retire_networks` and `retire_paths` and the code reads them); deploy. The tenant's deploy removes
+   the core's network before the tenant starts and the env directory once it is healthy.
+3. **Clean up again**, in a later PR once step 2 is verified: re-apply the removal; deploy. Its tasks are then no-ops.
+
+The edge dead-man (`edge-deadman`) and node-admin `diagnose-boot` check the tenant project the same way as the core one.

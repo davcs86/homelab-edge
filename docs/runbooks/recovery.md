@@ -117,7 +117,8 @@ the failed run's log: every task marked `changed` before the failure names the f
 | Headscale policy | `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml kill -s HUP headscale'` |
 | Headscale config | `... restart headscale` |
 | Gatus config or secrets | the re-run restarts Gatus itself when the env file changes; otherwise `... restart gatus` |
-| Caddy secrets / Caddyfile | `... restart caddy` / `... exec -T caddy caddy reload --config /etc/caddy/Caddyfile` (nothing in the re-run reloads it: the file is unchanged, and the inode check passes because the container already sees it) |
+| Caddy secrets | nothing: Caddy reads `caddy.env` through `env_file`, so the re-run's "Start the stack" recreates it with the new values (EDGE-04) |
+| Caddyfile | `... exec -T caddy caddy reload --config /etc/caddy/Caddyfile` (nothing in the re-run reloads it: the file is unchanged, and the inode check passes because the container already sees it) |
 | Authelia configuration | nothing: the re-run compares the file's hash with the last applied one and restarts Authelia itself (no handler) |
 
 A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `secrets/README.md`). Then run **verify**.

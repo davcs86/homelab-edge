@@ -162,16 +162,31 @@ them. A leftover directory whose name is not a valid tenant name (lowercase lett
 pattern; `OK` and `ok.bak` are not) stops the deploy before anything is stopped or removed, naming it: remove it by hand
 (`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
 
-**Roll back a move out of the core** (happybabytracker, webhooks-mcp, commsgun): each move's PR added one-time
-registry settings, `retire_paths` (the service's hand-wired env directory) and, for happybabytracker and commsgun,
-`retire_networks` (the core's network for the service); commsgun's also added a task removing Authelia's CA under its
-old name. Once all three moves were deployed, a clean-up removed them with the code that read them. So revert that
-clean-up first (its code commit, `refactor(tenant): drop the migrations' one-time retire settings and the old CA
-name`), then the migration's PR, and deploy. The tenant leaves the registry, so it is stopped as above before the
-core's "Start the stack" starts the services again on the same volume. Going back needs nothing from the restored
-settings, but moving the tenant out again does: the core recreates its network and env directory, and without the
-clean-up reverted the schema refuses a registry entry that carries those keys. Nothing is done by hand, except what a
-tenant's runbook lists for its own move (`docs/runbooks/commsgun.md` § 11).
+**Roll back a move out of the core** (happybabytracker, webhooks-mcp, commsgun). Each move's PR added one-time
+settings that removed what the core left behind: the registry's `retire_paths` (the service's hand-wired env
+directory, all three) and `retire_networks` (the core's network for the service: `edge_happybabytracker`,
+`edge_commsgun`; webhooks-mcp was on the core's default network, which stays), and for commsgun a stack task removing
+Authelia's CA under its old name, `certs/commsgun-smtp-ca.crt`. Once all three moves were deployed, the pull request
+titled "refactor(tenant): drop the migrations' one-time retire settings and the old CA name" removed them: the registry
+lines, the code that read them (the tenant role's tasks, the model, and the schema keys, so the schema now refuses
+them) and the CA task; its commit of that subject holds exactly that part. Going back is one deploy; going out again
+afterwards is two more, in order:
+
+1. **Back to the core.** In one PR, revert that part (registry lines, code and CA task), then the move's PR; deploy.
+   The tenant leaves the registry, so it is stopped as above before the core's "Start the stack" starts the services
+   again on the same volume, and recreates the env directory and (happybabytracker, commsgun) the network. The other
+   tenants' restored entries find nothing to remove. The clean-up is reverted here, not later, so that step 2 is a
+   plain revert: without it the schema refuses the move's registry entry and the deploy stops at the model. Then the
+   tenant's runbook's own manual step, if any (`docs/runbooks/commsgun.md` § 11).
+2. **Out again.** Revert step 1's revert of the move only, so the move returns with its one-time settings (and, for
+   commsgun, the CA task) while the code that reads them is still present; deploy. The core drops the services but
+   keeps their network (happybabytracker, commsgun), which Compose `up` does not remove; the tenant's deploy removes it
+   before the tenant starts, then the env directory once the tenant is healthy, and the stack removes commsgun's old
+   CA file. Re-applying
+   the clean-up in this same deploy would leave all three behind; for commsgun it fails the move, since the core's
+   `edge_commsgun` holds the subnet its tenant takes (172.16.200.0/28) and the tenant's network then overlaps it.
+3. **Clean up again**, in a later PR once step 2's deploy is verified: re-apply the clean-up (revert step 1's revert of
+   it); deploy. Its tasks are then no-ops, as they were the first time.
 
 ## 5. SSO (only if people log in)
 

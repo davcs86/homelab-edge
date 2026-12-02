@@ -303,22 +303,28 @@ only at start.
 
 The move is deployed. Its one-time settings are gone: the registry's `retire_networks: [edge_commsgun]` and
 `retire_paths: [commsgun]`, the code that read them, and the stack task that removed Authelia's CA under its old name
-(`certs/commsgun-smtp-ca.crt`).
+(`certs/commsgun-smtp-ca.crt`), all removed by the pull request titled "refactor(tenant): drop the migrations' one-time
+retire settings and the old CA name". The order below is `docs/runbooks/onboard-service.md`'s "Roll back a move out
+of the core", which says why each step is where it is.
 
-**Rollback** is reverting the clean-up that removed those settings, then the move's PR, and deploying
-(`docs/runbooks/onboard-service.md`, "Roll back a move out of the core", says why both): the services return to the
-core project on the same volume. Then remove the CA copy under the new name, which the reverted tasks no longer manage
-(Authelia reads every file in `certs/`): `ssh david_admin@edge 'sudo rm /opt/edge/authelia/config/certs/authelia-smtp-ca.crt'`.
-
-**Moving it out again** after a rollback is reverting those two reverts. Before that deploy, check that nothing but the
-two services sits on the core's network, since the tenant removes it (`docker network rm edge_commsgun`) and a stale
-`compose run` container would block that:
-`ssh david_admin@edge 'sudo docker ps -a --filter network=edge_commsgun --format "{{.Names}}"'` lists only
-`edge-commsgun-api-1` and `edge-commsgun-ui-1` (remove anything else with `docker rm -f`). A tenant new to the edge is
-checked for unusable secrets before anything changes, so a secrets refusal stops the deploy with the old services still
-running. Mail from Authelia pauses from "Start the stack" until the tenant's API starts (minutes). After it, confirm:
-
-- a password-reset mail from Authelia arrives;
-- the `commsgun-smtp` probe is healthy;
-- `docker network inspect edge_authelia-smtp` shows only Authelia and `commsgun-api` (containers `edge-authelia-1` and
-  `commsgun-commsgun-api-1`).
+1. **Rollback.** In one PR, revert that pull request's removal (its commit of the same subject), then the move's PR;
+   deploy. The services return to the core project on the same volume, and the core writes the CA under its old name
+   again. Then remove the CA copy under the new name, which the reverted tasks no longer manage (Authelia reads every
+   file in `certs/`): `ssh david_admin@edge 'sudo rm /opt/edge/authelia/config/certs/authelia-smtp-ca.crt'`.
+2. **Moving it out again.** Revert step 1's revert of the move only (the clean-up stays reverted), so the registry entry
+   returns with `retire_networks` and `retire_paths` and the stack with the task removing the old CA name; deploy.
+   Before that deploy, check that nothing but the two services sits on the core's network, since the tenant removes it
+   (`docker network rm edge_commsgun`, before its own network takes the same subnet) and a stale `compose run`
+   container would block that:
+   `ssh david_admin@edge 'sudo docker ps -a --filter network=edge_commsgun --format "{{.Names}}"'` lists only
+   `edge-commsgun-api-1` and `edge-commsgun-ui-1` (remove anything else with `docker rm -f`). A tenant new to the edge
+   is checked for unusable secrets before anything changes, so a secrets refusal stops the deploy with the old services
+   still running. Mail from Authelia pauses from "Start the stack" until the tenant's API starts (minutes). After it,
+   confirm:
+   - a password-reset mail from Authelia arrives;
+   - the `commsgun-smtp` probe is healthy;
+   - `docker network inspect edge_authelia-smtp` shows only Authelia and `commsgun-api` (containers `edge-authelia-1`
+     and `commsgun-commsgun-api-1`);
+   - `ssh david_admin@edge 'ls /opt/edge/authelia/config/certs/'` lists only `authelia-smtp-ca.crt`.
+3. **Clean up again**, in a later PR once step 2 is verified: re-apply the removal (revert step 1's revert of it);
+   deploy. Its tasks are then no-ops.
