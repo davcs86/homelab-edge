@@ -24,21 +24,6 @@
       vars:
         _file_dirs: "{{ tenant.services | selectattr('files') | map(attribute='key') | map('regex_replace', '^', _dir ~ '/files/') | list }}"
 
-    - name: Networks this tenant retires
-      ansible.builtin.command: docker network inspect {{ item }}
-      loop: "{{ tenant.retire_networks }}"
-      register: _retire_inspect
-      changed_when: false
-      failed_when: false
-
-    - name: Retire networks this tenant replaces
-      ansible.builtin.command: docker network rm {{ item.item }}
-      loop: "{{ _retire_inspect.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.rc == 0
-      changed_when: true
-
     - name: Render env values and secret files
       ansible.builtin.set_fact:
         _tenant_rendered: "{{ tenant | tenant_render(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
@@ -147,10 +132,6 @@
       loop_control:
         label: "{{ item.item.name }}"
       when: item.stdout_lines[0] != item.stdout_lines[1]
-
-    # Last, once the project is up and healthy: what the tenant replaced, such as a hand-wired service's env files.
-    - name: Remove what the tenant replaces
-      ansible.builtin.include_tasks: retire_paths.yml
 
   rescue:
     - name: Record the failed tenant

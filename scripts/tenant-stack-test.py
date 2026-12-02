@@ -4,8 +4,8 @@
 Without a Docker daemon: the compose template's structure and hardening, `docker compose config` on the rendered files
 (the CLI alone), the secret-file hash command, a role run with an empty registry, and a role run whose every tenant
 fails (DOCKER_HOST points nowhere). With a daemon: the role against real projects on stand-in images (the pinned lldap
-image, its entrypoint replaced by sleep), a tenant with a digest that does not exist beside healthy ones, network
-retirement, the running containers' hardening and uid, and the restart on a secret-file change. For the real
+image, its entrypoint replaced by sleep), a tenant with a digest that does not exist beside healthy ones, the
+running containers' hardening and uid, and the restart on a secret-file change. For the real
 happybabytracker tenant: its compose file as `docker compose config` reads it, and, with a daemon, its pinned images
 answering health in each AUTH_MODE.
 TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure."""
@@ -326,14 +326,11 @@ class RoleTasks(unittest.TestCase):
         up = task("Start the tenant")["community.docker.docker_compose_v2"]
         self.assertEqual((up["project_src"], up["remove_orphans"], up["wait"]), ("{{ _dir }}", True, True))
 
-    def test_retired_paths_go_only_once_the_project_is_up_and_healthy(self):
-        names = [t.get("name") for t in role_tasks()]
-        self.assertEqual(task("Remove what the tenant replaces")["ansible.builtin.include_tasks"], "retire_paths.yml")
-        for before in ("Start the tenant", "The restarted service is up and healthy", "Record the applied secret files"):
-            self.assertLess(names.index(before), names.index("Remove what the tenant replaces"), before)
-        removal = yaml.safe_load((ROOT / "roles/tenant/tasks/retire_paths.yml").read_text())
-        self.assertEqual(removal[0].get("ansible.builtin.import_tasks"), "edge_root.yml")
-        self.assertEqual(removal[-1]["ansible.builtin.file"], {"path": "{{ edge_root }}/{{ item }}", "state": "absent"})
+    def test_the_role_reads_no_one_time_migration_keys(self):
+        self.assertFalse((ROOT / "roles/tenant/tasks/retire_paths.yml").exists())
+        hits = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "roles/tenant").rglob("*.yml"))
+                if re.search(r"retire_(networks|paths|forbidden)", p.read_text())]
+        self.assertEqual(hits, [])
 
     def test_an_adopted_volume_is_inspected_then_created_before_the_tenant_starts(self):
         names = [t.get("name") for t in role_tasks()]
@@ -387,15 +384,6 @@ class RoleWithoutDaemon(unittest.TestCase):
         self.assertIn(AFTER_TENANT, out)
         self.assertLess(out.index(AFTER_TENANT), out.index("TASK [Every tenant is deployed]"), out)
 
-    def test_a_failed_tenant_keeps_what_it_would_retire(self):
-        model = standin_fixtures(self.dir / "fixtures", registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok-old"]))
-        (self.dir / "edge/ok-old").mkdir(parents=True)
-        (self.dir / "edge/ok-old/api.env").write_text("TOKEN='x'\n")
-        rc, out = run_role(self.dir / "work", self.dir / "edge", model, FIXTURE_VALUES,
-                           env={"DOCKER_HOST": f"unix://{self.dir}/no-daemon.sock"})
-        self.assertEqual(rc, 2, out)
-        self.assertTrue((self.dir / "edge/ok-old/api.env").exists())
-
     def test_an_unusable_secret_names_the_key_and_writes_no_env_file(self):
         model = standin_fixtures(self.dir / "fixtures")
         for value in ("t" * 40 + "'", "t" * 40 + "\nx"):
@@ -409,32 +397,6 @@ class RoleWithoutDaemon(unittest.TestCase):
                 self.assertNotIn("t" * 40, out)
                 for name in ("ok-api.env", "ok-ui.env"):
                     self.assertFalse(root_exists(edge / "tenants/ok" / name))
-
-    def test_networks_are_retired_only_when_they_exist(self):
-        """A fake docker: `present` and `busy` exist, `busy` cannot be removed, everything else fails."""
-        bin_dir, log = self.dir / "bin", self.dir / "docker.log"
-        bin_dir.mkdir()
-        (bin_dir / "docker").write_text(f"""#!/bin/bash
-echo "$*" >> {log}
-case "$1 $2" in
-  "network inspect") [ "$3" = present ] || [ "$3" = busy ]; exit $?;;
-  "network rm") [ "$3" = busy ] && {{ echo "Error response from daemon: network busy has active endpoints" >&2; exit 1; }}; exit 0;;
-esac
-echo "fake docker: no daemon" >&2
-exit 1
-""")
-        (bin_dir / "docker").chmod(0o755)
-        model = standin_fixtures(self.dir / "fixtures")
-        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
-        for retire, removed, passed in ((["present", "absent"], ["present"], True), (["busy"], ["busy"], False)):
-            with self.subTest(retire):
-                log.unlink(missing_ok=True)
-                ok = {**tenant_of(model, "ok"), "retire_networks": retire}
-                rc, out = run_role(self.dir / "work", self.dir / "edge", {"tenants": [ok]}, FIXTURE_VALUES, env=env)
-                calls = log.read_text().splitlines()
-                self.assertEqual(rc, 2, out)  # the fake has no compose, so the tenant fails in the end either way
-                self.assertEqual([c.split()[2] for c in calls if c.startswith("network rm")], removed, calls)
-                self.assertEqual(any(not c.startswith("network") for c in calls), passed, calls)
 
     def test_an_adopted_volume_is_created_only_when_docker_says_it_is_missing(self):
         """A fake docker: volume `present` exists, `absent` is missing, `broken` cannot be inspected; nothing else works."""
@@ -492,17 +454,16 @@ exit 1
             self.assertEqual(run(*cmd, env=env, check=True).stdout, f["content"], path)
 
 
-def run_retire(work: Path, edge_root, names, env=None, tasks_from="retire", extra=None):
-    """A task file of roles/tenant on its own (retire.yml as site.yml's pre_tasks call it), for a model of tenants named
-    `names`; `extra` adds vars such as the `tenant` that retire_paths.yml reads."""
+def run_retire(work: Path, edge_root, names, env=None):
+    """roles/tenant/tasks/retire.yml on its own, as site.yml's pre_tasks call it, for a model of tenants named `names`."""
     work.mkdir(parents=True, exist_ok=True)
     vars_json = work / "retire-vars.json"
     model = {"tenants": [{"name": n} for n in names], "tenant_name_pattern": tenant_model.build(
         {"edge_tenants": [], "edge_links": []}, ROOT)["tenant_name_pattern"]}  # what the model hands the role
     vars_json.write_text(json.dumps({"edge_root": str(edge_root), "edge_tenant_model": model,
-                                     "ansible_python_interpreter": sys.executable, **(extra or {})}))
+                                     "ansible_python_interpreter": sys.executable}))
     play = [{"name": "Retire", "hosts": "localhost", "gather_facts": False, "tasks": [
-        {"name": "Run the task file", "ansible.builtin.include_role": {"name": "tenant", "tasks_from": tasks_from}}]}]
+        {"name": "Run the task file", "ansible.builtin.include_role": {"name": "tenant", "tasks_from": "retire"}}]}]
     (work / "retire.yml").write_text(yaml.safe_dump(play, sort_keys=False))
     env = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
            "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1",
@@ -751,63 +712,8 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
         self.assertTrue((self.edge / "tenants/gone/compose.yml").exists())
 
 
-@unittest.skipUnless(REQUIRE or (ansible_playbook() and can_be_root()), "ansible-playbook and root (or sudo -n) are required")
-class RetirePaths(unittest.TestCase):
-    """roles/tenant/tasks/retire_paths.yml on its own, as the tenant block's last step runs it."""
-
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(remove_tree, self.dir)
-        self.edge, self.outside = self.dir / "edge", self.dir / "outside"
-        (self.edge / "ok-old").mkdir(parents=True)
-        (self.edge / "ok-old/api.env").write_text("TOKEN='x'\n")
-        self.outside.mkdir()
-        (self.outside / "secret.env").write_text("keep\n")
-        (self.edge / "link").symlink_to(self.outside)
-        for core in ("authelia/config", "tenants/other"):
-            (self.edge / core).mkdir(parents=True)
-            (self.edge / core / "keep.env").write_text("keep\n")
-        (self.edge / "inlink").symlink_to(self.edge / "authelia")
-        (self.edge / "tlink").symlink_to(self.edge / "tenants/other")
-
-    def retire(self, paths, edge_root=None):
-        model = {"tenants": [{"name": "ok"}], "retire_forbidden": list(tenant_model.retire_forbidden())}
-        return run_retire(self.dir / "work", edge_root or self.edge, ["ok"], tasks_from="retire_paths",
-                          extra={"tenant": {"name": "ok", "retire_paths": paths}, "edge_tenant_model": model})
-
-    def test_paths_inside_the_edge_root_are_removed_and_a_missing_one_is_no_error(self):
-        rc, out = self.retire(["ok-old", "ok-gone"])
-        self.assertEqual(rc, 0, out)
-        self.assertFalse(root_exists(self.edge / "ok-old"))
-
-    def test_a_symlinked_segment_that_leads_outside_is_refused_before_anything_is_removed(self):
-        for paths in (["link/secret.env"], ["ok-old", "link/secret.env"], ["link"]):
-            with self.subTest(paths):
-                rc, out = self.retire(paths)
-                self.assertNotEqual(rc, 0, out)
-                self.assertIn(f"retire_paths: {paths[-1]} resolves outside", out)
-                self.assertTrue((self.outside / "secret.env").exists())
-                self.assertTrue((self.edge / "ok-old/api.env").exists())
-
-    def test_a_symlink_inside_the_edge_root_cannot_reach_a_core_or_tenant_path(self):
-        for paths, target in ((["inlink/config"], "authelia"), (["inlink"], "authelia"), (["tlink"], "tenants"),
-                              (["tlink/keep.env"], "tenants"), (["ok-old", "inlink/config/keep.env"], "authelia")):
-            with self.subTest(paths):
-                rc, out = self.retire(paths)
-                self.assertNotEqual(rc, 0, out)
-                self.assertIn(f"retire_paths: {paths[-1]} resolves into {target}", out)
-                for kept in ("authelia/config/keep.env", "tenants/other/keep.env", "ok-old/api.env"):
-                    self.assertTrue((self.edge / kept).exists(), kept)
-
-    def test_an_edge_root_spelled_with_slashes_still_works(self):
-        rc, out = self.retire(["ok-old"], edge_root=f"{self.edge}//")
-        self.assertEqual(rc, 0, out)
-        self.assertFalse(root_exists(self.edge / "ok-old"))
-
-
 # ---------- with a daemon ----------
 
-RETIRED, ABSENT = "tenant-stack-test-retired", "tenant-stack-test-absent"
 ADOPTED, LINK = "edge_ok-data", ("edge_core-smtp", "172.16.201.48/28", "172.16.201.48/29")
 
 
@@ -831,17 +737,10 @@ class Stack(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = Path(tempfile.mkdtemp())
         cls.edge = cls.dir / "edge"
-        def registry(v):
-            v["edge_tenants"][0].update(retire_networks=[RETIRED, ABSENT], retire_paths=["ok-old", "ok-gone"])
-            v["edge_tenants"][1].update(retire_paths=["ok-mcp-old"])
-        cls.model = standin_fixtures(cls.dir / "fixtures", broken=("ok-mcp",), registry_edit=registry)
+        cls.model = standin_fixtures(cls.dir / "fixtures", broken=("ok-mcp",))
         cls.fixture_values = dict(FIXTURE_VALUES)
         cls.clean()
         run("docker", "network", "create", "--subnet", LINK[1], "--ip-range", LINK[2], LINK[0], check=True)
-        run("docker", "network", "create", RETIRED, check=True)
-        for old in ("ok-old", "ok-mcp-old"):
-            (cls.edge / old).mkdir(parents=True)
-            (cls.edge / old / "api.env").write_text("TOKEN='x'\n")
         for t in cls.model["tenants"]:
             d = cls.edge / "tenants" / t["name"]
             d.mkdir(parents=True)
@@ -855,7 +754,7 @@ class Stack(unittest.TestCase):
         for t in ("ok", "ok-mcp", "ok-files"):
             run("docker", "compose", "-p", t, "down", "-v", "--remove-orphans")
         run("docker", "volume", "rm", ADOPTED)
-        run("docker", "network", "rm", LINK[0], RETIRED)
+        run("docker", "network", "rm", LINK[0])
 
     @classmethod
     def tearDownClass(cls):
@@ -885,16 +784,8 @@ class Stack(unittest.TestCase):
         for value in FIXTURE_LONG_VALUES:
             self.assertNotIn(value, out)
 
-    def test_listed_paths_go_once_healthy_and_a_missing_one_is_not_an_error(self):
-        self.assertFalse(root_exists(self.edge / "ok-old"))
-        self.assertTrue(root_exists(self.edge / "ok-mcp-old"))  # its tenant never came up
-
     def test_the_adopted_volume_is_created_by_the_role(self):
         self.assertEqual(run("docker", "volume", "inspect", ADOPTED).returncode, 0)
-        self.assertTrue(self.running("ok"))
-
-    def test_listed_networks_are_retired_and_a_missing_one_is_not_an_error(self):
-        self.assertNotEqual(run("docker", "network", "inspect", RETIRED).returncode, 0)
         self.assertTrue(self.running("ok"))
 
     def test_hardening_of_the_running_containers(self):

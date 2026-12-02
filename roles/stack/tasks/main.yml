@@ -221,12 +221,6 @@
         dest: "{{ edge_root }}/authelia/config/configuration.yml"
         mode: "0644"
 
-# Authelia trusts every file in certs/, so a CA left under its old name would stay trusted.
-- name: Remove the SMTP CA under its old name
-  ansible.builtin.file:
-    path: "{{ edge_root }}/authelia/config/certs/commsgun-smtp-ca.crt"
-    state: absent
-
 - name: Compose file
   ansible.builtin.template:
     src: compose.yml.j2

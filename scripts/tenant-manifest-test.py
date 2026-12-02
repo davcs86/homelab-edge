@@ -164,39 +164,11 @@ class Model(FixtureModel):
                                            "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"})
         self.assertEqual((admin["name"], admin["profile"], admin["ports"]), ("ok-files-admin", "admin", []))
 
-    def test_retire_networks(self):
-        self.assertEqual(tenant("ok")["retire_networks"], [])
-        m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_networks=["edge_ok", "edge_ok.old"]))
-        self.assertEqual(m["tenants"][0]["retire_networks"], ["edge_ok", "edge_ok.old"])
-        for bad in (["-x"], ["a b"], ["edge_ok", "edge_ok"]):
-            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "retire_networks"):
-                build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_networks=bad))
-
-    def test_retire_paths(self):
-        self.assertEqual(tenant("ok")["retire_paths"], [])
-        m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "old/ok.env", "ok-data.d"]))
-        self.assertEqual(m["tenants"][0]["retire_paths"], ["ok", "old/ok.env", "ok-data.d"])
-        for bad in ("", "/opt/edge/ok", "/ok", "../ok", "ok/../authelia", "./ok", "ok/.", "ok/", "ok//x", "a b",
-                    "tenants", "tenants/ok", "tenants/ok/ok-api.env", "compose.yml", "authelia", "authelia/config/certs",
-                    "authelia/db", "headscale"):
-            with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "^(ok|registry): .*retire_paths"):  # model or schema
-                build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_paths=[bad]))
-        with self.assertRaisesRegex(tenant_model.TenantError, "retire_paths"):
-            build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "ok"]))
-
-    def test_the_paths_a_tenant_may_never_retire_are_the_cores(self):
-        """One list, the stack role's "Stack directories" under edge_root, plus the core compose file and the tenants' tree."""
-        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
-        dirs = next(t for t in tasks if t.get("name") == "Stack directories")["loop"]
-        core = {d["path"].removeprefix("{{ edge_root }}/") for d in dirs if d["path"].startswith("{{ edge_root }}/")}
-        forbidden = tenant_model.retire_forbidden()
-        self.assertEqual(set(forbidden), core | {"compose.yml", "tenants"})
-        self.assertEqual(M["retire_forbidden"], list(forbidden))  # the role checks resolved paths against this same list
-        self.assertLessEqual({"headscale", "caddy", "authelia", "lldap"}, set(forbidden))
-        self.assertFalse([p for p in forbidden if p.startswith("/") or ".." in p.split("/")])  # none reaches outside edge_root
-        for path in forbidden:
-            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, f"^ok: retire_paths: {re.escape(path)} is "):
-                build_with(registry_edit=lambda v, path=path: v["edge_tenants"][0].update(retire_paths=[path]))
+    def test_the_migrations_one_time_keys_are_refused(self):
+        for key, value in (("retire_networks", ["edge_ok"]), ("retire_paths", ["ok"])):
+            with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.0: .*'{key}' was unexpected"):
+                build_with(registry_edit=lambda v, key=key, value=value: v["edge_tenants"][0].update({key: value}))
+        self.assertNotIn("retire_forbidden", list(M))
 
     def test_the_tenant_name_pattern_is_the_schemas(self):  # the retire tasks check departed directory names with it
         schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())["$defs"]["tenant_name"]["pattern"]
@@ -629,8 +601,7 @@ class WebhooksMcp(RealModel):
         [app] = self.t["services"]
         self.assertEqual((app["name"], app["image"]), ("webhooks-mcp-app", self.v["webhooks_mcp_image"]))
         self.assertEqual(app["ports"], [{"host_port": 9100, "container_port": 9100}, {"host_port": 9101, "container_port": 9101}])
-        self.assertEqual((self.t["subnet"], self.t["retire_networks"]), ("172.16.200.48/28", []))  # it was on the core's default network
-        self.assertEqual(self.t["retire_paths"], ["webhooks-mcp"])  # the hand-wired env file's directory
+        self.assertEqual(self.t["subnet"], "172.16.200.48/28")
         self.assertEqual((app["mem_limit"], app["stop_grace_period"], app["depends_on"]), ("192m", None, []))
         self.assertIsNone(app["healthcheck"])  # distroless: no shell, no node
         self.assertIs(app["needs_sso_issuer"], True)
@@ -744,7 +715,6 @@ class Commsgun(RealModel):
         self.assertEqual((ui["depends_on"], ui["needs_sso_issuer"], api["needs_sso_issuer"]), (["commsgun-api"], True, False))
         self.assertEqual((api["healthcheck"], ui["healthcheck"]), (None, {"http": {"port": 9202, "path": "/healthz", "runtime": "node"}}))
         self.assertEqual((admin["profile"], admin["ports"], admin["files"], admin["env"]), ("admin", [], [], {}))
-        self.assertEqual((self.t["retire_networks"], self.t["retire_paths"]), (["edge_commsgun"], ["commsgun"]))
 
     def test_the_smtp_tls_files_are_the_api_users_and_the_key_is_private(self):
         self.assertEqual(self.s["api"]["files"], [
@@ -938,8 +908,7 @@ class Happybabytracker(RealModel):
         self.assertEqual((api["image"], ui["image"]), (self.v["happybabytracker_api_image"], self.v["happybabytracker_ui_image"]))
         self.assertEqual(api["ports"], [])  # 9210 is never published: only the UI reaches the API
         self.assertEqual(ui["ports"], [{"host_port": 9212, "container_port": 9212}])
-        self.assertEqual((self.t["subnet"], self.t["retire_networks"]), ("172.16.200.32/28", ["edge_happybabytracker"]))
-        self.assertEqual(self.t["retire_paths"], ["happybabytracker"])  # the hand-wired env files' directory
+        self.assertEqual(self.t["subnet"], "172.16.200.32/28")
         self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"], ui["stop_grace_period"]),
                          ("96m", "192m", "30s", None))
         self.assertEqual((api["depends_on"], ui["depends_on"]), ([], ["happybabytracker-api"]))
