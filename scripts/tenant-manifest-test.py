@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validates and builds the fixture tenants with scripts/tenant_model.py: schema, forbidden fields, names, subnets,
-ports, references, and the env values render() writes."""
+ports, references, and the env values render() writes; then the real registry's tenants and what each must keep."""
 import copy
 import json
 import os
@@ -170,7 +170,6 @@ class Model(FixtureModel):
             with self.subTest(bad), self.assertRaisesRegex(tenant_model.TenantError, "retire_networks"):
                 build_with(registry_edit=lambda v, bad=bad: v["edge_tenants"][0].update(retire_networks=bad))
 
-
     def test_retire_paths(self):
         self.assertEqual(tenant("ok")["retire_paths"], [])
         m = build_with(registry_edit=lambda v: v["edge_tenants"][0].update(retire_paths=["ok", "old/ok.env", "ok-data.d"]))
@@ -271,7 +270,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(literals, {8080, 9090, 2586})
         self.assertLessEqual(literals | {2019}, set(tenant_model.CORE_HOST_PORTS))
         by_var = set(re.findall(r'"127\.0\.0\.1:\{\{ (\w+) \}\}:', text))
-        hand_wired = {v for v in by_var if v.startswith(("webhooks_", "commsgun_", "happybabytracker_"))}  # freed as each migrates
+        hand_wired = {v for v in by_var if v.startswith(("webhooks_", "commsgun_"))}  # freed as each migrates
         self.assertLessEqual(by_var - hand_wired, set(tenant_model.CORE_PORT_VARS))
         self.assertNotIn("app_ui_port", tenant_model.CORE_PORT_VARS)  # upstreams on other machines
         self.assertNotIn("app_agent_port", tenant_model.CORE_PORT_VARS)
@@ -479,13 +478,118 @@ class Render(FixtureModel):
                                     "service": "ok-files-api"})
 
 
-class Inventory(unittest.TestCase):
-    def test_empty_registry_builds_an_empty_model(self):
-        root = Path(__file__).resolve().parent.parent
-        v = tenant_model.load_vars(root / "inventories/prod/group_vars/all")
-        self.assertEqual((v.get("edge_tenants"), v.get("edge_links")), ([], []))
-        m = tenant_model.build(v, root)
-        self.assertEqual({k: x for k, x in m.items() if x and k not in ("retire_forbidden", "tenant_name_pattern")}, {})
+class RealModel(unittest.TestCase):
+    """The real registry and manifests."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.v = tenant_model.load_vars(ROOT / "inventories/prod/group_vars/all")
+        cls.m = tenant_model.build(cls.v, ROOT)
+
+
+class Inventory(RealModel):
+    def test_tenants_and_links(self):
+        self.assertEqual([t["name"] for t in self.m["tenants"]], ["happybabytracker"])
+        self.assertEqual(self.m["links"], [])
+
+
+class Happybabytracker(RealModel):
+    """What the tenant kept from its hand-wired days."""
+    SECRETS = {"happybabytracker_internal_api_token": "i" * 48, "happybabytracker_session_seal_key": "s" * 48,
+               "happybabytracker_vapid_private_key": "v" * 43, "authelia_client_secret_happybabytracker": "c" * 64}
+
+    def setUp(self):
+        self.t = next(t for t in self.m["tenants"] if t["name"] == "happybabytracker")
+        self.s = {s["key"]: s for s in self.t["services"]}
+        self.origin = f"https://happybaby.{self.v['public_zone']}"
+
+    def with_settings(self, **settings):
+        v = copy.deepcopy(self.v)
+        next(e for e in v["edge_tenants"] if e["name"] == "happybabytracker")["settings"].update(settings)
+        return next(t for t in tenant_model.build(v, ROOT)["tenants"] if t["name"] == "happybabytracker")
+
+    def test_services_images_ports_and_network(self):
+        api, ui = self.s["api"], self.s["ui"]
+        self.assertEqual((api["name"], ui["name"]), ("happybabytracker-api", "happybabytracker-ui"))
+        self.assertEqual((api["image"], ui["image"]), (self.v["happybabytracker_api_image"], self.v["happybabytracker_ui_image"]))
+        self.assertEqual(api["ports"], [])  # 9210 is never published: only the UI reaches the API
+        self.assertEqual(ui["ports"], [{"host_port": 9212, "container_port": 9212}])
+        self.assertEqual((self.t["subnet"], self.t["retire_networks"]), ("172.16.200.32/28", ["edge_happybabytracker"]))
+        self.assertEqual(self.t["retire_paths"], ["happybabytracker"])  # the hand-wired env files' directory
+        self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"], ui["stop_grace_period"]),
+                         ("96m", "192m", "30s", None))
+        self.assertEqual((api["depends_on"], ui["depends_on"]), ([], ["happybabytracker-api"]))
+        self.assertEqual((api["healthcheck"], ui["healthcheck"]), (None, {"http": {"port": 9212, "path": "/healthz", "runtime": "node"}}))
+        self.assertEqual((api["needs_sso_issuer"], ui["needs_sso_issuer"]), (False, True))
+        self.assertEqual((api["files"], ui["files"], api["profile"], ui["profile"]), ([], [], None, None))
+
+    def test_the_existing_volume_is_adopted(self):
+        self.assertEqual(self.t["volumes"], [{"key": "data", "name": "edge_happybabytracker-data", "external": True}])
+        self.assertEqual(self.s["api"]["volumes"], [{"key": "data", "name": "edge_happybabytracker-data", "target": "/data"}])
+        self.assertEqual(self.s["ui"]["volumes"], [])
+        self.assertEqual([b for b in self.m["backups"] if b["tenant"] == "happybabytracker"],
+                         [{"tenant": "happybabytracker", "volume": "edge_happybabytracker-data", "file": "happybabytracker.db", "uid": 10001}])
+
+    def test_route_probes_client_and_group(self):
+        paths = ["/login", "/invite/*", "/reset/*", "/account", "/account/link-sso", "/admin/account/link-sso"]
+        self.assertEqual([r for r in self.m["routes"] if r["tenant"] == "happybabytracker"], [{
+            "tenant": "happybabytracker", "name": "ui", "zone": "public", "hostname": f"happybaby.{self.v['public_zone']}",
+            "host_port": 9212, "kind": "proxy", "path": None, "body_limit": None, "strip_sso_cookie": True, "staging_vm": "deny",
+            "flush": False, "general_zone": "happybabytracker_general",
+            "rate_limits": [{"zone": "happybabytracker_login", "like": "login", "methods": ["POST"], "paths": paths},
+                            {"zone": "happybabytracker_login_hourly", "like": "login_hourly", "methods": ["POST"], "paths": paths}]}])
+        self.assertEqual({p["name"]: (p["group"], p["url"], p["status"], p["certificate_hours"])
+                          for p in self.m["probes"] if p["name"].startswith("happybabytracker-")},
+                         {"happybabytracker-ui-public": ("public", f"{self.origin}/healthz", 200, 336),
+                          "happybabytracker-api-public": ("public", f"{self.origin}/healthz/api", 200, None)})
+        self.assertIn({"id": "happybabytracker", "kind": "web", "group": "happybabytracker", "redirect_uri": f"{self.origin}/auth/callback",
+                       "key": "authelia_client_secret_happybabytracker_pbkdf2"}, self.m["oidc_clients"])
+        self.assertIn("happybabytracker", self.m["sso_groups"])
+        self.assertNotIn("happybabytracker", self.v["sso_groups"])  # the model adds it, once
+
+    def test_sops_keys_keep_their_names(self):
+        self.assertEqual(self.t["secret_keys"], {
+            "internal_api_token": "happybabytracker_internal_api_token", "session_seal_key": "happybabytracker_session_seal_key",
+            "vapid_private_key": "happybabytracker_vapid_private_key", "oidc.web": "authelia_client_secret_happybabytracker"})
+        self.assertIn("authelia_client_secret_happybabytracker", self.m["oidc_pairs"])
+        self.assertFalse([k for k in self.m["owner_secrets"] if k.startswith("happybabytracker_")])  # the env admin was retired
+
+    def test_env_files_hold_exactly_the_contracted_variables(self):
+        env = tenant_model.render(self.t, self.SECRETS, self.v)["env"]
+        self.assertEqual(env["happybabytracker-api"], {
+            "INTERNAL_API_TOKEN": "i" * 48, "PUBLIC_ORIGIN": self.origin, "VAPID_PRIVATE_KEY": "v" * 43,
+            "VAPID_SUBJECT": self.origin, "NPI_SEARCH": "1", "AUTH_MODE": "oidc"})
+        self.assertEqual(env["happybabytracker-ui"], {
+            "INTERNAL_API_TOKEN": "i" * 48, "API_BASE_URL": "http://happybabytracker-api:9210", "ORIGIN": self.origin,
+            "OIDC_ISSUER": f"https://{self.v['authelia_public_hostname']}", "OIDC_CLIENT_ID": "happybabytracker",
+            "OIDC_CLIENT_SECRET": "c" * 64, "SESSION_SEAL_KEY": "s" * 48})
+
+    def test_npi_search_renders_1_or_nothing(self):  # the app accepts only 1 or unset
+        self.assertEqual(self.t["settings"], {"npi_search": True, "auth_mode": "oidc"})
+        env = tenant_model.render(self.with_settings(npi_search=False), self.SECRETS, self.v)["env"]
+        self.assertNotIn("NPI_SEARCH", env["happybabytracker-api"])
+
+    def test_auth_mode_is_one_the_api_accepts(self):
+        for mode in ("local", "oidc", "both"):
+            env = tenant_model.render(self.with_settings(auth_mode=mode), self.SECRETS, self.v)["env"]
+            self.assertEqual(env["happybabytracker-api"]["AUTH_MODE"], mode)
+        for mode in ("", "OIDC", "sso", "both "):
+            with self.subTest(mode), self.assertRaisesRegex(tenant_model.TenantError, "^happybabytracker: setting auth_mode"):
+                self.with_settings(auth_mode=mode)
+
+    def test_secret_shapes_mirror_the_apps_startup_checks(self):
+        # api/internal/constants MinSecretLen and the UI's SESSION_SEAL_KEY minimum; api/internal/config loadPush.
+        for key in ("happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
+            self.assertEqual(tenant_model.secret_problems(self.t, {**self.SECRETS, key: "x" * 32}, self.v), [])
+            self.assertRegex(" ".join(tenant_model.secret_problems(self.t, {**self.SECRETS, key: "x" * 31}, self.v)), f"{key}.*32")
+        key = "happybabytracker_vapid_private_key"
+        for good in ("A" * 43, "-_" + "z" * 41):
+            self.assertEqual(tenant_model.secret_problems(self.t, {**self.SECRETS, key: good}, self.v), [], good)
+        for bad, reason in (("v" * 42, "pattern"), ("v" * 44, "pattern"), ("v" * 42 + "+", "pattern"), ("v" * 42 + "/", "pattern"),
+                            ("v" * 42 + "=", "pattern"), ("v" * 42 + "'", "pattern"), ("v" * 43 + "\n", "cannot carry")):
+            problems = " ".join(tenant_model.secret_problems(self.t, {**self.SECRETS, key: bad}, self.v))
+            self.assertRegex(problems, f"{key}.*{reason}", repr(bad))
+            self.assertNotIn(bad.strip(), problems)
 
 
 class LoadVars(unittest.TestCase):

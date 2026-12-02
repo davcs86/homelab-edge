@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "roles/stack/templates"
 TENANT_TASKS = ROOT / "roles/tenant/tasks/tenant.yml"
 # Tenants still wired by hand in roles/stack; a migrated tenant is read from the model instead.
-HAND_WIRED = ("commsgun", "happybabytracker", "webhooks-mcp")
+HAND_WIRED = ("commsgun", "webhooks-mcp")
 SECTIONS = ("env", "caddy", "gatus", "oidc_clients", "sso_groups", "private_names", "backups", "compose")
 
 

@@ -40,7 +40,7 @@ jobs:
         run: python3 scripts/bump-image-pin-test.py
       - name: Every secret key the roles read exists in secrets/edge.sops.yaml
         run: python3 scripts/secrets-keys-test.py
-      - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (fixtures)
+      - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (fixtures and real)
         run: python3 scripts/tenant-manifest-test.py
       - name: Tenant snapshot tool - dotenv parser, Caddy per-host view, renames, diff, files from roles/tenant
         run: python3 scripts/tenant-snapshot-test.py
@@ -54,10 +54,6 @@ jobs:
         env:
           COMMSGUN_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/commsgun-config-test.py
-      - name: Happybabytracker env files (read back by docker compose), assertions and compose services
-        env:
-          HAPPYBABYTRACKER_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/happybabytracker-config-test.py
       - name: Webhooks-mcp env file per AUTH_MODE, its assert, host-gateway and the metadata route
         run: python3 scripts/webhooks-mcp-config-test.py
       - name: Authelia configuration renders to the SSO spec (portal, limits, LDAP, the nine OIDC clients)
@@ -153,7 +149,7 @@ jobs:
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/sso-stack-test.py
-      - name: Tenant role - compose template, a broken tenant beside healthy ones, restart on a secret-file change
+      - name: Tenant role - compose template, a broken tenant beside healthy ones, restart on a secret-file change, pinned images
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/tenant-stack-test.py

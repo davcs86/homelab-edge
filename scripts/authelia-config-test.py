@@ -94,7 +94,7 @@ ENV.filters["b64encode"] = lambda s: base64.b64encode(s.encode()).decode()
 ENV.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
 ENV.filters["from_json"] = json.loads
 ENV.filters["to_json"] = json.dumps
-CLIENT_KEYS = [c["key"] for c in V["authelia_oidc_clients"] if "key" in c]
+CLIENT_KEYS = [c["key"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"] if "key" in c]
 
 
 def fake_secrets():
@@ -221,10 +221,10 @@ class Clients(unittest.TestCase):
         self.assertFalse(re.search(r"localhost|127\.0\.0\.1|\[::1\]|http://", TEXT.split("clients:", 1)[1]))
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
-        groups = V["sso_groups"]
+        groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
         self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "webhooks-mcp", "commsgun", "happybabytracker"])
         apps = set(groups) - {"sso_people"}
-        self.assertEqual({c["group"] for c in V["authelia_oidc_clients"]}, apps)
+        self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
         self.assertEqual({c["authorization_policy"] for c in CLIENTS.values()}, apps)
 
@@ -438,7 +438,7 @@ class StackAssertions(unittest.TestCase):
         self.assertEqual(kinds, ["ansible.builtin.assert"] * (len(kinds) - len(writes)) + writes, kinds)
         self.assertEqual(sorted(writes), ["ansible.builtin.copy"] * 3 + ["ansible.builtin.template"])  # 2 env files, the SMTP CA
         names = [t.get("name") for t in TASKS]
-        self.assertLess(names.index("Happybabytracker secrets and configuration"), names.index(BLOCK_NAME))
+        self.assertLess(names.index("Commsgun secrets and configuration"), names.index(BLOCK_NAME))
         self.assertLess(names.index(BLOCK_NAME), names.index("Compose file"))
         dirs = find_task(TASKS, "Stack directories")["loop"]
         for d in ({"path": "{{ edge_root }}/authelia", "mode": "0750"}, {"path": "{{ edge_root }}/authelia/config", "mode": "0755"},
@@ -654,7 +654,7 @@ class DeployOrder(unittest.TestCase):
             want = {"admin_password": fake["lldap_admin_password"]}
             if cmd == "ensure":
                 want["bind_password"] = fake["authelia_ldap_bind_password"]
-                opts |= {"--groups": V["sso_groups"], "--bind-user": [V["authelia_ldap_bind_user"]],
+                opts |= {"--groups": V["sso_groups"] + V["edge_tenant_model"]["sso_groups"], "--bind-user": [V["authelia_ldap_bind_user"]],
                          "--bind-email": [V["authelia_ldap_bind_email"]]}
             got, key = {}, None
             for a in argv[3:]:
@@ -740,7 +740,8 @@ class TenantModel(unittest.TestCase):
         s = fake_secrets() | {"authelia_client_secret_ok_pbkdf2": "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}
         oidc = parse(render(s, FV))["identity_providers"]["oidc"]
         clients = {c["client_id"]: c for c in oidc["clients"]}
-        self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, CLIENTS)
+        real = {c["id"] for c in V["edge_tenant_model"]["oidc_clients"]}  # the fixture registry replaces the real one
+        self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, {k: v for k, v in CLIENTS.items() if k not in real})
         self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude"})
         origin = f"https://ok.{FV['public_zone']}"
         self.assertEqual(clients["ok"], {**CLIENTS["commsgun"], "client_id": "ok", "authorization_policy": "ok",
@@ -749,7 +750,8 @@ class TenantModel(unittest.TestCase):
                                                     "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
                                                     "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
         self.assertEqual(oidc["lifespans"]["custom"], {**OIDC["lifespans"]["custom"], "ok-mcp-claude": {"access_token": "5m"}})
-        self.assertEqual(oidc["authorization_policies"], {**OIDC["authorization_policies"], **{
+        core_policies = {k: v for k, v in OIDC["authorization_policies"].items() if k not in V["edge_tenant_model"]["sso_groups"]}
+        self.assertEqual(oidc["authorization_policies"], {**core_policies, **{
             g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
         argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)

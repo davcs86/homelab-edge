@@ -49,7 +49,8 @@ class PortalZones(unittest.TestCase):
         self.assertEqual(V["commsgun_ui_public_hostname"], f"commsgun.public.{d}")
         self.assertEqual(V["commsgun_enqueue_private_hostname"], f"comms.private.{d}")
         self.assertNotIn("happybabytracker_ui_private_hostname", V)  # SSO P6: the UI left *.private (EDGE-07 undone)
-        self.assertEqual(V["happybabytracker_ui_public_hostname"], f"happybaby.public.{d}")
+        self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "happybabytracker"],
+                         [f"happybaby.public.{d}"])
         self.assertEqual(V["lldap_ui_private_hostname"], f"lldap.private.{d}")
         self.assertEqual(V["authelia_public_hostname"], f"auth.public.{d}")
         self.assertEqual(V["status_private_hostname"], f"status.private.{d}")
@@ -209,8 +210,9 @@ class TenantRoutes(unittest.TestCase):
         self.same(files, handle(self.private, FV["commsgun_enqueue_private_hostname"])[1], (f":{FV['commsgun_enqueue_port']}", ":9302"))
         for lines in (ui, mcp, hooks, files):  # EDGE-02
             self.assertFalse([ln for ln in lines if "trusted_proxies" in ln or "X-Forwarded" in ln])
+        real_routes = sum(1 for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public")  # replaced by the fixtures
         self.assertEqual(sum(1 for ln in self.public if " host " in ln), sum(1 for ln in site_block(
-            render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) + 2)
+            render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) - real_routes + 2)
 
     def test_two_public_routes_of_one_tenant_get_their_own_general_zone(self):  # EDGE-12
         def api(m):
@@ -228,8 +230,11 @@ class TenantRoutes(unittest.TestCase):
         check = next(t for t in tasks if "_cert_check" in (t.get("vars") or {}))["vars"]["_cert_check"]
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
         real, fixture = (env.from_string(check).render(**v, playbook_dir="/p").split()[1:] for v in (V, FV))
-        self.assertEqual(fixture, real + [f"ok.{FV['public_zone']}", f"ok-mcp.{FV['public_zone']}"])
-        self.assertEqual(real[-1], V["status_private_hostname"])
+        tenant_names = [r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public"]
+        core = real[:len(real) - len(tenant_names)]
+        self.assertEqual(real, core + tenant_names)
+        self.assertEqual(fixture, core + [f"ok.{FV['public_zone']}", f"ok-mcp.{FV['public_zone']}"])
+        self.assertEqual(core[-1], V["status_private_hostname"])
 
     def test_fixture_private_names_get_a_record(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)

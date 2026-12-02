@@ -38,7 +38,6 @@ snapshot_as_app() {
   mv "$dir/$2" "$work/$3/"
   rmdir "$dir"
 }
-snapshot_as_app edge_happybabytracker-data happybabytracker.db happybabytracker 10001
 snapshot_as_app edge_authelia-data db.sqlite3 authelia 10001
 snapshot_as_app edge_lldap-data users.db lldap 10001
 snapshot_as_app edge_commsgun-data commsgun.db commsgun 10001
@@ -46,7 +45,7 @@ snapshot_as_app edge_commsgun-data commsgun.db commsgun 10001
 snapshot_as_app {{ b.volume }} {{ b.file }} {{ b.tenant }} {{ b.uid }}
 {% endfor %}
 
-( cd "$work" && find headscale happybabytracker authelia lldap commsgun{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %} {{ t }}{% endfor %} -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )
+( cd "$work" && find headscale authelia lldap commsgun{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %} {{ t }}{% endfor %} -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )
 tar -C "$work" -cf - . | age -R /etc/edge-backup/recipients.txt -o "$archive.partial"
 mv "$archive.partial" "$archive"
 sha256sum "$archive" | sed "s#$out_dir/##" > "$archive.sha256"

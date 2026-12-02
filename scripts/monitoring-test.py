@@ -69,6 +69,11 @@ class Rendered(unittest.TestCase):
                 self.assertIn(f"f=/opt/edge/tenants/{t['name']}/compose.yml", text)
                 self.assertIn(f"--filter label=com.docker.compose.project={t['name']} --filter health=unhealthy", text)
 
+    def test_happybabytracker_is_checked(self):
+        text = deadman(V, "/opt/edge")
+        self.assertIn("f=/opt/edge/tenants/happybabytracker/compose.yml", text)
+        self.assertIn("--filter label=com.docker.compose.project=happybabytracker --filter health=unhealthy", text)
+
     def test_an_empty_registry_renders_the_core_check_only(self):  # byte-identical to the script before tenants existed
         lines = deadman(EMPTY, "/opt/edge").splitlines()
         self.assertFalse([ln for ln in lines if "tenants/" in ln or "Tenant project" in ln or "{%" in ln], lines)
