@@ -209,9 +209,9 @@ in the visit form ("Find a US provider"): the app's smoke test never calls the r
 
 ## 8. Image updates
 
-The `bump-happybabytracker` workflow opens one PR (branch `bump/happybabytracker`) that pins both
-`happybabytracker_api_image` and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-happybabytracker →
-Run workflow** (optional digests to pin instead of the newest). It proposes nothing when the two images' revision labels
+The `bump-tenants` workflow opens one PR (branch `bump/happybabytracker`) that pins both
+`happybabytracker_api_image` and `happybabytracker_ui_image`: daily, or at once from **Actions → bump-tenants → Run
+workflow** with `tenant` `happybabytracker` (optional `digests`, `api=sha256:…,ui=sha256:…`, to pin instead of the newest). It proposes nothing when the two images' revision labels
 differ or are missing, so the API and the UI never ship from different commits. Merging deploys nothing: run
 **Actions → deploy** (`tailnet`) afterwards. A docs- or CI-only merge in `happybabytracker` also produces a bump PR that
 changes nothing on the edge. Before the deploy that brings the first SSO-capable image (§ 4), take an `edge-backup` archive
@@ -319,7 +319,7 @@ and the old CA name"). The order below is `docs/runbooks/onboard-service.md`'s "
 which says why each step is where it is.
 
 Fix forward first: a failed tenant deploy leaves the core and the other tenants running, and a bad image is undone by
-reverting the last `bump-happybabytracker` pull request (`git revert -m 1 <merge>`; #184, the latest, reverted cleanly
+reverting the last `bump/happybabytracker` pull request (`git revert -m 1 <merge>`; #184, the latest, reverted cleanly
 on 2026-12-02). Whatever you
 do, the data stays on `edge_happybabytracker-data`: nothing below removes or recreates it, and the tenant is brought
 down without `-v`.

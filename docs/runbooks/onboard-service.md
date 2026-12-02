@@ -118,7 +118,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences). What the model refuses is listed
    under "What a manifest may not hold or be named" below.
 2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
-   `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
+   `docs/versions.md` (`CLAUDE.md` rule 4). `bump-tenants` bumps them once step 3 names their repositories on ghcr.io.
 3. **Registry entry.** `name` (the manifest's), `source` (the tenant's GitHub repository, `<owner>/<repo>`), `manifest`,
    `images` (`<key>: {pin: <variable>, repository: <registry host>/<path>}`, the manifest's repository without tag or
    digest), a `subnet`: a `/28` inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a
@@ -127,7 +127,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    both `tenants.yml` and `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
    `extra_secrets`.
    `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the
-   matrix of image bumps. A tenant with neither field is not bumped automatically (its pins are edited by hand); one
+   matrix of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither field is not bumped automatically (its pins are edited by hand); one
    with some but not all of them, or with another shape, is refused there, naming the tenant and the field.
 4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
    for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
@@ -194,7 +194,7 @@ field and, for a clash, both sources; nothing on the edge changes:
   holds no data, so restore it from the backup.
 
 **Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
-`docs/versions.md` rows (rule 4) and its `bump-*` workflow, its runbook and its rows in `CLAUDE.md` and `README.md`, and
+`docs/versions.md` rows (rule 4; without its registry entry `bump-tenants` no longer bumps it), its runbook and its rows in `CLAUDE.md` and `README.md`, and
 the step 4 test entries; then deploy. Before the core starts, the deploy runs `docker compose -p <directory name> down` (never `-v`; with
 `-f <its compose file>` when there is one; without one, from `/`, after checking `/` holds no compose file or `.env`,
 which Compose would read) for each directory under `/opt/edge/tenants/`
@@ -212,7 +212,7 @@ What holds whatever you do: the data is on the adopted volume (`edge_happybabytr
 brought down without `-v`, and the core starts the service on the same volume.
 
 **Fix forward first.** A tenant that fails deploys alone: the core and the other tenants still converge, and the play
-names it at the end. A bad image is rolled back by reverting the tenant's last pin bump (its `bump-*` pull request: the
+names it at the end. A bad image is rolled back by reverting the tenant's last pin bump (its `bump/<tenant>` pull request: the
 pin lines in `versions.yml` and the row in `docs/versions.md`, so `git revert -m 1 <merge>`), which applies cleanly
 while it is the latest bump of that image (checked 2026-12-02: `git revert -m 1 4bafb02`, happybabytracker's bump #184,
 applies cleanly on top of the stage 1 clean-up). A secret or setting fault is fixed in SOPS, the registry or the
