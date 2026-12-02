@@ -11,9 +11,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import scratch_checkout  # noqa: E402
 
 # A path into the instance, as a file outside the resolver could spell it. Edge-side paths ({{ edge_root }}/tenants/<n>/,
 # /opt/edge/tenants/) and the playbooks' own group_vars are not the instance's, hence the look-behinds.
@@ -165,9 +168,9 @@ class Paths(unittest.TestCase):
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
 
 
-def playbook(path, env, *args):
-    r = subprocess.run(["ansible-playbook", *args, str(path)], cwd=ROOT, capture_output=True, text=True,
-                       env={**env, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_FORCE_COLOR": "0"})
+def playbook(path, env, *args, cwd=ROOT):
+    r = subprocess.run(["ansible-playbook", *args, str(path)], cwd=cwd, capture_output=True, text=True,
+                       env={**env, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_FORCE_COLOR": "0", "ANSIBLE_TIMEOUT": "3"})
     return r.returncode, r.stdout + r.stderr
 
 
@@ -175,43 +178,85 @@ def clean_env(**extra):
     return {**{k: v for k, v in os.environ.items() if k not in ("EDGE_INSTANCE_DIR", "ANSIBLE_INVENTORY")}, **extra}
 
 
+def plays_started(out):
+    return re.findall(r"^PLAY \[(.*?)\]", out, re.M)
+
+
+# The real hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
+UNREACHABLE = {"all": {"vars": {"ansible_host": "127.0.0.1", "ansible_port": 1}, "children": {
+    "edge": {"hosts": {"edge-sfo3-01": None}}, "database": {"hosts": {"db": None}},
+    "apps": {"hosts": {"xstockstrat-staging": None, "xstockstrat": None}}}}}
+WARNING = "[WARNING]"
+
+
 class Plays(unittest.TestCase):
-    """Every playbook loads the instance without a warning and refuses an inventory that is not the instance's."""
+    """Every playbook loads the instance without a warning, and refuses an inventory that is not the instance's under any
+    --limit and --tags, before any play reaches a host. Runs in a throwaway checkout whose inventories reach no real host."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
+        cls.co = scratch_checkout.Checkout(cls.tmp, outside=False)
+        instance.inventory_file(cls.co.inst).write_text(yaml.safe_dump(UNREACHABLE))
         cls.other = cls.tmp / "other"  # a second instance: only its inventory is needed for the check
-        shutil.copytree(instance.inventory_dir(), instance.inventory_dir(cls.other))
+        shutil.copytree(instance.inventory_dir(cls.co.inst), instance.inventory_dir(cls.other))
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp)
+
+    def run_in_checkout(self, name, env, *args):
+        return playbook(self.co.root / "playbooks" / name, env, *args, cwd=self.co.root)
 
     def test_no_playbook_prints_a_warning(self):
         for path in PLAYBOOKS:
             with self.subTest(path.name):
                 rc, out = playbook(path, clean_env(), "--syntax-check")
                 self.assertEqual(rc, 0, out)
-                self.assertEqual([ln for ln in out.splitlines() if "[WARNING]" in ln], [])
+                self.assertEqual([ln for ln in out.splitlines() if WARNING in ln], [])
+
+    def assert_refused(self, out, rc):
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("source scripts/instance.sh", out)
+        self.assertEqual(plays_started(out), ["Check the instance"])  # the whole run stops, on every host
 
     def test_every_playbook_refuses_an_instance_whose_inventory_it_does_not_use(self):
         half = clean_env(EDGE_INSTANCE_DIR=str(self.other))  # the variable alone, scripts/instance.sh not sourced
         for path in PLAYBOOKS:
             with self.subTest(path.name):
-                # --start-at-task: nothing before the check runs, and without the check nothing runs at all.
-                rc, out = playbook(path, half, "--start-at-task", "The inventory is the instance's")
-                self.assertNotEqual(rc, 0, out)
-                self.assertIn("source scripts/instance.sh", out)
-                self.assertEqual(re.findall(r"^PLAY \[(.*?)\]", out, re.M), ["Check the instance"])
+                rc, out = self.run_in_checkout(path.name, half)
+                self.assert_refused(out, rc)
 
-    def test_the_check_passes_for_the_default_and_a_resolved_instance(self):
-        resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))
-        for name, env in (("default", clean_env()), ("resolved", resolved)):
-            with self.subTest(name):
-                rc, out = playbook(ROOT / "playbooks/instance-check.yml", env)
+    def test_the_refusal_holds_under_limit_and_tags(self):
+        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))
+        cases = (("app.yml", "--limit", "xstockstrat-staging"),  # as .github/workflows/app-host.yml runs it
+                 ("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
+                 ("site.yml", "--tags", "base"), ("db.yml", "--limit", "db", "--tags", "nothing-matches"))
+        for name, *args in cases:
+            with self.subTest(name=name, args=args):
+                rc, out = self.run_in_checkout(name, half, *args)
+                self.assert_refused(out, rc)
+
+    def test_the_check_has_hosts_under_any_limit_and_tags(self):
+        for name, *args in (("app.yml", "--limit", "xstockstrat-staging"), ("provision.yml",), ("site.yml", "--tags", "base")):
+            with self.subTest(name=name, args=args):
+                rc, out = self.run_in_checkout(name, clean_env(), *args, "--list-hosts", "--list-tasks")
                 self.assertEqual(rc, 0, out)
-                self.assertEqual([ln for ln in out.splitlines() if "[WARNING]" in ln], [])
+                check = out.split("Check the instance", 1)[1].split("play #", 1)[0]
+                self.assertNotIn("hosts (0)", check)
+                self.assertIn("The inventory is the instance's", check)
+
+    def test_the_check_passes_for_the_default_a_resolved_instance_and_a_directory_source(self):
+        resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))
+        cases = (("default", clean_env(), ()), ("resolved", resolved, ()),
+                 ("directory", clean_env(), ("-i", str(instance.inventory_dir(self.co.inst)))),
+                 ("limited", clean_env(), ("--limit", "xstockstrat-staging")))  # the host's port is closed: no connection
+        for name, env, args in cases:
+            with self.subTest(name):
+                rc, out = self.run_in_checkout("instance-check.yml", env, *args)
+                self.assertEqual(rc, 0, out)
+                if name != "directory":  # a directory source makes Ansible try known_hosts as an inventory and warn
+                    self.assertEqual([ln for ln in out.splitlines() if WARNING in ln], [])
 
 
 if __name__ == "__main__":
