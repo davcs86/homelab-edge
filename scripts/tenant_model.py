@@ -133,6 +133,17 @@ def _unresolved_refs(schema):
         pending.extend((sub, resolver.in_subresource(sub)) for sub in resource.subresources())
 
 
+def _bare_yaml_problem(what: str, text: str) -> str | None:
+    """A name written bare into a YAML file (Compose's project, network, volume and profile names, Authelia's policy
+    names) must read back as that string; YAML 1.1 (PyYAML, Ansible) reads more words as non-strings than 1.2 does."""
+    try:
+        if yaml.safe_load(text) == text:
+            return None
+    except yaml.YAMLError:
+        pass
+    return f"{what} {text} is not a string to YAML, where it is written bare"
+
+
 def _sops_key(tenant: str, name: str) -> str:
     return f"{tenant}_{name}".replace("-", "_")
 
@@ -302,6 +313,11 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict) -> dict:
 
     adopt = entry.get("adopt_volumes", {})
     volume_keys = list(dict.fromkeys(k for s in services_decl.values() for k in s.get("volumes", {})))
+    for problem in [_bare_yaml_problem("volume", k) for k in volume_keys] + [
+            _bare_yaml_problem("adopted volume", v) for v in adopt.values()] + [
+            _bare_yaml_problem("profile", s["profile"]) for s in services_decl.values() if "profile" in s]:
+        if problem:
+            raise fail(problem)
     for vkey in sorted(set(adopt) - set(volume_keys)):
         raise fail(f"adopt_volumes names {vkey}, which no service mounts")
     volumes = [{"key": k, "name": adopt.get(k, f"{name}_{k}"), "external": k in adopt} for k in volume_keys]
@@ -514,6 +530,10 @@ def build(vars: dict, root: Path) -> dict:
     names = [e["name"] for e in registry["edge_tenants"]]
     if len(set(names)) != len(names):
         raise TenantError("registry", "a tenant name repeats")
+    for label, name in [(n, n) for n in names] + [(f"link {lk['name']}", lk["name"]) for lk in registry["edge_links"]]:
+        problem = _bare_yaml_problem("name", name)
+        if problem:
+            raise TenantError(label, problem)
     core_ports = _core_ports(vars) if registry["edge_tenants"] else {}
 
     links_by_tenant = {}

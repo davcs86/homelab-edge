@@ -543,6 +543,104 @@ class Refusals(unittest.TestCase):
             build_with(manifest_edit=lambda m: m["routes"]["ui"]["rate_limits"].append({"name": "nope"}))
 
 
+def set_path(path, value):
+    """A manifest edit setting the value at `path` (keys and list indexes) to `value`."""
+    def edit(m):
+        target = m
+        for seg in path[:-1]:
+            target = target[seg]
+        target[path[-1]] = value
+    return edit
+
+
+# Each class of character that means something in a file a manifest value reaches: quotes and commas (Authelia's flow
+# lists), line breaks, braces and `$` (Jinja, Caddy placeholders, Compose interpolation), backticks and spaces (Caddyfile
+# tokens), `#` (comments), and the rest of YAML's and the Caddyfile's indicators.
+METACHARACTERS = ("'", '"', ",", "\n", "\r", "\t", "{", "}", "$", "`", " ", "#", ":", "[", "]", "&", "!", "|", ">", "<",
+                  "%", "@", "?", "\\", ";", "(", ")", "=", "+", "^")
+URL_PATHS = (("ok", ("oidc", 0, "redirect_path")), ("ok-mcp", ("routes", "mcp", "path")), ("ok", ("probes", 0, "path")),
+             ("ok", ("services", "ui", "healthcheck", "http", "path")), ("ok", ("routes", "ui", "rate_limits", 0, "paths", 0)))
+
+
+def where(path):
+    """The refusal's field; a web client's oneOf names the client (the mcp branch's `client`), not the field."""
+    return r"oidc\.0\.(client|redirect_path)" if path[0] == "oidc" else re.escape(".".join(map(str, path)))
+
+
+class ValuesStayData(unittest.TestCase):
+    """A manifest or registry string reaches Caddy's, Gatus's, Authelia's and Compose's files only in a form that file
+    reads as one value: its schema rule makes it inert there, or the template serialises it (authelia-config-test.py)."""
+
+    def test_the_reviews_probes_are_refused(self):
+        with self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: {where(('oidc',))}: "):
+            build_with(manifest_edit=set_path(("oidc", 0, "redirect_path"), "/cb','https://evil.example/cb"))
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^ok-mcp: routes\.mcp\.path: "):
+            build_with("ok-mcp", manifest_edit=set_path(("routes", "mcp", "path"), "/mcp','https://happybaby.public.example/victim"))
+
+    def test_a_url_path_holds_only_url_path_characters(self):
+        for name, path in URL_PATHS:
+            for c in METACHARACTERS:
+                with self.subTest(path=path, c=c), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: {where(path)}: "):
+                    build_with(name, manifest_edit=set_path(path, f"/a{c}b"))
+
+    def test_a_wildcard_is_only_a_rate_limit_matchers(self):
+        m = build_with(manifest_edit=set_path(URL_PATHS[-1][1], "/invite/*"))
+        self.assertEqual(next(r for r in m["routes"] if r["tenant"] == "ok")["rate_limits"][0]["paths"][0], "/invite/*")
+        for name, path in URL_PATHS[:-1]:
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, rf"^{name}: {where(path)}: "):
+                build_with(name, manifest_edit=set_path(path, "/a/*"))
+
+    def test_other_rendered_strings_refuse_every_metacharacter(self):
+        """Names, labels, sizes and paths that land in a rendered file other than as a URL path."""
+        def registry(fn):
+            return lambda c: {"registry_edit": lambda v: fn(v, c)}
+
+        def manifest(path):
+            return lambda c: {"manifest_edit": set_path(path, (path[-1] == "path" or path[-2] == "volumes") * "/" + f"a{c}b")}
+        fields = (("ok", "route label", registry(lambda v, c: v["edge_tenants"][0]["routes"]["ui"].update(label=f"a{c}b"))),
+                  ("ok", "adopted volume", registry(lambda v, c: v["edge_tenants"][0].update(adopt_volumes={"data": f"a{c}b"}))),
+                  ("ok", "link name", registry(lambda v, c: v["edge_links"][0].update(name=f"a{c}b"))),
+                  ("ok", "default label", manifest(("routes", "ui", "default_label"))),
+                  ("ok", "probe name", manifest(("probes", 0, "name"))),
+                  ("ok-mcp", "mcp client name", manifest(("oidc", 0, "name"))),
+                  ("ok-mcp", "mcp scope", manifest(("oidc", 0, "scopes", 0))),
+                  ("ok", "rate-limit name", manifest(("routes", "ui", "rate_limits", 0, "name"))),
+                  ("ok", "role", manifest(("roles", 0))),
+                  ("ok", "volume key", lambda c: {"manifest_edit": lambda m: m["services"]["api"]["volumes"].update({f"a{c}b": "/x"})}),
+                  ("ok", "volume target", manifest(("services", "api", "volumes", "data"))),
+                  ("ok-files", "file path", manifest(("services", "api", "files", 0, "path"))),
+                  ("ok", "backup file", manifest(("backup", 0, "sqlite"))),
+                  ("ok", "image repository", manifest(("images", "api", "repository"))),
+                  ("ok-files", "TLS server name", manifest(("secrets", "smtp_tls", "server_name"))),
+                  ("ok-files", "profile", manifest(("services", "admin", "profile"))),
+                  ("ok", "env name", lambda c: {"manifest_edit": lambda m: m["services"]["api"]["env"].update({f"A{c}B": "x"})}),
+                  ("ok", "body limit", lambda c: {"manifest_edit": set_path(("routes", "ui", "body_limit"), f"1{c}MB")}),
+                  ("ok", "stop grace period", lambda c: {"manifest_edit": set_path(("services", "api", "stop_grace_period"), f"3{c}0s")}),
+                  ("ok", "mem limit", lambda c: {"manifest_edit": set_path(("services", "api", "mem_limit"), f"9{c}6m")}),
+                  ("ok-mcp", "token lifespan", lambda c: {"manifest_edit": set_path(("oidc", 0, "access_token"), f"5{c}m")}))
+        for name, label, edits in fields:
+            for c in METACHARACTERS:
+                if (label, c) == ("mcp scope", ":"):  # scopes such as repo:read; Authelia's template serialises them
+                    continue
+                with self.subTest(field=label, c=c), self.assertRaisesRegex(tenant_model.TenantError, rf"^({name}|registry|link .*): "):
+                    build_with(name, **edits(c))
+
+    def test_a_name_yaml_reads_as_no_string_is_refused(self):
+        """These land bare in YAML: Compose's project, network, volume and profile names, Authelia's policy names."""
+        for word in ("null", "true", "false", "yes", "no", "on", "off"):
+            cases = (("ok", {"manifest_edit": lambda m, w=word: m["services"]["api"]["volumes"].update({w: "/x"})}, rf"^ok: volume {word} "),
+                     ("ok-files", {"manifest_edit": set_path(("services", "admin", "profile"), word)}, rf"^ok-files: profile {word} "),
+                     ("ok", {"registry_edit": lambda v, w=word: v["edge_links"][0].update(name=w)}, rf"^link {word}: "),
+                     ("ok", {"manifest_edit": lambda m, w=word: m.update(name=w),
+                             "registry_edit": lambda v, w=word: v["edge_tenants"][0].update(name=w)}, rf"^{word}: "))
+            for name, edits, message in cases:
+                with self.subTest(word=word, message=message), self.assertRaisesRegex(tenant_model.TenantError, message + ".*YAML"):
+                    build_with(name, **edits)
+        for adopted in ("123", "1_0", "Yes", "NULL", "0x1f", "1.5", "True"):
+            with self.subTest(adopted=adopted), self.assertRaisesRegex(tenant_model.TenantError, rf"^ok: adopted volume {adopted} .*YAML"):
+                build_with(registry_edit=lambda v, a=adopted: v["edge_tenants"][0].update(adopt_volumes={"data": a}))
+
+
 class Render(FixtureModel):
     def test_env_values(self):
         env = render_with()["env"]
