@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Validates tenant manifests and the registry (edge_tenants, edge_links) and builds the tenant model; render() resolves
 one tenant's env values and secret files. Manifests are data: nothing in them is run or templated."""
+import argparse
 import ipaddress
 import json
 import posixpath
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -564,6 +566,34 @@ def secret_keys(root: Path, vars: dict) -> set[str]:
     return keys | {f"{k}_pbkdf2" for k in model["oidc_pairs"]}
 
 
+def bump_matrix(vars: dict, root: Path) -> list[dict]:
+    """The bump workflow's matrix: each tenant's source repository and, in manifest order, its images' pin variables and
+    repositories. These values reach a shell and the GitHub API, so each is checked by tenant before the model is built."""
+    defs = json.loads((SCHEMAS / "tenant-registry.schema.json").read_text())["$defs"]
+    shapes = {"source": "<owner>/<repo> on GitHub", "image_repository": "ghcr.io/<owner>/<name>, without tag or digest"}
+    for e in vars.get("edge_tenants") or []:
+        if not isinstance(e, Mapping) or not isinstance(e.get("name"), str) or not isinstance(e.get("images"), Mapping):
+            continue  # build() refuses the entry
+        fields = [("source", e.get("source"), "source")] + [
+            (f"images.{k}.repository", i.get("repository"), "image_repository") for k, i in e["images"].items() if isinstance(i, Mapping)]
+        for field, value, shape in fields:
+            if value is None:
+                raise TenantError(e["name"], f"{field} is missing")
+            if not isinstance(value, str) or not re.search(python_pattern(defs[shape]["pattern"]), value):
+                raise TenantError(e["name"], f"{field} {value!r} is not {shapes[shape]}")
+    build(vars, root)
+    matrix = []
+    for e in vars["edge_tenants"]:
+        images = []
+        for key, image in yaml.safe_load((Path(root) / e["manifest"]).read_text())["images"].items():
+            repository = e["images"][key]["repository"]
+            if repository != image["repository"]:
+                raise TenantError(e["name"], f"images.{key}.repository {repository} is not the manifest's {image['repository']}")
+            images.append({"name": key, "pin": e["images"][key]["pin"], "repository": repository})
+        matrix.append({"tenant": e["name"], "source": e["source"], "images": images})
+    return matrix
+
+
 def _tojson(value) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True).replace("'", "\\u0027")
 
@@ -711,3 +741,14 @@ def render(tenant: dict, secrets: Mapping, vars: dict) -> dict:
     files = [{"path": f["source"], "content": secrets[tenant["secret_keys"][f["secret"]]], "uid": f["uid"], "mode": f["mode"],
               "service": s["name"]} for s in tenant["services"] for f in s["files"]]
     return {"env": env, "files": files}
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="bump-matrix: print the bump workflow's matrix for the prod registry as one line of JSON")
+    ap.add_argument("command", choices=["bump-matrix"])
+    ap.parse_args()
+    root = SCHEMAS.parent
+    try:
+        print(json.dumps(bump_matrix(load_vars(root / "inventories/prod/group_vars/all"), root), separators=(",", ":")))
+    except TenantError as e:
+        sys.exit(str(e))

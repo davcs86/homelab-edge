@@ -49,8 +49,8 @@ def route(t, name):
     return next(r for r in M["routes"] if r["tenant"] == t and r["name"] == name)
 
 
-def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None):
-    """Builds from a temporary copy of the fixtures after editing one manifest and/or the registry."""
+def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registry_edit=None, model=tenant_model.build):
+    """Builds (or runs `model`) from a temporary copy of the fixtures after editing one manifest and/or the registry."""
     d = Path(tempfile.mkdtemp())
     try:
         shutil.copytree(FIXTURES, d, dirs_exist_ok=True)
@@ -64,7 +64,7 @@ def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registr
         v = copy.deepcopy(VARS)
         if registry_edit:
             registry_edit(v)
-        return tenant_model.build(v, d)
+        return model(v, d)
     finally:
         shutil.rmtree(d)
 
@@ -689,6 +689,64 @@ class ExtraSecrets(FixtureModel):
                 self.build(["app_key_b"], decl=decl)
 
 
+class BumpMatrix(FixtureModel):
+    def test_bump_matrix_lists_every_tenant_with_its_images(self):
+        self.assertEqual(tenant_model.bump_matrix(VARS, FIXTURES), [
+            {"tenant": "ok", "source": "example/ok", "images": [
+                {"name": "api", "pin": "ok_api_image", "repository": "ghcr.io/example/ok-api"},
+                {"name": "ui", "pin": "ok_ui_image", "repository": "ghcr.io/example/ok-ui"}]},
+            {"tenant": "ok-mcp", "source": "example/ok-mcp", "images": [
+                {"name": "app", "pin": "ok_mcp_image", "repository": "ghcr.io/example/ok-mcp"}]},
+            {"tenant": "ok-files", "source": "example/ok-files", "images": [
+                {"name": "api", "pin": "ok_files_image", "repository": "ghcr.io/example/ok-files"}]},
+        ])
+
+    def test_bump_matrix_follows_the_manifests_image_order(self):
+        def reorder(v):
+            v["edge_tenants"][0]["images"] = dict(reversed(v["edge_tenants"][0]["images"].items()))
+        m = build_with(registry_edit=reorder, model=tenant_model.bump_matrix)
+        self.assertEqual([i["name"] for i in m[0]["images"]], ["api", "ui"])
+
+    def test_bump_matrix_refuses_a_tenant_without_source_or_repository(self):
+        def drop(index, *path):
+            def edit(v):
+                d = v["edge_tenants"][index]
+                for p in path[:-1]:
+                    d = d[p]
+                del d[path[-1]]
+            return edit
+        for index, path, message in ((1, ("source",), "^ok-mcp: source is missing"),
+                                     (0, ("images", "ui", "repository"), "^ok: images.ui.repository is missing")):
+            with self.subTest(path), self.assertRaisesRegex(tenant_model.TenantError, message):
+                build_with(registry_edit=drop(index, *path), model=tenant_model.bump_matrix)
+        build_with(registry_edit=drop(1, "source"))  # the deploy does not read them
+
+    def test_bump_matrix_refuses_a_source_or_repository_of_another_shape(self):
+        sources = ("example/ok x", "example/..", "example/.", "../ok", "example", "example/ok/more", "-example/ok",
+                   "https://github.com/example/ok", "github.com/example/ok", "example/ok;id", "example/$(id)",
+                   "example/ok`id`", "example/ok\n", "example/ok@v1", "")
+        repositories = ("ghcr.io/example/ok-ui:1.0", "ghcr.io/example/ok-ui@sha256:" + "2" * 64, "https://ghcr.io/example/ok-ui",
+                        "ghcr.io/example/ok ui", "ghcr.io/example/../ok-ui", "ghcr.io/example/..", "ghcr.io/Example/ok-ui",
+                        "ghcr.io/example/ok-ui;id", "ghcr.io/example/$(id)", "ghcr.io/example/ok-ui\n", "docker.io/example/ok-ui",
+                        "ghcr.io/ok-ui", "ghcr.io/example/ok/ui", "")
+        cases = [("source", s, lambda v, s=s: v["edge_tenants"][1].update(source=s), "ok-mcp") for s in sources]
+        cases += [("images.ui.repository", r, lambda v, r=r: v["edge_tenants"][0]["images"]["ui"].update(repository=r), "ok")
+                  for r in repositories]
+        for field, value, edit, name in cases:
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(tenant_model.TenantError, f"^{re.escape(name)}: {re.escape(field)} "):
+                    build_with(registry_edit=edit, model=tenant_model.bump_matrix)
+                with self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.[01]\\.{re.escape(field)}: "):
+                    build_with(registry_edit=edit)
+
+    def test_bump_matrix_refuses_a_repository_that_is_not_the_manifests(self):
+        def other(v):
+            v["edge_tenants"][0]["images"]["ui"]["repository"] = "ghcr.io/example/ok-api"
+        with self.assertRaisesRegex(tenant_model.TenantError,
+                                    "^ok: images.ui.repository ghcr.io/example/ok-api is not the manifest's ghcr.io/example/ok-ui"):
+            build_with(registry_edit=other, model=tenant_model.bump_matrix)
+
+
 class RealModel(unittest.TestCase):
     """The real registry and manifests."""
 
@@ -704,6 +762,18 @@ class Inventory(RealModel):
         self.assertEqual([lk["name"] for lk in self.m["links"]], ["authelia-smtp"])
         self.assertEqual(self.m["role_groups"], [])  # no real tenant declares roles yet
         self.assertEqual([c["id"] for c in self.m["oidc_clients"] if c["groups"]], [])
+
+    def test_the_bump_matrix_is_what_the_three_bump_workflows_hard_code(self):
+        self.assertEqual(tenant_model.bump_matrix(self.v, ROOT), [
+            {"tenant": "happybabytracker", "source": "davcs86/happybabytracker", "images": [
+                {"name": "api", "pin": "happybabytracker_api_image", "repository": "ghcr.io/davcs86/happybabytracker-api"},
+                {"name": "ui", "pin": "happybabytracker_ui_image", "repository": "ghcr.io/davcs86/happybabytracker-ui"}]},
+            {"tenant": "webhooks-mcp", "source": "davcs86/webhooks-mcp", "images": [
+                {"name": "app", "pin": "webhooks_mcp_image", "repository": "ghcr.io/davcs86/webhooks-mcp"}]},
+            {"tenant": "commsgun", "source": "davcs86/commsgun", "images": [
+                {"name": "api", "pin": "commsgun_api_image", "repository": "ghcr.io/davcs86/commsgun-api"},
+                {"name": "ui", "pin": "commsgun_ui_image", "repository": "ghcr.io/davcs86/commsgun-ui"}]},
+        ])
 
 
 class WebhooksMcp(RealModel):
@@ -1140,6 +1210,29 @@ class ModelHelperCli(unittest.TestCase):
             real = tenant_model.build(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root)
             self.assertEqual([t["name"] for t in m["tenants"]], [t["name"] for t in real["tenants"]] + ["ok", "ok-mcp", "ok-files"])
             self.assertEqual([lk["name"] for lk in m["links"]], [lk["name"] for lk in real["links"]] + ["core-smtp"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_bump_matrix_prints_the_real_matrix_as_one_line_of_json(self):
+        root = Path(__file__).resolve().parent.parent
+        r = subprocess.run([sys.executable, str(root / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True,
+                           text=True, cwd=tempfile.gettempdir())
+        self.assertEqual((r.returncode, r.stderr, r.stdout.count("\n")), (0, "", 1))
+        self.assertEqual(json.loads(r.stdout),
+                         tenant_model.bump_matrix(tenant_model.load_vars(root / "inventories/prod/group_vars/all"), root))
+
+    def test_bump_matrix_names_the_tenant_and_shows_no_traceback(self):
+        root = Path(__file__).resolve().parent.parent
+        d = Path(tempfile.mkdtemp())
+        try:
+            shutil.copytree(root / "inventories/prod/group_vars/all", d / "inventories/prod/group_vars/all")
+            shutil.copytree(root / "tenants", d / "tenants")
+            shutil.copytree(root / "schemas", d / "schemas")
+            shutil.copytree(root / "scripts", d / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+            registry = d / "inventories/prod/group_vars/all/tenants.yml"
+            registry.write_text(registry.read_text().replace("    source: davcs86/commsgun\n", "", 1))
+            r = subprocess.run([sys.executable, str(d / "scripts/tenant_model.py"), "bump-matrix"], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", "commsgun: source is missing\n"))
         finally:
             shutil.rmtree(d)
 

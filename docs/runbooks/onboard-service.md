@@ -118,11 +118,15 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    flags, `\A`/`\Z`, or Unicode `\d`/`\w`; the spec's § 6.3 lists the differences).
 2. **Pins.** Each image is a digest pin: a new line in `inventories/prod/group_vars/all/versions.yml` and its row in
    `docs/versions.md` (`CLAUDE.md` rule 4). The `bump-*` workflows cover only the existing tenants.
-3. **Registry entry.** `name` (the manifest's), `manifest`, `images` (`<key>: {pin: <variable>}`), a `subnet`: a `/28`
-   inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a `zone` (`public` or `private`),
-   a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not bound by the core). CI also
-   builds the test fixtures beside the real registry, so the subnet and port must be free in both `tenants.yml` and
-   `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`, `extra_secrets`.
+3. **Registry entry.** `name` (the manifest's), `source` (the tenant's GitHub repository, `<owner>/<repo>`), `manifest`,
+   `images` (`<key>: {pin: <variable>, repository: ghcr.io/<owner>/<name>}`, the manifest's repository without tag or
+   digest), a `subnet`: a `/28` inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a
+   `zone` (`public` or `private`), a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not
+   bound by the core). CI also builds the test fixtures beside the real registry, so the subnet and port must be free in
+   both `tenants.yml` and `scripts/tenant-fixtures/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
+   `extra_secrets`.
+   `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the
+   matrix of image bumps, and refuses a tenant without them or with another shape, naming the tenant and the field.
 4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
    for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
    `scripts/init-secrets-test.py`. Then run them (after `pip install -r requirements.txt`): the model builds the real
