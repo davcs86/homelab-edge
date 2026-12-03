@@ -200,7 +200,7 @@ refuses a username that already has a row.
 
 Since P5 Authelia mails through commsgun. Its template and tasks read the server, login, sender, TLS name and CA only
 from the inventory's `sso_smtp`: the address and TLS name are literals that repeat commsgun's link `authelia-smtp` and its
-SMTP TLS set (`scripts/tenant-manifest-test.py` keeps them equal), the rest are the SOPS keys `commsgun_app_key_authelia`,
+SMTP TLS set (`scripts/check-instance.sh` keeps them equal), the rest are the SOPS keys `commsgun_app_key_authelia`,
 `commsgun_senders.authelia.default_sender` and `commsgun_smtp_tls_ca_crt` (written as `authelia/config/certs/authelia-smtp-ca.crt`).
 
 The file notifier is the fallback while commsgun stays down: a PR replaces the `notifier.smtp` block in

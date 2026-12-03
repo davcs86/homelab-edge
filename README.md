@@ -100,11 +100,12 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `playbooks/db.yml` | database host: PostgreSQL + TimescaleDB, PgBouncer, pgBackRest (`docs/runbooks/db-host.md`) |
 | `playbooks/app.yml` | Compose app VMs: users, Tailscale, pinned Docker, the app-deploy gate (`docs/runbooks/deploy-compose-app.md`) |
-| `scripts/` | offline tests (`policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `scripts/` | `check-instance.sh` (validates an instance, the owner's in CI's `instance` job, without comparing its values with a literal); offline tests, run on `examples/instance` (`EDGE_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
 | `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
 | `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
 | `instance/policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
 | `roles/stack/templates/` | `Caddyfile`, headscale `config.yaml`, ntfy `server.yml`, Gatus `config.yaml`, Authelia `configuration.yml`, `compose.yml` |
+| `examples/instance/` | the example instance on `example.com` the platform's tests run on, its secrets encrypted to a committed test key (`examples/instance/README.md`) |
 | `instance/` | the owner's instance, every path into it resolved by `scripts/instance.py` (`EDGE_INSTANCE_DIR`, default `instance`; shell twin `scripts/instance.sh`, Ansible `playbooks/group_vars/all/instance.yml`) |
 | `instance/inventory/group_vars/all/` | `main.yml` (settings), `tenant-versions.yml` (tenant image pins; rationale in `instance/docs/tenant-versions.md`), `generated.yml` (reserved IP) |
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
@@ -176,8 +177,8 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 | SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
 | Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
-| Grants and tags (test with `scripts/policy-test.sh`) | [`instance/policy/policy.hujson`](instance/policy/policy.hujson) |
-| Public routes and limits (test with `scripts/caddy-routing-test.sh`) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and [`instance/tenants/registry.yml`](instance/tenants/registry.yml) |
+| Grants and tags (test with `scripts/check-instance.sh instance`) | [`instance/policy/policy.hujson`](instance/policy/policy.hujson) |
+| Public routes and limits (test with `scripts/caddy-routing-test.sh` on the example; `scripts/check-instance.sh instance` validates the owner's) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and [`instance/tenants/registry.yml`](instance/tenants/registry.yml) |
 | What each secret file holds | [`instance/secrets/README.md`](instance/secrets/README.md) |
 | Set up Proxmox by hand (interactive script) | [`docs/runbooks/proxmox-setup.md`](docs/runbooks/proxmox-setup.md) |
 | Every pinned version and why | [`docs/versions.md`](docs/versions.md) |

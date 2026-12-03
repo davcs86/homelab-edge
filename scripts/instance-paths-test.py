@@ -26,7 +26,7 @@ tenant_test_vars.require_example()
 
 # A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
 # paths (/opt/edge/…, {{ edge_root }}/…) and the playbooks' own group_vars are not the instance's.
-ON_EDGE = r"(?<!edge/)(?<!\}\}/)"
+ON_EDGE = r"(?<!/opt/edge/)(?<!\}\}/)"
 FORBIDDEN = {
     "old inventory": r"inventories/prod",
     "instance path": r"(?<![\w-])instance/(?:inventory|secrets|tenants|policy|docs|\.sops\.yaml)",
@@ -193,7 +193,8 @@ class Paths(unittest.TestCase):
                      '"$GITHUB_WORKSPACE/secrets/edge.sops.yaml"', "$ROOT/policy/policy.hujson",
                      'ROOT / "secrets" / "edge.sops.yaml"', 'os.path.join("instance", "tenants")', 'root / "tenants" / "registry.yml"',
                      'ROOT / "instance" / name', 'Path("tenants") / name / "manifest.yml"', 'root.joinpath("secrets", name)',
-                     'shutil.copytree(root / "tenants", d / "tenants")'):
+                     'shutil.copytree(root / "tenants", d / "tenants")', "homelab-edge/secrets/edge.sops.yaml",
+                     "wt-edge/tenants/registry.yml", "my-edge/policy/policy.hujson"):
             with self.subTest(text):
                 self.assertTrue(forbidden(text))
         for text in ("{{ edge_root }}/tenants/{{ t.name }}/compose.yml", "/opt/edge/tenants/ok/compose.yml", 'f"tenants/{name}"',
@@ -365,7 +366,8 @@ def unclean_children(text):
 def child_suites():
     """Every Python test suite and the helpers that start children for them."""
     found = sorted({*ROOT.glob("scripts/*-test.py"), *ROOT.glob("tools/test_*.py"), ROOT / "scripts/scratch_checkout.py",
-                    ROOT / "scripts/tenant_test_vars.py", ROOT / "scripts/example-secrets.py"})
+                    ROOT / "scripts/tenant_test_vars.py", ROOT / "scripts/example-secrets.py",
+                    ROOT / "scripts/check_instance.py"})
     return [str(p.relative_to(ROOT)) for p in found]
 
 
@@ -454,8 +456,8 @@ class ChildEnvironment(unittest.TestCase):
     def test_every_shell_suite_that_starts_ansible_runs_under_the_allow_list(self):
         suites = sorted(ROOT.glob("scripts/*-test.sh")) + [p for p in [ROOT / "scripts/check-instance.sh"] if p.exists()]
         starts = [p for p in suites if re.search(r"^[^#]*\bansible(?:-playbook)?\s", p.read_text(), re.M)]
-        self.assertIn(ROOT / "scripts/caddy-routing-test.sh", starts)
-        self.assertEqual([str(p.relative_to(ROOT)) for p in starts if 'child_env_reexec "$0" "$@"' not in p.read_text()], [])
+        self.assertEqual({ROOT / "scripts/caddy-routing-test.sh", ROOT / "scripts/check-instance.sh"} - set(starts), set())
+        self.assertEqual([str(p.relative_to(ROOT)) for p in starts if 'child_env_reexec "$0" ' not in p.read_text()], [])
 
     @staticmethod
     def environ_use(node, tree):

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -267,6 +268,20 @@ class Cli(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
         self.assertIn(f"`{IMAGE}@{NEW[:15]}…`", instance.tenant_versions_doc(inst).read_text())
+
+    def test_a_tenant_bump_touches_only_the_instance_tenant_pin_files(self):
+        """A tenant pin is bumped in the instance's tenant-versions.yml and its docs; the core pin files stay as they are."""
+        inst = self.tmp / "inst"
+        shutil.copytree(instance.instance_dir(), inst)
+        core = {p: p.read_bytes() for p in (instance.core_versions(), ROOT / "docs/versions.md")}
+        before = {p: p.read_bytes() for p in inst.rglob("*") if p.is_file()}
+        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("GITHUB_OUTPUT", None)
+            rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
+        self.assertEqual(rc, 0)
+        self.assertEqual({p: p.read_bytes() for p in core}, core)
+        self.assertEqual({p for p, b in before.items() if p.read_bytes() != b},
+                         {instance.tenant_versions(inst), instance.tenant_versions_doc(inst)})
 
     def test_up_to_date_changes_nothing(self):
         self.v.write_text(VERSIONS.replace(OLD, NEW))

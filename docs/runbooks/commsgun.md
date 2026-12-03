@@ -149,7 +149,7 @@ by you: SOPS holds no dashboard password since the env admin was retired). Then 
    and `https://comms.private.<domain>/v1/messages`. Its tag needs a grant to `tag:edge:443`, as for `tag:xstockstrat`
    (`docs/runbooks/onboard-service.md`).
 
-A step missed fails early, not at runtime: CI (`scripts/secrets-keys-test.py`) fails when the registry names a key the
+A step missed fails early, not at runtime: CI's `instance` job (`scripts/check-instance.sh`) fails when the registry names a key the
 SOPS file lacks, and the deploy writes no commsgun file and ends with "Tenants that failed to deploy: commsgun", followed
 by the keys at fault when a secret is unusable: `secret <key> is missing`, `is shorter than 32 characters` (an app key,
 the session secret or the API token), `holds a character an env file cannot carry`, or `secret commsgun_senders does not

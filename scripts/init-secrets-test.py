@@ -351,7 +351,7 @@ class Registry(unittest.TestCase):
     def test_every_secret_the_roles_use_is_generated_or_known(self):
         known = (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS) | set(init_secrets.PKI_KEYS)
                  | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS)
-                 | set(SMTP_TLS))
+                 | {k for base in init_secrets.TENANT_TLS_SETS for k in init_secrets.tenant_tls_keys(base)})
         used = secret_keys.used_keys()
         self.assertTrue(used)
         self.assertEqual(used - known, set())

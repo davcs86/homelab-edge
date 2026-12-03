@@ -81,7 +81,7 @@ this file adds the patterns *between* them.
 | Design decisions and Known traps (ACME, STUN, DNS, Caddy reload inode, staging isolation, body caps, commsgun env quoting, `{{ }}` in `when:`) | `docs/decisions.md` |
 | Firewall exactly 80/443/3478 | `.github/workflows/verify.yml` ("Declared firewall = exactly 80/tcp, 443/tcp, 3478/udp") |
 | `tailnet_only`/`deny_staging_vm` first handle; routing tests | `scripts/caddy-routing-test.sh` |
-| Every secret key exists in SOPS | `.github/workflows/ci.yml` (`secrets-keys-test.py`) |
+| Every secret key exists in SOPS | `scripts/check-instance.sh` (`secrets-keys-test.py`), CI's `instance` job |
 | Lint gates; `CI Gate` is the only required check | `.github/workflows/ci.yml` (`lint`), `.ansible-lint` |
 | `generated.yml`/`known_hosts` are bot-written | `instance/inventory/group_vars/all/generated.yml`, `.github/workflows/deploy.yml` ("Commit generated state") |
 | Body caps equal the listener caps; webhooks-mcp contracts C1–C9 | `docs/decisions.md`; webhooks-mcp `docs/contracts.md` |

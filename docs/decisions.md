@@ -158,6 +158,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `all:localhost` with a `run_once` assert delegated to localhost (no host's connection settings are evaluated) and the
   tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
+- **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
+  `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
+  other instance, so a test cannot pass by reading the owner's values. `scripts/check-instance.sh` runs only checks that
+  compare an instance with itself or the code (schemas, model, secret keys, zone rules, policy tests, renders validated by
+  the pinned Caddy and Authelia, `--start-images`), so the owner's edge is checked in CI without a test naming it. The
+  trap: a test that renders "the instance" silently follows `EDGE_INSTANCE_DIR`, and a child process started with
+  `child_env` does not inherit it: pass `tenant_test_vars.instance_env()` to any child that resolves the instance.
   Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 - **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
   fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated

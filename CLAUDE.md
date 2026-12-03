@@ -52,7 +52,7 @@ public entry point, Gatus, ntfy, twice-daily age backups, a pgBackRest repo. Hum
 8. **One kind of name per zone.** `*.ts` holds machines only (named by headscale); `*.private` holds tailnet-only
    services and `*.public` internet services, wherever they run (edge or home): the edge's Caddy serves the name and
    proxies to the service. Never add a service under `*.ts` or a machine under `*.private` / `*.public`;
-   `scripts/portal-zones-test.py` fails CI on either.
+   `scripts/portal-zones-test.py`'s zone rules fail CI on either (on the owner's instance through `scripts/check-instance.sh`).
 
 ## Context Guide
 
@@ -68,7 +68,8 @@ Read only the row that matches the task.
 | Backup host, Proxmox heartbeat, app VM | `docs/runbooks/home-side.md` |
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `docs/runbooks/db-host.md`, `playbooks/db.yml` |
 | Add a workload (tag, grants, shared Postgres, staging route) | `docs/runbooks/onboard-service.md` |
-| Add, change, retire or roll back an edge tenant (manifest, registry entry, the model and its tests) | `docs/runbooks/onboard-service.md` § Edge tenants, then `scripts/tenant_model.py` and `schemas/`; test with `scripts/tenant-manifest-test.py` and `scripts/tenant-stack-test.py` |
+| Add, change, retire or roll back an edge tenant (manifest, registry entry, the model and its tests) | `docs/runbooks/onboard-service.md` § Edge tenants, then `scripts/tenant_model.py` and `schemas/`; validate the instance with `scripts/check-instance.sh instance`; the platform's tests (`scripts/tenant-manifest-test.py`, `scripts/tenant-stack-test.py`) run on `examples/instance` |
+| Run the platform's tests; the example instance and its test key; validate an instance | `examples/instance/README.md`, `examples/instance/secrets/TEST-KEY.md`, `scripts/check-instance.sh`; every suite needs `EDGE_INSTANCE_DIR=examples/instance` |
 | Bumping or adding a pin, including the tenant image digest bumps the `bump-tenants` workflow opens | `docs/versions.md`; a tenant image's rationale: `instance/docs/tenant-versions.md` |
 | Changing a webhooks-mcp port, body cap, `X-Forwarded-For` handling or hostname (cross-repo contracts C1–C9) | `davcs86/webhooks-mcp` `docs/contracts.md`, then `instance/tenants/webhooks-mcp/manifest.yml` and its registry entry, then `docs/decisions.md` § Known traps |
 | Deploy, configure or operate commsgun (email/SMS hub) | `docs/runbooks/commsgun.md`, `instance/tenants/commsgun/manifest.yml` and its registry entry |
@@ -76,10 +77,10 @@ Read only the row that matches the task.
 | SSO (Authelia, lldap): people, groups, linking app accounts, recovery; the full design | `docs/runbooks/sso.md`, `docs/decisions.md` § SSO, `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md` |
 | Why the design is the way it is; traps already hit (ACME, STUN, DNS, Ansible) | `docs/decisions.md` |
 | Patterns between the traps an edit can silently break (pin-line quoting, XFF trust, restart/handler shape, `*.private` four-place wiring, secret-read shapes, apt pin recipe, owner-app seams, the manifest as data) — `EDGE-*` — plus the defects/doc-drift log | `docs/context-constitution.md`, `docs/context-constitution-findings.md` |
-| Changing grants / tags | `instance/policy/policy.hujson`; test with `scripts/policy-test.sh` |
+| Changing grants / tags | `instance/policy/policy.hujson`; test with `scripts/check-instance.sh instance` (runs its `tests` block through `scripts/policy-test.sh`) |
 | Deploy a Compose app (xstockstrat or other) to the homelab; build or change an app VM | `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
 | Set up the local Proxmox host by hand | `docs/runbooks/proxmox-setup.md`, `tools/pve-setup.py` |
-| Changing public routes or limits | `roles/stack/templates/Caddyfile.j2`; a tenant's routes and limits: `instance/tenants/<name>/manifest.yml` and `instance/tenants/registry.yml`; test with `scripts/caddy-routing-test.sh` |
+| Changing public routes or limits | `roles/stack/templates/Caddyfile.j2`; a tenant's routes and limits: `instance/tenants/<name>/manifest.yml` and `instance/tenants/registry.yml`; test with `scripts/caddy-routing-test.sh` (on the example) and `scripts/check-instance.sh instance` (renders and validates the owner's Caddyfile) |
 | What each secret file holds | `instance/secrets/README.md` |
 | A workflow fails to push to `main` (GH013); the commit-back token and ruleset bypass | `docs/runbooks/github-push-token.md` |
 

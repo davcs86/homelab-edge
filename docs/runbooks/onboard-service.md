@@ -123,20 +123,17 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    `images` (`<key>: {pin: <variable>, repository: <registry host>/<path>}`, the manifest's repository without tag or
    digest), a `subnet`: a `/28` inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a
    `zone` (`public` or `private`), a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not
-   bound by the core). CI also builds the example instance's tenants beside the real registry, so the subnet and port must
-   be free in `instance/tenants/registry.yml`, `examples/instance/tenants/registry.yml` and
-   `scripts/tenant-fixtures/registry-ldap.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
+   bound by the core). The subnet and port must be free in `instance/tenants/registry.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
    `extra_secrets`.
    `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the matrix
    of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither
    field is not bumped automatically (its pins are edited by hand); one with some but not all of them, or with another
    shape, is refused there, naming the tenant and the field.
-4. **Tests.** Add the tenant where the tests pin the real edge: `Inventory` in `scripts/tenant-manifest-test.py`, and
-   for an `oidc` client the client table and group list in `scripts/authelia-config-test.py` and the pair count in
-   `scripts/init-secrets-test.py`. Then run them (after `pip install -r requirements.txt`): the model builds the real
-   registry, so an overlap, a taken port, an unknown reference or a forbidden field fails there, naming the tenant and
-   the field.
-5. **Secrets.** Push the branch and open its PR; CI (`scripts/secrets-keys-test.py`) stays red until every key the
+4. **Check.** Run `scripts/check-instance.sh instance` (after `pip install -r requirements.txt`): it builds the model
+   from the instance's registry, so an overlap, a taken port, an unknown reference or a forbidden field fails there,
+   naming the tenant and the field; it renders and validates the edge's files, and `--start-images` starts the tenant's
+   pinned images. No platform test names the tenant: they run on `examples/instance`.
+5. **Secrets.** Push the branch and open its PR; CI's `instance` job (`scripts/check-instance.sh`) stays red until every key the
    tenant reads is in `instance/secrets/edge.sops.yaml`. Run **Actions → init-secrets** with `fill_missing` on the PR's branch: it
    creates the manifest's generated secrets (and the OIDC client pair) and keeps every present key. The `production`
    approval and branch restriction, and what to read before approving, are in `docs/runbooks/commsgun.md` § 2, step 3.
@@ -302,7 +299,7 @@ The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 t
    `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`), with its `group`, which goes in
    `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's key also goes in
    `CORE_OIDC_CLIENT_KEYS` in `scripts/core_secret_keys.py`, and **init-secrets** `fill_missing` on the branch creates the
-   pair. Either way, extend the client table in `scripts/authelia-config-test.py`.
+   pair; `scripts/check-instance.sh` fails until the two agree.
 3. **Edge.** A `*.public` name. A tenant service sets `needs_sso_issuer: true` (`auth.public.<domain>` at `host-gateway`)
    and its route `strip_sso_cookie: true` (drops `authelia_session` before the app; the `edge_sites` upstreams do it
    already, and a hand-written handle copies their `header_up Cookie` line). Caddy login limits on its local-login POST

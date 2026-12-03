@@ -1318,6 +1318,28 @@ class RealModel(unittest.TestCase):
         cls.m = tenant_model.build(cls.v, instance.instance_dir())
 
 
+class InstanceRules(RealModel):
+    """Rules any instance keeps, compared with the instance itself or the code (scripts/check-instance.sh runs them)."""
+
+    def test_each_tenant_pin_is_in_the_form_the_bump_script_rewrites(self):
+        import bump_image_pin
+        versions, docs = instance.tenant_versions().read_text(), instance.tenant_versions_doc().read_text()
+        for t in self.v["edge_tenants"]:
+            for image in t["images"].values():
+                with self.subTest(image["pin"]):
+                    digest = bump_image_pin.current_pin(versions, image["pin"], image["repository"])
+                    self.assertNotEqual(bump_image_pin.replace_docs_row(docs, image["pin"], image["repository"], digest, "unknown",
+                                                                        "2000-01-01"), "")
+
+    def test_sso_smtp_points_at_the_link_that_provides_smtp(self):
+        [link] = [lk for lk in self.v["edge_links"] if lk.get("provides") == "smtp" and lk["core_service"] == "authelia"]
+        tenant = next(t for t in self.m["tenants"] if t["name"] == link["tenant"])
+        smtp = self.v["sso_smtp"]
+        self.assertEqual(smtp["address"], link["address"])
+        names = [d["server_name"] for d in tenant["secrets"].values() if d.get("kind") == "tls_set"]
+        self.assertIn(smtp["tls_server_name"], names)
+
+
 class Inventory(RealModel):
     def test_tenants_and_links(self):
         self.assertEqual([t["name"] for t in self.m["tenants"]], ["ok", "ok-mcp", "ok-files"])
