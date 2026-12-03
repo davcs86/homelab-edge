@@ -97,6 +97,13 @@ def platform_actions(job, new):
             s["uses"] = "./platform" + s["uses"][1:]
 
 
+def no_shared_cache(job, new):
+    """A job that runs a caller-chosen platform ref must not write a cache the default branch reads."""
+    for s in job["steps"]:
+        if str(s.get("uses", "")).startswith("actions/setup-python@"):
+            s["with"]["package-manager-cache"] = False
+
+
 def environment_by_input(job, new):
     """The environment is the caller's to name; the callers here pass the one the old job named (checked in the test)."""
     job["environment"] = "${{ inputs.environment }}"
@@ -157,7 +164,7 @@ DELTAS = {
     "node-admin": {"run": STATE_JOB},
     "verify": {"external": [two_trees, where_the_workflow_lives],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
-    "bump-tenants": {"matrix": [two_trees, platform_actions],
+    "bump-tenants": {"matrix": [two_trees, platform_actions, no_shared_cache],
                      "bump": [two_trees, platform_actions, gh_names_the_caller, guard]},
 }
 # Jobs the old workflow did not have.
