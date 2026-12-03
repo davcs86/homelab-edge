@@ -144,7 +144,10 @@ jobs:
             --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
             -t edge-caddy:ci roles/stack/files/caddy
       - name: check-instance on the owner's instance (secret values skipped without a key; tenant images started)
-        run: scripts/check-instance.sh instance --caddy-image edge-caddy:ci --start-images --require-docker --require-rules
+        # happybabytracker leaves with the instance in stage 4; its first start is tested in scripts/owner-instance-test.py
+        run: >-
+          scripts/check-instance.sh instance --caddy-image edge-caddy:ci --start-images --require-docker --require-rules
+          --start-skip "happybabytracker=needs its first administrator created before its first start"
 
   caddy:
     runs-on: ubuntu-24.04
@@ -195,10 +198,10 @@ jobs:
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/sso-stack-test.py
-      - name: SSO P5 - Authelia's mail through the commsgun images (the one test bound to the owner's instance, docs/decisions.md)
+      - name: Owner-bound tests - SSO P5 through the commsgun images; happybabytracker's first start (docs/decisions.md)
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
-        run: EDGE_INSTANCE_DIR=instance ANSIBLE_INVENTORY= EDGE_CHECK_INSTANCE=1 python3 scripts/sso-smtp-delivery-test.py
+        run: EDGE_INSTANCE_DIR=instance ANSIBLE_INVENTORY= EDGE_CHECK_INSTANCE=1 python3 scripts/owner-instance-test.py
       - name: Tenant role - compose template, a broken tenant beside healthy ones, restart on a secret-file change, pinned images
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"

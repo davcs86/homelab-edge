@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""SSO P5: Authelia's reset mail delivered through the pinned commsgun images on the rendered networks, on the sso-stack
-of scripts/sso-stack-test.py. It names the owner's commsgun tenant, so it runs on the owner's instance only: the one stated
-exception to the platform's tests running on the example, kept until the owner keeps, retires or generalises it.
+"""The platform tests bound to the owner's instance: the one stated exception to the platform's tests running on the
+example, kept until the owner keeps, retires or generalises it (docs/decisions.md). Two tests' worth of behaviour:
+- SmtpDelivery (SSO P5): Authelia's reset mail delivered through the pinned commsgun images on the rendered networks, on
+  the sso-stack of scripts/sso-stack-test.py; it needs the real commsgun listener.
+- HappybabytrackerStart: the pinned happybabytracker images start on a fresh volume once its first administrator is made
+  with the app's CLI, and answer health in each auth mode; check-instance --start-images cannot run that CLI step, so CI
+  passes it --start-skip for this tenant.
 Run with EDGE_INSTANCE_DIR=instance EDGE_CHECK_INSTANCE=1; SSO_STACK_TEST_REQUIRE_DOCKER=1 makes a want of Docker a failure."""
+import base64
+import copy
 import importlib.util
 import json
+import os
+import shutil
 import smtplib
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.request
@@ -17,6 +26,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
 from child_env import child_env, isolate  # noqa: E402
 
@@ -29,8 +39,9 @@ setUpModule, tearDownModule = sso.setUpModule, sso.tearDownModule
 
 COMMSGUN = ("commsgun-api", "commsgun-ui")  # commsgun-admin is profiled, never started
 CG = next((t for t in sso.RV["edge_tenant_model"]["tenants"] if t["name"] == "commsgun"), None)
-if tenant_test_vars.is_example() or CG is None or sso.LINK["tenant"] != "commsgun":
-    sys.exit(f"{Path(sys.argv[0]).name}: runs on the owner's instance only (its commsgun tenant on Authelia's smtp link)")
+HBT = next((t for t in sso.RV["edge_tenant_model"]["tenants"] if t["name"] == "happybabytracker"), None)
+if tenant_test_vars.is_example() or CG is None or HBT is None or sso.LINK["tenant"] != "commsgun":
+    sys.exit(f"{Path(sys.argv[0]).name}: runs on the owner's instance only (commsgun on Authelia's smtp link, happybabytracker)")
 CG_API_ADDRESS = next(x for x in CG["services"] if x["key"] == "api")["addresses"]["default"]
 CG_SMTP_ADDRESS, CG_SERVER_NAME = sso.LINK["address"], sso.SMTP_SERVER_NAME
 
@@ -167,6 +178,76 @@ class SmtpDelivery(sso.SsoStack):
         running = set(self.compose("ps", "--status", "running", "--services").stdout.split())
         self.assertNotIn("commsgun-admin", expected)
         self.assertEqual(running, expected)  # roles/monitoring edge-deadman: config --services minus ps --status running
+
+
+
+# ---------- happybabytracker: first start on a fresh volume (moved from tenant-stack-test.py's Happybabytracker) ----------
+P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+HBT_SECRETS = {"happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
+               "happybabytracker_session_seal_key": "fake-session-seal-key-".ljust(48, "x"),
+               "authelia_client_secret_happybabytracker": "fake-oidc-client-secret-".ljust(64, "x")}
+HBT_API, HBT_UI = "happybabytracker-api", "happybabytracker-ui"
+
+
+def run(*args, timeout=300, **kw):
+    return subprocess.run(list(args), capture_output=True, text=True, timeout=timeout, env=child_env(), **kw)
+
+
+def real_vapid_key():
+    """A key the API accepts at start (a P-256 scalar), as init_secrets.py makes it."""
+    while True:
+        raw = os.urandom(32)
+        if 1 <= int.from_bytes(raw, "big") < P256_ORDER:
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+@unittest.skipUnless(sso.REQUIRE or sso.docker_ready(), "docker is required")
+class HappybabytrackerStart(unittest.TestCase):
+    """The tenant as the registry and manifest render it through roles/tenant, on the project's own volume."""
+
+    def files(self, tenant, secrets):
+        text, _ = sso.snapshot.environments({})
+        ctx = {"authelia_public_hostname": sso.cfg.V["authelia_public_hostname"], "ansible_managed": "owner-instance-test"}
+        return sso.snapshot.tenant_files(text, ctx, tenant, tenant_model.render(tenant, secrets, sso.cfg.V))
+
+    def test_the_pinned_images_answer_health_in_each_auth_mode(self):
+        """A start-up refusal (partial OIDC set, short seal key, unknown AUTH_MODE) fails CI, not the deploy.
+        The issuer is never contacted at start; the volume is the project's own, never the adopted one."""
+        secrets = {**HBT_SECRETS, "happybabytracker_vapid_private_key": real_vapid_key()}
+        for mode in ("local", "oidc", "both"):
+            with self.subTest(mode=mode):
+                t = copy.deepcopy(HBT)
+                t["settings"]["auth_mode"] = mode
+                d = Path(tempfile.mkdtemp())
+                compose = ["docker", "compose", "-p", f"hbt-start-{os.getpid()}-{mode}", "-f", str(d / "compose.yml")]
+                try:
+                    files = self.files(t, secrets)
+                    c = yaml.safe_load(files.pop("compose.yml"))
+                    c["volumes"] = {"data": None}
+                    del c["services"][HBT_UI]["ports"]  # nothing published on the runner
+                    for name, text in files.items():
+                        (d / name).write_text(text)
+                    (d / "compose.yml").write_text(yaml.safe_dump(c))
+                    # A fresh database has no admin and no env admin: the CLI creates it first (the runbook's § 1 step 4).
+                    made = run(*compose, "run", "--rm", "-T", HBT_API, "admin", "create", "ci-admin",
+                               input="ci-admin-password-0123456789\n")
+                    self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+                    up = run(*compose, "up", "-d", "--wait", "--wait-timeout", "90")
+                    logs = run(*compose, "logs", "--no-color").stdout
+                    self.assertEqual(up.returncode, 0, f"{up.stderr[-2000:]}\n{logs[-3000:]}")
+                    probe = "Promise.all(['/healthz','/healthz/api'].map(p=>fetch('http://127.0.0.1:9212'+p).then(r=>r.status)))" \
+                            ".then(c=>{console.log(c.join(' '));process.exit(c.every(x=>x===200)?0:1)},()=>process.exit(1))"
+                    ok = None
+                    for _ in range(30):  # the API's worker ticks within its first seconds
+                        ok = run(*compose, "exec", "-T", HBT_UI, "node", "-e", probe)
+                        if ok.returncode == 0:
+                            break
+                        time.sleep(2)
+                    logs = run(*compose, "logs", "--no-color").stdout
+                    self.assertEqual(ok.returncode, 0, f"health {ok.stdout.strip()} {ok.stderr[-500:]}\n{logs[-3000:]}")
+                finally:
+                    run(*compose, "down", "-v", "--remove-orphans")
+                    shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

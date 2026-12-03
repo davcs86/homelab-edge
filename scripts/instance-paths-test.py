@@ -138,7 +138,7 @@ def ansible_paths(env):
     return json.loads(json.loads(r.stdout.split("=>", 1)[1])["msg"])
 
 
-OWNER_BOUND = "scripts/sso-smtp-delivery-test.py"  # the one platform test bound to the owner's instance (docs/decisions.md)
+OWNER_BOUND = "scripts/owner-instance-test.py"  # the one platform test file bound to the owner's instance (docs/decisions.md)
 
 
 class Paths(unittest.TestCase):
@@ -221,7 +221,7 @@ class Paths(unittest.TestCase):
         suites = [p for p in sorted(ROOT.glob("scripts/*-test.py")) if re.search(r"^import (?:instance|tenant_test_vars)\b", p.read_text(), re.M)]
         self.assertEqual([str(p.relative_to(ROOT)) for p in suites if "\ntenant_test_vars.require_example()\n" not in p.read_text()],
                          [OWNER_BOUND])
-        # The stated exception (SSO P5 names the owner's commsgun): it refuses the example, and any instance without it.
+        # The stated exception (it names the owner's commsgun and happybabytracker): it refuses the example.
         r = subprocess.run([sys.executable, str(ROOT / OWNER_BOUND)], capture_output=True, text=True,
                            env=child_env({"EDGE_INSTANCE_DIR": str(ROOT / "examples/instance"), "EDGE_CHECK_INSTANCE": "1"}))
         self.assertEqual(r.returncode, 1, r.stderr)

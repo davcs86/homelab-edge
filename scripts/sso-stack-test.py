@@ -3,7 +3,7 @@
 starts the rendered authelia and lldap services hardened on fresh volumes (Review Focus 1), in the deploy's order: lldap,
 `sso_sync.py ensure`, `sso_sync.py reconcile`, then Authelia; then runs the sync against the live pair (Task 6 Step 4).
 The example's tenants ask for the `groups` claim, so the role groups and the claim are proved end to end. Authelia's mail
-through a real peer (SSO P5) is scripts/sso-smtp-delivery-test.py, on the owner's instance.
+through a real peer (SSO P5) is scripts/owner-instance-test.py, on the owner's instance.
 SSO_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker into a failure."""
 import base64
 import fcntl
