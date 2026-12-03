@@ -451,13 +451,41 @@ class ChildEnvironment(unittest.TestCase):
         tree = ast.parse((ROOT / "scripts/child_env.py").read_text())
         reads = sorted(ast.unparse(self.environ_use(n, tree)) for n in ast.walk(tree)
                        if isinstance(n, ast.Attribute) and ast.unparse(n) == "os.environ")
-        self.assertEqual(reads, ["k in os.environ", "os.environ.get(a)", "os.environ.get(key)", "os.environ[k]"])  # a: a named one
+        self.assertEqual(reads, ["k in os.environ", "os.environ.get(a)", "os.environ.get(key)", "os.environ[k]",  # a: a named one
+                                "set(os.environ)"])  # names only: rerun's check
 
     def test_every_shell_suite_that_starts_ansible_runs_under_the_allow_list(self):
         suites = sorted(ROOT.glob("scripts/*-test.sh")) + [p for p in [ROOT / "scripts/check-instance.sh"] if p.exists()]
         starts = [p for p in suites if re.search(r"^[^#]*\bansible(?:-playbook)?\s", p.read_text(), re.M)]
         self.assertEqual({ROOT / "scripts/caddy-routing-test.sh", ROOT / "scripts/check-instance.sh"} - set(starts), set())
         self.assertEqual([str(p.relative_to(ROOT)) for p in starts if 'child_env_reexec "$0" ' not in p.read_text()], [])
+
+    def test_a_rerun_is_marked_by_an_argument_it_checks_and_removes_only_the_home_it_made(self):
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        sh, py = self.tmp / "probe.sh", self.tmp / "probe.py"
+        sh.write_text(f'. "{ROOT}/scripts/child_env.sh"\nchild_env_reexec "$0" "$@"; shift\n'
+                      'echo "args=$*"; echo "home=$HOME"; echo "names=$(compgen -e | sort | tr "\\n" " ")"\n')
+        py.write_text(f"import os, sys\nsys.path.insert(0, {str(ROOT / 'scripts')!r})\nimport child_env\n"
+                      "child_env.rerun(sys.argv)\nprint('args=' + ' '.join(sys.argv[1:]))\nprint('home=' + os.environ['HOME'])\n"
+                      "print('names=' + ' '.join(sorted(os.environ)))\n")
+        for probe in (["bash", str(sh)], [sys.executable, str(py)]):
+            with self.subTest(probe[0]):
+                caller = child_env({"EDGE_CHILD_HOME": str(victim), "PROBE_TOKEN": "canary-probe"})
+                r = subprocess.run([*probe, "a", "b"], env=caller, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                out = dict(line.split("=", 1) for line in r.stdout.splitlines())
+                self.assertEqual(out["args"], "a b")
+                self.assertEqual(sorted({"PROBE_TOKEN", "EDGE_CHILD_HOME"} & set(out["names"].split())), [])
+                self.assertNotEqual(out["home"], str(victim))
+                self.assertFalse(Path(out["home"]).exists(), "the re-run's HOME outlives it")
+                self.assertTrue(victim.is_dir(), "a directory the caller named was removed")
+                forged = subprocess.run([*probe, "--child-env", "a"], env=caller, capture_output=True, text=True, timeout=60)
+                self.assertEqual(forged.returncode, 2, forged.stdout + forged.stderr)
+                self.assertIn("PROBE_TOKEN", forged.stderr)
+                self.assertNotIn("canary-probe", forged.stdout + forged.stderr)
+        self.assertEqual([str(p.relative_to(ROOT)) for p in sorted(ROOT.glob("scripts/*")) if p.is_file()
+                          and p.name != "instance-paths-test.py" and "EDGE_CHILD_HOME" in p.read_text()], [])
 
     @staticmethod
     def environ_use(node, tree):

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Validates an instance against the platform without comparing any of its values with a literal: each check compares the
-# instance with itself, with the code, or with the policy's own tests.
-# Usage: scripts/check-instance.sh [<instance dir>] [--key FILE] [--start-images] [--caddy-image IMAGE]
-#                                  [--require-docker] [--require-key]
-# Exit: 0 every check that ran passed; 1 a check failed (or a required one was skipped); 2 usage or no instance.
+# Usage: scripts/check-instance.sh [<instance dir>] [--key FILE] [--start-images] [--caddy-image IMAGE] [--require-*]
+# Compares the instance with itself, the code or the policy's tests, never with a literal. Exit 1 a check failed, 2 usage.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/child_env.sh
 . "$repo_root/scripts/child_env.sh"
+# The instance and the key travel as arguments, never through the caller's environment.
+EDGE_INSTANCE_DIR="" ANSIBLE_INVENTORY="" child_env_reexec "$0" "$@"; shift
 inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -17,27 +16,18 @@ while [ $# -gt 0 ]; do
     --caddy-image) caddy_image="${2:?--caddy-image needs an image}"; shift 2 ;;
     --require-docker) require_docker=1; shift ;;
     --require-key) require_key=1; shift ;;
-    --) shift ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) [ -z "$inst" ] || { echo "one instance directory only" >&2; exit 2; }; inst="$1"; shift ;;
   esac
 done
-if [ -z "${EDGE_CHILD_HOME:-}" ]; then
-  [ -z "$key" ] || key="$(cd "$(dirname "$key")" && pwd)/$(basename "$key")"
-  # Re-run under the allow-list; the instance and the key travel as arguments, never through the caller's environment.
-  EDGE_INSTANCE_DIR="${inst:-instance}" ANSIBLE_INVENTORY="" child_env_reexec "$0" "${inst:-instance}" \
-    ${key:+--key "$key"} ${caddy_image:+--caddy-image "$caddy_image"} \
-    "$( [ "$start_images" = 1 ] && echo --start-images || echo --)" \
-    "$( [ "$require_docker" = 1 ] && echo --require-docker || echo --)" \
-    "$( [ "$require_key" = 1 ] && echo --require-key || echo --)"
-fi
+[ -z "$key" ] || key="$(cd "$(dirname "$key")" && pwd)/$(basename "$key")"
 cd "$repo_root" || exit 2
 export EDGE_INSTANCE_DIR="${inst:-instance}"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh" || exit 2
 work="$(mktemp -d)"
 # shellcheck disable=SC2317,SC2329  # invoked via trap
-cleanup() { rm -rf "$work" "${EDGE_CHILD_HOME:-}"; }
+cleanup() { rm -rf "$work"; }
 trap cleanup EXIT
 
 pass=0 fail=0 skip=0

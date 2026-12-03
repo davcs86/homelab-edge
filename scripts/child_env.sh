@@ -1,12 +1,21 @@
 # shellcheck shell=bash
-# Sourced by a shell suite that starts Ansible: `child_env_reexec "$0" "$@"` runs it again, once, under scripts/child_env.py's
-# allow-list (plus EDGE_INSTANCE_DIR and ANSIBLE_INVENTORY); the re-run removes $EDGE_CHILD_HOME when it exits.
+# Sourced by a shell suite that starts Ansible; its first step is `child_env_reexec "$0" "$@"; shift` (see the function).
+_child_env_dir="$(dirname "${BASH_SOURCE[0]}")"
+# Runs the script again under child_env.py's allow-list (plus EDGE_INSTANCE_DIR and ANSIBLE_INVENTORY) in a HOME made here,
+# removes that HOME and exits with the re-run's status. In the re-run ($2 is --child-env) it returns, and the caller shifts.
 child_env_reexec() {
-  [ -z "${EDGE_CHILD_HOME:-}" ] || return 0
-  local home kv=()
-  home="$(mktemp -d)"
-  mapfile -d '' kv < <(python3 "$(dirname "${BASH_SOURCE[0]}")/child_env.py" "HOME=$home" "EDGE_CHILD_HOME=$home" \
-    EDGE_INSTANCE_DIR ANSIBLE_INVENTORY)
-  [ "${#kv[@]}" -gt 0 ] || { echo "child_env.py printed no environment" >&2; rm -rf "$home"; exit 1; }
-  exec env -i "${kv[@]}" bash "$@"
+  local script="$1" kv=() n allowed unexpected=""
+  shift
+  if [ "${1:-}" = --child-env ]; then
+    allowed=" $(python3 "$_child_env_dir/child_env.py" --names) EDGE_INSTANCE_DIR ANSIBLE_INVENTORY PWD OLDPWD SHLVL _ "
+    for n in $(compgen -e); do case "$allowed" in *" $n "*) ;; *) unexpected+=" $n" ;; esac; done
+    [ -z "$unexpected" ] || { echo "--child-env is for the re-run only; unexpected variables:$unexpected" >&2; exit 2; }
+    return 0
+  fi
+  _child_env_home="$(mktemp -d)"
+  trap 'rm -rf -- "$_child_env_home"' EXIT
+  mapfile -d '' kv < <(python3 "$_child_env_dir/child_env.py" "HOME=$_child_env_home" EDGE_INSTANCE_DIR ANSIBLE_INVENTORY)
+  [ "${#kv[@]}" -gt 0 ] || { echo "child_env.py printed no environment" >&2; exit 1; }
+  env -i "${kv[@]}" bash "$script" --child-env "$@"
+  exit
 }

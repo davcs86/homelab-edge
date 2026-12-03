@@ -7,7 +7,6 @@ The edge file holds exactly the keys the example needs (what the roles and its t
 scripts/init_secrets.py's own generators so each has the shape a deploy reads. A value already in the file is kept unless
 named with --rotate; keys no longer needed are dropped. Prints key names and counts, never a value. Runs under
 scripts/child_env.py's allow-list: sops sees the test key and no other."""
-import os
 import secrets
 import shutil
 import subprocess
@@ -18,14 +17,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import child_env as _child_env  # noqa: E402
 from child_env import child_env  # noqa: E402
 
 EXAMPLE = ROOT / "examples/instance"
 KEY_FILE = instance.secrets_dir(EXAMPLE) / "test-age-key.txt"
 
-if os.environ.get("EDGE_CHILD_HOME") is None:  # re-run once under the allow-list, with the example and its key only
-    os.execve(sys.executable, [sys.executable, *sys.argv], child_env({
-        "EDGE_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FILE": str(KEY_FILE), "EDGE_CHILD_HOME": "1"}))
+_child_env.rerun(sys.argv, {"EDGE_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FILE": str(KEY_FILE)})  # the example, its key only
 
 import yaml  # noqa: E402
 
