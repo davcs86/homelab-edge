@@ -17,6 +17,9 @@ from unittest import mock
 
 from typer.testing import CliRunner
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from child_env import child_env  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("pve_setup", Path(__file__).with_name("pve-setup.py"))
 pve = importlib.util.module_from_spec(spec)
 sys.modules["pve_setup"] = pve
@@ -1380,9 +1383,9 @@ class EncryptedBackup(unittest.TestCase):
     @unittest.skipUnless(HAVE_AGE, "age is not installed")
     def test_round_trip_holds_config_db_and_secrets_and_only_the_key_holder_can_read_it(self):
         key = self.tmp / "key.txt"
-        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True).stderr.split("Public key: ")[1].strip()
+        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True, env=child_env()).stderr.split("Public key: ")[1].strip()
         other = self.tmp / "other.txt"
-        subprocess.run(["age-keygen", "-o", str(other)], capture_output=True, check=True)
+        subprocess.run(["age-keygen", "-o", str(other)], capture_output=True, check=True, env=child_env())
         dest = str(self.tmp / "out.tar.gz")
         self.assertTrue(pve.write_config_archive(dest, [pub]))
         self.assertFalse(os.path.exists(dest))
@@ -1404,7 +1407,7 @@ class EncryptedBackup(unittest.TestCase):
     @unittest.skipUnless(HAVE_AGE, "age is not installed")
     def test_restore_reads_an_encrypted_archive_and_marks_config_db_rebuild_only(self):
         key = self.tmp / "key.txt"
-        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True).stderr.split("Public key: ")[1].strip()
+        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True, env=child_env()).stderr.split("Public key: ")[1].strip()
         dest = str(self.tmp / "out.tar.gz")
         pve.write_config_archive(dest, [pub])
         with mock.patch.object(pve.os, "geteuid", lambda: 0):
@@ -1417,7 +1420,7 @@ class EncryptedBackup(unittest.TestCase):
     @unittest.skipUnless(HAVE_AGE, "age is not installed")
     def test_the_backup_command_encrypts_when_given_a_recipient(self):
         key = self.tmp / "key.txt"
-        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True).stderr.split("Public key: ")[1].strip()
+        pub = subprocess.run(["age-keygen", "-o", str(key)], capture_output=True, text=True, check=True, env=child_env()).stderr.split("Public key: ")[1].strip()
         folder = self.tmp / "bk"
         with mock.patch.object(pve, "run_step", lambda s: s.fn()), mock.patch.object(pve.os, "geteuid", lambda: 0):
             r = runner.invoke(pve.app, ["config-backup"], input=f"{folder}\n{pub}\n\ny\n")

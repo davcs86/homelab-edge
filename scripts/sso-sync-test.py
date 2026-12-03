@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/sso_sync.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import sso_sync  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 GROUPS = ["sso_people", "xstockstrat", "xstockstrat-staging", "webhooks-mcp", "commsgun", "happybabytracker"]
 BIND = "authelia"
@@ -169,8 +170,8 @@ class Base(unittest.TestCase):
         return self.lldap
 
     def run_sync(self, *args, stdin=None):
-        env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_DOCKER_LOG": str(self.log),
-               "FAKE_EXPORT": self.export, **self.fake_env}
+        env = child_env({"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_DOCKER_LOG": str(self.log),
+                         "FAKE_EXPORT": self.export, **self.fake_env})
         if stdin is None:
             stdin = {"admin_password": ADMIN_PW} | ({"bind_password": BIND_PW} if args[0] == "ensure" else {})
         common = ["--lldap-url", self.lldap.url, "--compose", "/srv/edge/compose.yml"]

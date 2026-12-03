@@ -584,7 +584,7 @@ sys.exit(rc)
 @functools.cache
 def matrix():
     out = subprocess.run([sys.executable, str(ROOT / "scripts/tenant_model.py"), "bump-matrix"], cwd=ROOT,
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True, env=child_env()).stdout
     return {t["tenant"]: t for t in json.loads(out)}
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The instance directory is resolved in one place: scripts/instance.py, its shell twin scripts/instance.sh and the
 playbooks' group_vars; no other file spells a path into it, and all three resolve EDGE_INSTANCE_DIR alike."""
+import ast
 import json
 import os
 import re
@@ -60,7 +61,7 @@ PLAYBOOKS = sorted((ROOT / "playbooks").glob("*.yml"))
 
 
 def tracked_files():
-    out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
+    out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT, check=True, capture_output=True, env=child_env()).stdout
     return [p for p in out.decode().split("\0") if p]
 
 
@@ -233,6 +234,119 @@ class Paths(unittest.TestCase):
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
 
 
+# ---------- child environments ----------
+SPAWN = {("subprocess", n) for n in ("run", "Popen", "call", "check_call", "check_output")}
+# A suite's own helpers whose result is an allow-listed environment.
+CLEAN_CALLS = {"child_env", "clean_env"}
+
+
+def _spawns(call):
+    f = call.func
+    if not (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)):
+        return False
+    return (f.value.id, f.attr) in SPAWN or f.value.id == "os" and (f.attr in ("system", "popen") or f.attr.startswith(("exec", "spawn")))
+
+
+class _Scope(ast.NodeVisitor):
+    """Parents, functions by name, and every assignment, so an env= expression can be followed to where it is built."""
+
+    def __init__(self, tree):
+        self.parent, self.functions, self.assigned, self.calls = {}, {}, {}, []
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                self.parent[child] = node
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.functions.setdefault(node.name, []).append(node)
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Tuple) and isinstance(node.value, ast.Call):  # cmd, env = helper(...)
+                        for i, e in enumerate(t.elts):
+                            self.assigned.setdefault(ast.unparse(e), []).append((node, ("returned", node.value, i)))
+                    else:
+                        self.assigned.setdefault(ast.unparse(t), []).append((node, node.value))
+            if isinstance(node, ast.Call):
+                self.calls.append(node)
+
+    def function_of(self, node):
+        while node in self.parent:
+            node = self.parent[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node
+        return None
+
+
+def _clean(expr, scope, at, seen):
+    """True when expr can only be an allow-listed environment (child_env or a literal mapping built on one)."""
+    if isinstance(expr, tuple):  # element i of what a function of this module returns
+        _, call, i = expr
+        name = call.func.id if isinstance(call.func, ast.Name) else None
+        returns = [r.value for fn in scope.functions.get(name, []) for r in ast.walk(fn) if isinstance(r, ast.Return)]
+        return bool(returns) and all(isinstance(r, ast.Tuple) and (_clean(r.elts[i], scope, r, seen)
+                                                                   or isinstance(r.elts[i], ast.Constant) and r.elts[i].value is None)
+                                     for r in returns)
+    if isinstance(expr, ast.Call):
+        f = expr.func
+        return isinstance(f, ast.Name) and f.id in CLEAN_CALLS or isinstance(f, ast.Attribute) and f.attr == "env"
+    if isinstance(expr, ast.Dict):
+        return all(_clean(v, scope, at, seen) if k is None else "os.environ" not in ast.unparse(v)
+                   for k, v in zip(expr.keys, expr.values))
+    if isinstance(expr, ast.BoolOp):
+        return all(_clean(v, scope, at, seen) or isinstance(v, ast.Constant) and v.value is None for v in expr.values)
+    if isinstance(expr, (ast.Name, ast.Attribute)):
+        key = ast.unparse(expr)
+        if (key, at) in seen:
+            return True
+        seen = seen | {(key, at)}
+        fn = scope.function_of(at)
+        local = [(n, v) for n, v in scope.assigned.get(key, []) if isinstance(expr, ast.Attribute) or scope.function_of(n) is fn]
+        if isinstance(expr, ast.Name) and fn is not None and key in [a.arg for a in fn.args.args + fn.args.kwonlyargs]:
+            return _parameter_clean(fn, key, scope, seen) and all(_clean(v, scope, n, seen) for n, v in local)
+        return bool(local) and all(_clean(v, scope, n, seen) for n, v in local)
+    return False
+
+
+def _parameter_clean(fn, name, scope, seen):
+    """Every caller in the module passes a clean value for the parameter (or leaves its None default to `or child_env()`)."""
+    args = [a.arg for a in fn.args.args]
+    index = args.index(name) if name in args else None
+    if index is not None and args and args[0] in ("self", "cls"):
+        index -= 1
+    for call in scope.calls:
+        f = call.func
+        if not (isinstance(f, ast.Name) and f.id == fn.name or isinstance(f, ast.Attribute) and f.attr == fn.name):
+            continue
+        given = next((k.value for k in call.keywords if k.arg == name), None)
+        if given is None and index is not None and index < len(call.args) and not isinstance(call.args[index], ast.Starred):
+            given = call.args[index]
+        if given is not None and not _clean(given, scope, call, seen):
+            return False
+    return True
+
+
+def unclean_children(text):
+    """Child processes started without an allow-listed environment, as `line: call`."""
+    tree = ast.parse(text)
+    scope = _Scope(tree)
+    out = []
+    for call in scope.calls:
+        if not _spawns(call):
+            continue
+        env = next((k.value for k in call.keywords if k.arg == "env"), None)
+        if env is None or not _clean(env, scope, call, frozenset()):
+            out.append(f"{call.lineno}: {ast.unparse(call.func)}")
+    out += [f"{n.lineno}: {ast.unparse(n)}" for n in ast.walk(tree)
+            if isinstance(n, ast.Dict) and any(k is None and ast.unparse(v) == "os.environ" for k, v in zip(n.keys, n.values))
+            or isinstance(n, ast.Call) and ast.unparse(n) in ("os.environ.copy()", "dict(os.environ)", "os.environ.items()")]
+    return out
+
+
+def child_suites():
+    """Every Python test suite and the helpers that start children for them."""
+    found = sorted({*ROOT.glob("scripts/*-test.py"), *ROOT.glob("tools/test_*.py"), ROOT / "scripts/scratch_checkout.py",
+                    ROOT / "scripts/tenant_test_vars.py"})
+    return [str(p.relative_to(ROOT)) for p in found]
+
+
 def playbook(path, env, *args, cwd=ROOT):
     r = subprocess.run(["ansible-playbook", *args, str(path)], cwd=cwd, capture_output=True, text=True,
                        env={**env, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_FORCE_COLOR": "0", "ANSIBLE_TIMEOUT": "3"})
@@ -251,12 +365,6 @@ class ChildEnvironment(unittest.TestCase):
     """No credential of the caller reaches a child process the suites start; DIGITALOCEAN_TOKEN arrives empty."""
 
     CANARIES = {"DIGITALOCEAN_TOKEN": "canary-do", "GH_TOKEN": "canary-gh", "GITHUB_TOKEN": "canary-github"}
-    # Suites that start ansible-playbook, a workflow step or a script against a copied tree.
-    SUITES = ("scripts/instance-paths-test.py", "scripts/scratch_checkout.py", "scripts/sops-call-sites-test.py",
-              "scripts/init-secrets-test.py", "scripts/workflow-push-test.py", "scripts/tenant-stack-test.py",
-              "scripts/bump-image-pin-test.py", "scripts/tenant-manifest-test.py", "scripts/check-mode-test.py",
-              "scripts/plan-report-test.py")
-
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.record = self.tmp / "env"
@@ -291,8 +399,49 @@ class ChildEnvironment(unittest.TestCase):
         self.assert_clean(self.seen())
 
     def test_every_suite_takes_child_environments_from_the_allow_list(self):
-        inherit = re.compile(r"\*\*os\.environ\b|os\.environ\.items\(\)|(?<![\w.])dict\(os\.environ\)|os\.environ\.copy\(\)")
-        self.assertEqual([f"{rel}: {m.group(0)}" for rel in self.SUITES for m in inherit.finditer((ROOT / rel).read_text())], [])
+        self.assertEqual([f"{rel}: {hit}" for rel in child_suites() for hit in unclean_children((ROOT / rel).read_text())], [])
+
+    def test_the_guard_catches_each_form(self):
+        bad = ("import subprocess\nsubprocess.run(['x'])\n",
+               "import subprocess, os\nsubprocess.run(['x'], env=os.environ)\n",
+               "import subprocess, os\nsubprocess.run(['x'], env={**os.environ, 'A': '1'})\n",
+               "import subprocess, os\nsubprocess.Popen(['x'], env=dict(os.environ))\n",
+               "import subprocess, os\ne = os.environ.copy()\nsubprocess.check_output(['x'], env=e)\n",
+               "import os\nos.system('x')\n",
+               "import subprocess, os\ndef r(env):\n    subprocess.run(['x'], env=env)\nr({'A': os.environ['A']})\n",
+               "import subprocess\ndef r(**kw):\n    subprocess.run(['x'], **kw)\nr(env=child_env())\n")
+        for text in bad:
+            with self.subTest(text):
+                self.assertTrue(unclean_children(text))
+        good = ("import subprocess\nsubprocess.run(['x'], env=child_env())\n",
+                "import subprocess\nsubprocess.run(['x'], env=co.env(A='1'))\n",
+                "import subprocess\ndef r(env=None):\n    subprocess.run(['x'], env=env or child_env())\nr()\nr(env=child_env({'A': '1'}))\n",
+                "import subprocess\ne = child_env()\nsubprocess.run(['x'], env={**e, 'A': '1'})\n",
+                "import subprocess\nsubprocess.run(['x'], env={'PATH': '/usr/bin'})\n")
+        for text in good:
+            with self.subTest(text):
+                self.assertEqual(unclean_children(text), [])
+
+    def test_child_env_reads_only_the_allow_listed_variables(self):
+        tree = ast.parse((ROOT / "scripts/child_env.py").read_text())
+        reads = sorted(ast.unparse(self.environ_use(n, tree)) for n in ast.walk(tree)
+                       if isinstance(n, ast.Attribute) and ast.unparse(n) == "os.environ")
+        self.assertEqual(reads, ["k in os.environ", "os.environ.get(a)", "os.environ.get(key)", "os.environ[k]"])  # a: a named one
+
+    def test_every_shell_suite_that_starts_ansible_runs_under_the_allow_list(self):
+        suites = sorted(ROOT.glob("scripts/*-test.sh")) + [p for p in [ROOT / "scripts/check-instance.sh"] if p.exists()]
+        starts = [p for p in suites if re.search(r"^[^#]*\bansible(?:-playbook)?\s", p.read_text(), re.M)]
+        self.assertIn(ROOT / "scripts/caddy-routing-test.sh", starts)
+        self.assertEqual([str(p.relative_to(ROOT)) for p in starts if 'child_env_reexec "$0" "$@"' not in p.read_text()], [])
+
+    @staticmethod
+    def environ_use(node, tree):
+        """The smallest expression around an os.environ reference that says what it reads."""
+        parents = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        use = parents[node]
+        if isinstance(use, ast.Attribute):
+            use = parents[use]
+        return use
 
 
 # The real hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
@@ -388,13 +537,13 @@ class Plays(unittest.TestCase):
             inventory.write_text(hosts)
 
     def test_the_check_passes_for_the_default_a_resolved_instance_and_a_directory_source(self):
-        resolved = clean_env(EDGE_INSTANCE_DIR=str(self.other), ANSIBLE_INVENTORY=str(instance.inventory_file(self.other)))
-        cases = (("default", clean_env(), ()), ("resolved", resolved, ()),
-                 ("directory", clean_env(), ("-i", str(instance.inventory_dir(self.co.inst)))),
-                 ("limited", clean_env(), ("--limit", "xstockstrat-staging")))  # the host's port is closed: no connection
-        for name, env, args in cases:
+        resolved = {"EDGE_INSTANCE_DIR": str(self.other), "ANSIBLE_INVENTORY": str(instance.inventory_file(self.other))}
+        cases = (("default", {}, ()), ("resolved", resolved, ()),
+                 ("directory", {}, ("-i", str(instance.inventory_dir(self.co.inst)))),
+                 ("limited", {}, ("--limit", "xstockstrat-staging")))  # the host's port is closed: no connection
+        for name, variables, args in cases:
             with self.subTest(name):
-                rc, out = self.run_in_checkout("instance-check.yml", env, *args)
+                rc, out = self.run_in_checkout("instance-check.yml", clean_env(**variables), *args)
                 self.assertEqual(rc, 0, out)
                 if name != "directory":  # a directory source makes Ansible try known_hosts as an inventory and warn
                     self.assertEqual([ln for ln in out.splitlines() if WARNING in ln], [])

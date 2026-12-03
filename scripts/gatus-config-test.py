@@ -11,6 +11,7 @@ import yaml
 
 import instance
 import tenant_test_vars
+from child_env import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -255,7 +256,7 @@ class Gatus(unittest.TestCase):
 
     def test_probed_ports_are_ones_the_edge_may_reach_on_both_tags(self):
         policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(instance.policy_file())],
-                                           capture_output=True, text=True, check=True).stdout)
+                                           capture_output=True, text=True, check=True, env=child_env()).stdout)
         accepted = {a for t in policy["tests"] if t["src"] == "tag:edge" for a in t["accept"]}
         for tag in ("tag:xstockstrat", "tag:xstockstrat-staging"):
             for port in (V["app_ui_port"], V["app_agent_port"]):

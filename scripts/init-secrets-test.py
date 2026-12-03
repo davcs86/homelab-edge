@@ -63,7 +63,7 @@ class FillMissing(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         key = self.tmp / "key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, env=child_env())
         instance.sops_config(self.tmp).write_text(yaml.safe_dump({"creation_rules": [
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
         # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
@@ -156,13 +156,13 @@ class FillMissing(unittest.TestCase):
             self.assertEqual((self.tmp / self.file).read_bytes(), before, dropped)
 
     def openssl(self, *args, stdin=None):
-        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=True, env=child_env()).stdout
 
     def verify(self, ca, leaf):
         d = Path(tempfile.mkdtemp())
         (d / "ca.crt").write_text(ca)
         (d / "leaf.crt").write_text(leaf)
-        return subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), str(d / "leaf.crt")], capture_output=True, text=True).returncode == 0
+        return subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), str(d / "leaf.crt")], capture_output=True, text=True, env=child_env()).returncode == 0
 
     def test_a_file_from_before_the_database_host_gets_passwords_and_both_certificate_sets(self):
         base = init_secrets.pki("edge.ts.example.test", "db-pgbackrest")
@@ -407,7 +407,7 @@ class Sso(unittest.TestCase):
     def test_the_jwks_key_is_a_2048_bit_rsa_pkcs8_pem(self):
         pem = init_secrets.GENERATED["authelia_oidc_jwks_key"]()
         self.assertTrue(pem.startswith("-----BEGIN PRIVATE KEY-----\n"), "PKCS#8")
-        text = subprocess.run(["openssl", "pkey", "-noout", "-text"], input=pem, capture_output=True, text=True, check=True).stdout
+        text = subprocess.run(["openssl", "pkey", "-noout", "-text"], input=pem, capture_output=True, text=True, check=True, env=child_env()).stdout
         self.assertRegex(text, r"Private-Key: \(2048 bit")
         self.assertIn("publicExponent", text)
 
@@ -451,7 +451,7 @@ class SmtpTls(unittest.TestCase):
     """SSO P5: commsgun's app key for Authelia's notifier and the STARTTLS set of its SMTP listener (plan Task 1, Q3)."""
 
     def openssl(self, *args, stdin=None, check=True):
-        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=check)
+        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=check, env=child_env())
 
     def held(self):
         return {**OLD, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
@@ -562,7 +562,7 @@ class TenantSecrets(unittest.TestCase):
         (d / "ca.crt").write_text(written["ok_files_smtp_tls_ca_crt"])
         (d / "server.crt").write_text(written["ok_files_smtp_tls_server_crt"])
         v = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "smtp.ok-files.invalid",
-                            "-purpose", "sslserver", str(d / "server.crt")], capture_output=True, text=True)
+                            "-purpose", "sslserver", str(d / "server.crt")], capture_output=True, text=True, env=child_env())
         self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
         for k in FIXTURE_TLS:
             with self.subTest(k):
@@ -595,7 +595,7 @@ class DirectorySecrets(unittest.TestCase):
         (d / "ca.crt").write_text(written["lldap_ldaps_ca_crt"])
         (d / "server.crt").write_text(written["lldap_ldaps_server_crt"])
         v = subprocess.run(["openssl", "verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "lldap", "-purpose", "sslserver",
-                            str(d / "server.crt")], capture_output=True, text=True)
+                            str(d / "server.crt")], capture_output=True, text=True, env=child_env())
         self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
         self.assertTrue(written["lldap_ldaps_server_key"].startswith("-----BEGIN PRIVATE KEY-----\n"))  # PKCS#8, as lldap reads it
 

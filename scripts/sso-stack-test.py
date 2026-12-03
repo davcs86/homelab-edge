@@ -35,6 +35,7 @@ import init_secrets  # noqa: E402
 import sso_sync  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("authelia_config_test", ROOT / "scripts/authelia-config-test.py")
 cfg = importlib.util.module_from_spec(_spec)
@@ -55,7 +56,7 @@ MATCH, NO_MATCH = "The password matches the digest.", "The password does not mat
 
 
 def docker_ready():
-    return shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+    return shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True, env=child_env()).returncode == 0
 
 
 def authelia(*args, env_file=None, config_dir=None):
@@ -64,7 +65,7 @@ def authelia(*args, env_file=None, config_dir=None):
         cmd += ["--env-file", str(env_file)]
     if config_dir:
         cmd += ["-v", f"{config_dir}:/config:ro"]
-    return subprocess.run(cmd + [IMAGE, "authelia", *args], capture_output=True, text=True, timeout=120)
+    return subprocess.run(cmd + [IMAGE, "authelia", *args], capture_output=True, text=True, timeout=120, env=child_env())
 
 
 def test_env():
@@ -154,13 +155,13 @@ def tearDownModule():
 
 def remove_dead_runs():
     """Projects a crashed run of this file left behind (its pid no longer alive) hold the subnets and ports: take them down."""
-    r = subprocess.run(["docker", "compose", "ls", "-a", "--format", "json"], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["docker", "compose", "ls", "-a", "--format", "json"], capture_output=True, text=True, timeout=60, env=child_env())
     for p in json.loads(r.stdout or "[]") if r.returncode == 0 else []:
         name = p.get("Name", "")
         prefix = next((x for x in PROJECT_PREFIXES if name.startswith(x)), None)
         pid = name[len(prefix):] if prefix else ""
         if pid.isdigit() and pid != RUN and not Path(f"/proc/{pid}").exists():
-            subprocess.run(["docker", "compose", "-p", name, "down", "-v"], capture_output=True, timeout=300)
+            subprocess.run(["docker", "compose", "-p", name, "down", "-v"], capture_output=True, timeout=300, env=child_env())
 SERVICES = ("lldap", "authelia")
 COMMSGUN = ("commsgun-api", "commsgun-ui")  # SSO P5: the notifier's real peer; commsgun-admin is profiled, never started
 # The commsgun tenant as the registry, its manifest and roles/tenant render it; its link is the core's authelia-smtp.
@@ -277,8 +278,8 @@ class HardenedStart(unittest.TestCase):
         cls.compose("create", "--no-recreate", "lldap", "authelia")
         for name in SERVICES:
             data = cls.docker("volume", "inspect", "--format", "{{.Mountpoint}}", f"{PROJECT}_{name}-data").stdout.strip()
-            subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True)
-            subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True)
+            subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True, env=child_env())
+            subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True, env=child_env())
         cls.secrets = s
         start = time.monotonic()
         # Authelia's startup check binds as its account and exits on failure: lldap, ensure and reconcile come first.
@@ -318,8 +319,8 @@ class HardenedStart(unittest.TestCase):
         for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
             (cls.dir / f["path"]).parent.mkdir(parents=True, exist_ok=True, mode=0o750)
             cls.write_owner_only(cls.dir / f["path"], f["content"])
-            subprocess.run(["sudo", "-n", "chown", f"{f['uid']}:{f['uid']}", str(cls.dir / f["path"])], check=True)
-            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.dir / f["path"])], check=True)
+            subprocess.run(["sudo", "-n", "chown", f"{f['uid']}:{f['uid']}", str(cls.dir / f["path"])], check=True, env=child_env())
+            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.dir / f["path"])], check=True, env=child_env())
         return tenant
 
     @classmethod
@@ -334,12 +335,12 @@ class HardenedStart(unittest.TestCase):
         if cmd == "ensure":
             stdin["bind_password"] = cls.secrets["authelia_ldap_bind_password"]
         since = time.time()
-        r = subprocess.run(args, capture_output=True, text=True, input=json.dumps(stdin), timeout=600)
+        r = subprocess.run(args, capture_output=True, text=True, input=json.dumps(stdin), timeout=600, env=child_env())
         if cmd == "ensure":  # what docker recorded of this run's execs
             time.sleep(1)
             cls.ensure_events = subprocess.run(
                 ["docker", "events", "--since", f"{since - 1:.0f}", "--until", f"{time.time() + 1:.0f}", "--format", "{{json .}}"],
-                capture_output=True, text=True, timeout=60).stdout
+                capture_output=True, text=True, timeout=60, env=child_env()).stdout
             cls.ensure_events = "".join(line + "\n" for line in cls.ensure_events.splitlines()
                                         if json.loads(line)["timeNano"] >= since * 1e9)
         return r
@@ -356,11 +357,11 @@ class HardenedStart(unittest.TestCase):
     @classmethod
     def compose(cls, *args, check=True):
         return subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), *args],
-                              capture_output=True, text=True, check=check, timeout=300)
+                              capture_output=True, text=True, check=check, timeout=300, env=child_env())
 
     @staticmethod
     def docker(*args):
-        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=60)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=60, env=child_env())
 
     def inspect(self, name):
         cid = self.compose("ps", "-aq", name).stdout.strip()
@@ -431,7 +432,7 @@ class HardenedStart(unittest.TestCase):
             self.assertEqual(s.docmd("MAIL FROM:<probe@example.test>")[0], 530)
         r = subprocess.run(["openssl", "s_client", "-starttls", "smtp", "-connect", f"{addr}:9203", "-servername", name,
                             "-verify_hostname", name, "-CAfile", str(self.smtp_ca), "-verify_return_error"],
-                           input="", capture_output=True, text=True, timeout=30)
+                           input="", capture_output=True, text=True, timeout=30, env=child_env())
         self.assertIn("Verify return code: 0 (ok)", r.stdout, r.stdout[-2000:] + r.stderr[-2000:])
         self.assertRegex(r.stdout, r"Protocol\s*:\s*TLSv1\.[23]")
 
@@ -511,7 +512,7 @@ class HardenedStart(unittest.TestCase):
         ld = self.lldap()
         subprocess.run(["docker", "compose", "-f", str(self.dir / "compose.yml"), "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap",
                         "/app/lldap_set_password", "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", uid],
-                       env={**os.environ, "LLDAP_USER_PASSWORD": password}, capture_output=True, check=True, timeout=60)
+                       env=child_env({"LLDAP_USER_PASSWORD": password}), capture_output=True, check=True, timeout=60)
         ld.logout()
 
     def sub_in_lldap(self, uid):
@@ -540,8 +541,8 @@ class HardenedStart(unittest.TestCase):
         self.docker("volume", "rm", f"{PROJECT}_authelia-data")
         self.compose("create", "--no-recreate", "lldap", "authelia")
         data = self.docker("volume", "inspect", "--format", "{{.Mountpoint}}", f"{PROJECT}_authelia-data").stdout.strip()
-        subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True)
-        subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True)
+        subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True, env=child_env())
+        subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True, env=child_env())
         self.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap")
 
     def authorize(self, browser, client, scope, secret=None):
@@ -747,8 +748,8 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         cls.compose("down", "-v", check=False)
         cls.compose("create", "--no-recreate", "lldap")
         data = cls.docker("volume", "inspect", "--format", "{{.Mountpoint}}", f"{LDAPS_PROJECT}_lldap-data").stdout.strip()
-        subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True)
-        subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True)
+        subprocess.run(["sudo", "-n", "chown", "10001:10001", data], check=True, env=child_env())
+        subprocess.run(["sudo", "-n", "chmod", "0700", data], check=True, env=child_env())
         cls.up = cls.compose("up", "-d", "--wait", "--wait-timeout", "120", "lldap", check=False)
         cls.ensure_out = cls.ensure({ACCOUNT["name"]: s[ACCOUNT["key"]]}) if cls.up.returncode == 0 else None
         cls.person_pw = cls.add_person("t9person", ["ok-ldap", "ok-ldap-member"]) if cls.up.returncode == 0 else None
@@ -758,11 +759,11 @@ class TestBindAccountCannotWrite(unittest.TestCase):
     def write_pair(cls, crt, key):
         d = cls.dir / "lldap/ldaps"
         own = ["sudo", "-n", "install", "-o", "10001", "-g", "10001"]
-        subprocess.run([*own, "-d", "-m", "0700", str(d)], check=True)
+        subprocess.run([*own, "-d", "-m", "0700", str(d)], check=True, env=child_env())
         for name, text, mode in (("cert.pem", crt, "0444"), ("key.pem", key, "0400")):
             staged = cls.dir / f"staged-{name}"
             HardenedStart.write_owner_only(staged, text)
-            subprocess.run([*own, "-m", mode, str(staged), str(d / name)], check=True)
+            subprocess.run([*own, "-m", mode, str(staged), str(d / name)], check=True, env=child_env())
             staged.unlink()
 
     @classmethod
@@ -786,7 +787,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         for f in rendered["files"]:
             (cls.tdir / f["path"]).parent.mkdir(parents=True, exist_ok=True)
             HardenedStart.write_owner_only(cls.tdir / f["path"], f["content"])
-            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.tdir / f["path"])], check=True)
+            subprocess.run(["sudo", "-n", "chmod", f["mode"], str(cls.tdir / f["path"])], check=True, env=child_env())
         cls.tenant_up = cls.tcompose("up", "-d", check=False)
 
     @classmethod
@@ -798,16 +799,16 @@ class TestBindAccountCannotWrite(unittest.TestCase):
     @classmethod
     def compose(cls, *args, check=True):
         return subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), *args],
-                              capture_output=True, text=True, check=check, timeout=300)
+                              capture_output=True, text=True, check=check, timeout=300, env=child_env())
 
     @classmethod
     def tcompose(cls, *args, check=True):
         return subprocess.run(["docker", "compose", "-f", str(cls.tdir / "compose.yml"), *args],
-                              capture_output=True, text=True, check=check, timeout=300)
+                              capture_output=True, text=True, check=check, timeout=300, env=child_env())
 
     @staticmethod
     def docker(*args):
-        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=60)
+        return subprocess.run(["docker", *args], capture_output=True, text=True, check=True, timeout=60, env=child_env())
 
     @classmethod
     def ensure(cls, accounts):
@@ -819,7 +820,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         argv[argv.index("--compose") + 1] = str(cls.dir / "compose.yml")
         stdin = json.loads(cfg.ENV.from_string(t["stdin"]).render(**LV, edge_secrets=cls.secrets))
         stdin["ldap_accounts"] = accounts
-        return subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, input=json.dumps(stdin), timeout=600)
+        return subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, input=json.dumps(stdin), timeout=600, env=child_env())
 
     @classmethod
     def lldap(cls):
@@ -960,7 +961,7 @@ class TestBindAccountCannotWrite(unittest.TestCase):
         ld = cls.lldap()
         subprocess.run(["docker", "compose", "-f", str(cls.dir / "compose.yml"), "exec", "-T", "-e", "LLDAP_USER_PASSWORD", "lldap",
                         "/app/lldap_set_password", "--base-url", "http://localhost:17170", f"--token={ld.token}", "--username", uid],
-                       env={**os.environ, "LLDAP_USER_PASSWORD": password}, capture_output=True, check=True, timeout=60)
+                       env=child_env({"LLDAP_USER_PASSWORD": password}), capture_output=True, check=True, timeout=60)
         ld.logout()
         return password
 

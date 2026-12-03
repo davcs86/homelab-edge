@@ -5,6 +5,9 @@ set -euo pipefail
 
 image="${1:?caddy image}"
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/child_env.sh
+. "$repo_root/scripts/child_env.sh"
+child_env_reexec "$0" "$@"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh"
 work="$(mktemp -d)"
@@ -17,7 +20,7 @@ cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   sudo ip addr del "$tailnet_ip/32" dev lo 2>/dev/null || true
   sudo ip addr del "$staging_vm_ip/32" dev lo 2>/dev/null || true
-  rm -rf "$work"
+  rm -rf "$work" "$EDGE_CHILD_HOME"
 }
 trap cleanup EXIT
 

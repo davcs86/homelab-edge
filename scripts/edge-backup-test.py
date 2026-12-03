@@ -15,6 +15,7 @@ import yaml
 
 import instance
 import tenant_test_vars
+from child_env import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_UID = 10001
@@ -168,7 +169,7 @@ class Structure(unittest.TestCase):
             for name, text, severity in (("edge-backup", BACKUP, "style"), ("edge-backup-verify", VERIFY, "warning")):
                 p = Path(d) / name
                 p.write_text(text)
-                r = subprocess.run(["shellcheck", "-s", "bash", "-S", severity, str(p)], capture_output=True, text=True)
+                r = subprocess.run(["shellcheck", "-s", "bash", "-S", severity, str(p)], capture_output=True, text=True, env=child_env())
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_timer_follows_the_schedule(self):
@@ -183,7 +184,7 @@ class Structure(unittest.TestCase):
             print("systemd-analyze not installed: calendar expansion not checked")
             return
         r = subprocess.run(["systemd-analyze", "calendar", "--iterations=4", V["backup_schedule"]],
-                           capture_output=True, text=True, check=True)
+                           capture_output=True, text=True, check=True, env=child_env())
         times = re.findall(r"(?:Next elapse|Iteration #\d+): \w+ \S+ (\d\d:\d\d:\d\d) UTC", r.stdout)
         self.assertEqual(sorted(set(times)), ["00:00:00", "12:00:00"], r.stdout)
         self.assertEqual(len(times), 4, r.stdout)
@@ -292,7 +293,7 @@ def mounted(path):
 class Snapshot(unittest.TestCase):
     def setUp(self):
         missing = [t for t in ("setpriv", "sqlite3", "unshare", "mount") if not shutil.which(t)]
-        if not missing and os.geteuid() == 0 and subprocess.run(["unshare", "--mount", "--propagation", "private", "true"]).returncode:
+        if not missing and os.geteuid() == 0 and subprocess.run(["unshare", "--mount", "--propagation", "private", "true"], env=child_env()).returncode:
             missing = ["a private mount namespace"]
         if os.geteuid() != 0 or missing:
             msg = "SKIPPED (" + ("not root" if os.geteuid() != 0 else f"missing {', '.join(missing)}") + ")"
@@ -320,7 +321,7 @@ class Snapshot(unittest.TestCase):
         self.auth.mkdir(parents=True)
         os.chmod(self.auth.parent, 0o701)
         subprocess.run(["sqlite3", str(self.auth / CORE_DATABASES[0][1]), "CREATE TABLE s (k TEXT); INSERT INTO s VALUES ('a');"],
-                       check=True)
+                       check=True, env=child_env())
         for f in (self.auth, self.auth / CORE_DATABASES[0][1]):
             os.chown(f, OTHER_UID, OTHER_UID)
         os.chmod(self.auth, 0o700)
@@ -339,12 +340,13 @@ class Snapshot(unittest.TestCase):
         os.chmod(shim / "sqlite3", 0o755)
         self.path = f"{shim}:{os.environ['PATH']}"
 
-    def app(self, cmd, popen=False, **kw):
+    def app(self, cmd, popen=False, env=None, **kw):
         """Runs cmd as uid 10001 with no capabilities, in /data bind-mounted from the volume (the container's view)."""
         argv = ["unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
                 'mount --bind "$1" "$2" && cd "$2" && shift 2 && exec ' + AS_APP + ' "$@"', "sh",
                 str(self.data), str(self.appdata)] + cmd
-        return subprocess.Popen(argv, **kw) if popen else subprocess.run(argv, check=True, **kw)
+        env = env or child_env()
+        return subprocess.Popen(argv, env=env, **kw) if popen else subprocess.run(argv, check=True, env=env, **kw)
 
     def owners(self, data=None):
         return {p.name: (p.stat().st_uid, p.stat().st_gid) for p in (data or self.data).iterdir()}
@@ -360,7 +362,7 @@ class Snapshot(unittest.TestCase):
             f'cp -p "$work/{CORE_DATABASES[0][2]}/{CORE_DATABASES[0][1]}" {self.out}/', ""])
         (self.base / "snapshot.sh").write_text(script)
         r = subprocess.run(["bash", str(self.base / "snapshot.sh")], capture_output=True, text=True,
-                           env={**os.environ, "TMPDIR": str(self.tmp), "PATH": self.path})
+                           env=child_env({"TMPDIR": str(self.tmp), "PATH": self.path}))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         mnt = (self.out / "mnt").read_text().strip()
         self.assertTrue(mnt.startswith("/run/edge-backup."), mnt)
@@ -374,14 +376,14 @@ class Snapshot(unittest.TestCase):
         self.assertEqual((self.out / "snapdir").read_text().split(), ["0", "0", "711"])
         self.assertEqual(list(self.tmp.iterdir()), [], "both temp dirs are removed on exit")
         auth = self.out / CORE_DATABASES[0][1]
-        ok = subprocess.run(["sqlite3", str(auth), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True)
+        ok = subprocess.run(["sqlite3", str(auth), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True, env=child_env())
         self.assertEqual(ok.stdout.strip(), "ok")
         auth.unlink()
         self.assertEqual(self.owners(self.auth), {CORE_DATABASES[0][1]: (OTHER_UID, OTHER_UID)})
         copy = self.out / "happybabytracker.db"
-        ok = subprocess.run(["sqlite3", str(copy), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True)
+        ok = subprocess.run(["sqlite3", str(copy), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True, env=child_env())
         self.assertEqual(ok.stdout.strip(), "ok")
-        top = subprocess.run(["sqlite3", str(copy), "SELECT max(id) FROM t;"], capture_output=True, text=True, check=True)
+        top = subprocess.run(["sqlite3", str(copy), "SELECT max(id) FROM t;"], capture_output=True, text=True, check=True, env=child_env())
         copy.unlink()
         return int(top.stdout.strip() or 0)
 
@@ -389,10 +391,10 @@ class Snapshot(unittest.TestCase):
         probe = self.base / "probe"
         probe.mkdir(exist_ok=True)
         os.chown(probe, APP_UID, APP_UID)
-        r = subprocess.run(as_uid + ["sqlite3", str(self.live), f".backup '{probe}/x.db'"], capture_output=True, text=True)
+        r = subprocess.run(as_uid + ["sqlite3", str(self.live), f".backup '{probe}/x.db'"], capture_output=True, text=True, env=child_env())
         print(f"{label} sqlite3: exit {r.returncode}: {r.stderr.strip()}")
         self.assertNotEqual(r.returncode, 0)
-        s = subprocess.run(as_uid + ["stat", str(self.live)], capture_output=True, text=True)
+        s = subprocess.run(as_uid + ["stat", str(self.live)], capture_output=True, text=True, env=child_env())
         print(f"{label} stat: exit {s.returncode}: {s.stderr.strip()}")
         self.assertIn("Permission denied", s.stderr)
 

@@ -1749,7 +1749,7 @@ class ModelHelperCli(unittest.TestCase):
         try:
             out = d / "model.json"
             r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out),
-                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True, env=child_env())
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             self.assertIn("tenants", json.loads(out.read_text())["edge_tenant_model"])
             self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
@@ -1762,7 +1762,7 @@ class ModelHelperCli(unittest.TestCase):
         try:
             out = d / "model.json"
             r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out), "--beside-real",
-                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True)
+                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True, env=child_env())
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             m = json.loads(out.read_text())["edge_tenant_model"]
             real = tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())

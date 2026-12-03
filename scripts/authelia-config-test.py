@@ -21,6 +21,7 @@ import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_test_vars  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
 ENV_NAMES = ["EDGE_SESSION_SECRET", "EDGE_STORAGE_ENCRYPTION_KEY", "EDGE_RESET_PASSWORD_JWT_SECRET", "EDGE_OIDC_HMAC_SECRET",
@@ -566,7 +567,7 @@ class StackEnvFiles(unittest.TestCase):
                     "volumes": {v: COMPOSE["volumes"][v] for v in ("authelia-data", "lldap-data")}}
             (d / "compose.yml").write_text(yaml.safe_dump(mini))
             r = subprocess.run(["docker", "compose", "-f", str(d / "compose.yml"), "config", "--format", "json"],
-                               capture_output=True, text=True, check=True, env={**os.environ, "HOME": os.environ.get("HOME", "/")})
+                               capture_output=True, text=True, check=True, env=child_env())
             cfg = json.loads(r.stdout)
             svc = cfg["services"]
             self.assertEqual(svc["authelia"]["environment"], parse_env(render_env(AUTHELIA_ENV_TASK, s)))

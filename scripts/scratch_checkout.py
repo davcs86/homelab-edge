@@ -36,7 +36,7 @@ class Checkout:
         shutil.copy2(instance.policy_file(real), instance.policy_file(self.inst))
         instance.secrets_dir(self.inst).mkdir()
         self.key = base / "key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f", str(self.key)], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f", str(self.key)], check=True, env=child_env())
         self.recipient = " ".join((base / "key.pub").read_text().split()[:2])
         rules = yaml.safe_load(instance.sops_config(real).read_text())
         for rule in rules["creation_rules"]:

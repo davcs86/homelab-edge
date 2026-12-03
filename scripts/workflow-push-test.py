@@ -82,8 +82,8 @@ class PushStep(unittest.TestCase):
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_GIT_LOG"\n')
             fake.chmod(0o755)
             log = Path(d, "log")
-            env = {"PATH": f"{d}:{os.environ['PATH']}", "FAKE_GIT_LOG": str(log), "PUSH_TOKEN": token,
-                   "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main"}
+            env = child_env({"PATH": f"{d}:{os.environ['PATH']}", "FAKE_GIT_LOG": str(log), "PUSH_TOKEN": token,
+                             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main"})
             r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
             return r, (log.read_text().split() if log.exists() else None)
 
@@ -109,7 +109,7 @@ class StageStep(unittest.TestCase):
     def run_stage(self, name, files, env=None, change=True):
         script = re.sub(r"\$\{\{[^}]*\}\}", "X", step_by_id(name, "stage")["run"])
         with tempfile.TemporaryDirectory() as d:
-            sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True)  # noqa: E731
+            sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
             sh("git", "init", "-q", "-b", "main")
             Path(d, "scripts").mkdir()
             shutil.copy(ROOT / "scripts/instance.sh", Path(d, "scripts/instance.sh"))
