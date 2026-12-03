@@ -132,7 +132,8 @@ client and group, backup lines and `tls-check` entries. No role or template is e
 4. **Check.** Run `scripts/check-instance.sh instance` (after `pip install -r requirements.txt`): it builds the model
    from the instance's registry, so an overlap, a taken port, an unknown reference or a forbidden field fails there,
    naming the tenant and the field; it renders and validates the edge's files, and `--start-images` starts the tenant's
-   pinned images. No platform test names the tenant: they run on `examples/instance`. The one stated exception,
+   pinned images on fresh volumes and fails unless every service is still running, with no restart, 10 s later. A rule
+   check that skipped a test prints SKIP with the reason; `--require-rules` (as CI runs it) makes that a failure. No platform test names the tenant: they run on `examples/instance`. The one stated exception,
    pending the owner's answer to keep, retire or generalise it: `scripts/sso-smtp-delivery-test.py` (SSO P5, Authelia's
    mail through the commsgun images) runs on the owner's instance and refuses any other.
 5. **Secrets.** Push the branch and open its PR; CI's `instance` job (`scripts/check-instance.sh`) stays red until every key the
