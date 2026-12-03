@@ -76,7 +76,7 @@ jobs:
           if git grep -lE 'AGE-SECRET-KEY-1[0-9A-Z]{58}' -- . ':!examples/instance/secrets/test-age-key.txt'; then
             echo "::error::an age identity is committed; only examples/instance/secrets/test-age-key.txt may hold one"; exit 1
           fi
-          test_recipient=$(grep -oE 'age1[0-9a-z]{58}' examples/instance/.sops.yaml)
+          test_recipient=$(EDGE_INSTANCE_DIR=examples/instance; . scripts/instance.sh; grep -oE 'age1[0-9a-z]{58}' "$EDGE_SOPS_CONFIG")
           if git grep -lF "$test_recipient" -- . ':!examples/instance'; then
             echo "::error::the example's test key is a recipient outside examples/instance; it protects fake values only"; exit 1
           fi

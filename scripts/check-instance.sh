@@ -71,7 +71,7 @@ encrypted() {
   echo "$n SOPS files"
 }
 run "every secrets/*.sops.yaml is SOPS-encrypted" encrypted
-rules "registry and manifests: schemas, the tenant model, pin form, the SMTP link" tenant-manifest-test.py \
+rules "registry and manifests: schemas, the tenant model, pin form, the SMTP link and port" tenant-manifest-test.py \
   Model.test_the_manifest_schema_stands_alone \
   CoreNames.test_site_passes_every_core_input_and_the_real_registry_builds_from_them InstanceRules
 rules "every secret key the roles and the model read is in edge.sops.yaml" secrets-keys-test.py \
@@ -80,7 +80,9 @@ rules "init_secrets generates or knows every key the roles read, and every web c
   Registry.test_every_secret_the_roles_use_is_generated_or_known
 rules "the core's OIDC client keys are the ones init_secrets makes" authelia-config-test.py Clients.test_the_client_keys_match_init_secrets
 rules "zones: machines only under *.ts, services under *.private / *.public" portal-zones-test.py ZoneRules
-rules "Gatus endpoint keys are unique" gatus-config-test.py Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints
+rules "Gatus endpoint keys are unique; the probed app ports are ones the policy lets the edge reach" gatus-config-test.py \
+  Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints Gatus.test_probed_ports_are_ones_the_edge_may_reach_on_both_tags
+rules "the backup host's SSH key is pinned for its tailnet name" edge-backup-test.py Structure.test_known_hosts_is_pinned
 rules "plan mode: site.yml and the instance's files are check-safe" check-mode-test.py Classification.test_site_is_check_safe
 
 if docker_ok; then

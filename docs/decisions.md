@@ -164,7 +164,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   answer to keep, retire or generalise it: `scripts/sso-smtp-delivery-test.py` (SSO P5, Authelia's mail delivered through
   the commsgun images) builds on `sso-stack-test.py`'s stack, runs on the owner's instance in the same CI job, and refuses
   any instance without commsgun on Authelia's link. `scripts/check-instance.sh` runs only checks that
-  compare an instance with itself or the code (schemas, model, secret keys, zone rules, policy tests, renders validated by
+  compare an instance with itself or the code (schemas, model, secret keys, the SMTP link's address and port, the backup
+  host key, Gatus's probed ports against the policy, zone rules, policy tests, renders validated by
   the pinned Caddy and Authelia, `--start-images`), so the owner's edge is checked in CI without a test naming it. The
   trap: a test that renders "the instance" silently follows `EDGE_INSTANCE_DIR`, and a child process started with
   `child_env` does not inherit it: pass `tenant_test_vars.instance_env()` to any child that resolves the instance.

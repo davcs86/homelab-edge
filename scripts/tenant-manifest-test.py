@@ -1342,6 +1342,9 @@ class InstanceRules(RealModel):
         tenant = next(t for t in self.m["tenants"] if t["name"] == link["tenant"])
         smtp = self.v["sso_smtp"]
         self.assertEqual(smtp["address"], link["address"])
+        entry = next(e for e in self.v["edge_tenants"] if e["name"] == link["tenant"])
+        manifest = yaml.safe_load((instance.instance_dir() / entry["manifest"]).read_text())
+        self.assertEqual(smtp["port"], manifest["provides"][link["provides"]]["port"])
         names = [d["server_name"] for d in tenant["secrets"].values() if d.get("kind") == "tls_set"]
         self.assertIn(smtp["tls_server_name"], names)
 
@@ -1391,6 +1394,31 @@ class CheckInstanceRules(unittest.TestCase):
         r = self.rules("tenant-manifest-test.py", "InstanceRules.test_each_tenant_pin_is_in_the_form_the_bump_script_rewrites")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ok_mcp_image", r.stdout)
+
+    def test_the_smtp_rule_fails_a_port_other_than_the_one_the_link_provides(self):
+        main = instance.vars_dir(self.inst) / "main.yml"
+        text = main.read_text()
+        self.assertEqual(text.count("  port: 9203\n"), 1)
+        main.write_text(text.replace("  port: 9203\n", "  port: 9999\n"))
+        r = self.rules("tenant-manifest-test.py", "InstanceRules.test_sso_smtp_points_at_the_link_that_provides_smtp")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("9999", r.stdout)
+
+    def test_the_rules_moved_from_the_owners_values_fail_a_broken_instance(self):
+        main, policy = instance.vars_dir(self.inst) / "main.yml", instance.policy_file(self.inst)
+        cases = ((main, 'backup_host_known_hosts: "backup.ts.', 'backup_host_known_hosts: "other.ts.',
+                  "edge-backup-test.py", "Structure.test_known_hosts_is_pinned"),
+                 (policy, '"accept": ["tag:app:3000", ', '"accept": [',
+                  "gatus-config-test.py", "Gatus.test_probed_ports_are_ones_the_edge_may_reach_on_both_tags"))
+        for path, old, new, suite, ids in cases:
+            with self.subTest(ids):
+                text = path.read_text()
+                self.assertEqual(self.rules(suite, ids).returncode, 0)
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new))
+                r = self.rules(suite, ids)
+                path.write_text(text)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 class Inventory(RealModel):

@@ -211,7 +211,7 @@ class Gatus(unittest.TestCase):
         policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(instance.policy_file())],
                                            capture_output=True, text=True, check=True, env=child_env()).stdout)
         accepted = {a for t in policy["tests"] if t["src"] == "tag:edge" for a in t["accept"]}
-        for tag in ("tag:app", "tag:app-staging"):
+        for tag in (f"tag:{V[h].split('.')[0]}" for h in ("app_tailnet_host", "staging_tailnet_host")):  # hostname = tag name
             for port in (V["app_ui_port"], V["app_agent_port"]):
                 self.assertIn(f"{tag}:{port}", accepted)
 
