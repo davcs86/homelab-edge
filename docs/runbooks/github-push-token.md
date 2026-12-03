@@ -32,7 +32,7 @@ to the branch it runs on, with the named token in the URL. The default `GITHUB_T
 keep it. A run with nothing to commit never pushes. If a token is named and the secret is empty, the run fails in its first step
 after the checkouts, before anything changes on the droplet or in a repository (`node-admin`: only for `mint-ci-key`), with a
 message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
-that `PUSH_TOKEN` is named only by the three callers and only together with the `production` environment.
+that `PUSH_TOKEN` is named only by `edge-deploy`, `edge-init-secrets` and `edge-node-admin`, and the callers pass it only with the `production` environment.
 
 ## Rotating or revoking
 
