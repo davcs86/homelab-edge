@@ -34,6 +34,9 @@ ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
 import instance  # noqa: E402  (scripts/ is on sys.path through tenant-stack-test)
 import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
+from child_env import isolate, caller_path, patched_environ  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 EDGE_HOST = next(iter(yaml.safe_load(instance.inventory_file().read_text())["all"]["children"]["edge"]["hosts"]))
@@ -1297,7 +1300,7 @@ class ChildEnvironment(unittest.TestCase):
     """A credential in the caller's environment reaches no child: not a command, not one run as root, not Ansible."""
 
     def setUp(self):
-        patcher = unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
+        patcher = patched_environ({"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1400,7 +1403,7 @@ class TenantInCheckMode(unittest.TestCase):
 
     @classmethod
     def env(cls, extra=None):
-        return {"PATH": f"{cls.bin}:{os.environ['PATH']}", **(extra or {})}
+        return {"PATH": f"{cls.bin}:{caller_path()}", **(extra or {})}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []

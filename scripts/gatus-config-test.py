@@ -11,7 +11,9 @@ import yaml
 
 import instance
 import tenant_test_vars
-from child_env import child_env
+from child_env import child_env, isolate
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 

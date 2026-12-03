@@ -20,7 +20,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
 import tenant_model  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, flag, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples/instance"
@@ -35,7 +37,7 @@ def is_example() -> bool:
 
 def require_example() -> None:
     """The platform's tests assert the example instance's values: refuse any other instance, loudly."""
-    if not is_example() and os.environ.get("EDGE_CHECK_INSTANCE") != "1":
+    if not is_example() and not flag("EDGE_CHECK_INSTANCE"):
         sys.exit(f"{Path(sys.argv[0]).name}: the platform's tests run on the example instance; set "
                  "EDGE_INSTANCE_DIR=examples/instance (scripts/check-instance.sh validates any other instance)")
 

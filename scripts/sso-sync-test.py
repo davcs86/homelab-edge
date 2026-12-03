@@ -3,7 +3,6 @@
 (SSO spec § 4.7, § 4.10; plan Review Focus 2 and 3)."""
 import copy
 import json
-import os
 import re
 import subprocess
 import sys
@@ -17,7 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/sso_sync.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import sso_sync  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate, caller_path  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 GROUPS = ["sso_people", "app", "app-staging", "ok-mcp", "ok-files", "ok"]  # the example instance's shape
 BIND = "authelia"
@@ -170,7 +171,7 @@ class Base(unittest.TestCase):
         return self.lldap
 
     def run_sync(self, *args, stdin=None):
-        env = child_env({"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_DOCKER_LOG": str(self.log),
+        env = child_env({"PATH": f"{self.tmp / 'bin'}:{caller_path()}", "FAKE_DOCKER_LOG": str(self.log),
                          "FAKE_EXPORT": self.export, **self.fake_env})
         if stdin is None:
             stdin = {"admin_password": ADMIN_PW} | ({"bind_password": BIND_PW} if args[0] == "ensure" else {})

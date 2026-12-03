@@ -5,14 +5,12 @@ import functools
 import http.client
 import io
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,7 +22,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate, caller_path, patched_environ  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
@@ -246,11 +246,8 @@ class Cli(unittest.TestCase):
     def run_cli(self, *extra, reg=None, env=True):
         argv = ["--var", VAR, "--image", IMAGE, "--versions", str(self.v), "--docs", str(self.d), *extra]
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
-            if env:
-                os.environ["GITHUB_OUTPUT"] = str(self.out)
-            else:
-                os.environ.pop("GITHUB_OUTPUT", None)
+        with patched_environ({"GITHUB_OUTPUT": str(self.out)} if env else {}, unset=() if env else ("GITHUB_OUTPUT",)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
             rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
         return rc, out.getvalue(), err.getvalue()
 
@@ -262,8 +259,7 @@ class Cli(unittest.TestCase):
         for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
-            os.environ.pop("GITHUB_OUTPUT", None)
+        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
             rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
         self.assertEqual(rc, 0)
         self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
@@ -275,8 +271,7 @@ class Cli(unittest.TestCase):
         shutil.copytree(instance.instance_dir(), inst)
         core = {p: p.read_bytes() for p in (instance.core_versions(), ROOT / "docs/versions.md")}
         before = {p: p.read_bytes() for p in inst.rglob("*") if p.is_file()}
-        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
-            os.environ.pop("GITHUB_OUTPUT", None)
+        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
             rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
         self.assertEqual(rc, 0)
         self.assertEqual({p: p.read_bytes() for p in core}, core)
@@ -458,7 +453,7 @@ def run_matrix_step(tenant="", digests=""):
         Path(d, "python3").chmod(0o755)
         out = Path(d, "out")
         out.write_text("")
-        env = tenant_test_vars.instance_env({"PATH": f"{d}:{os.environ['PATH']}", "TENANT": tenant, "DIGESTS": digests,
+        env = tenant_test_vars.instance_env({"PATH": f"{d}:{caller_path()}", "TENANT": tenant, "DIGESTS": digests,
                                              "GITHUB_OUTPUT": str(out)})
         r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", matrix_step()["run"]], cwd=ROOT, env=env,
                            capture_output=True, text=True, check=False)
@@ -666,7 +661,7 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
             Path(d, "bin", name).chmod(0o755)
         Path(d, "routes.json").write_text(json.dumps(tenant_routes(item, newest, labels)))
         log, summary = Path(d, "log"), Path(d, "summary")
-        env = child_env({"PATH": f"{d}/bin:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
+        env = child_env({"PATH": f"{d}/bin:{caller_path()}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
                          "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
                          "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
                          "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),

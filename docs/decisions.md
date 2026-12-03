@@ -160,11 +160,17 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
-  other instance, so a test cannot pass by reading the owner's values. `scripts/check-instance.sh` runs only checks that
+  other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's
+  answer to keep, retire or generalise it: `scripts/sso-smtp-delivery-test.py` (SSO P5, Authelia's mail delivered through
+  the commsgun images) builds on `sso-stack-test.py`'s stack, runs on the owner's instance in the same CI job, and refuses
+  any instance without commsgun on Authelia's link. `scripts/check-instance.sh` runs only checks that
   compare an instance with itself or the code (schemas, model, secret keys, zone rules, policy tests, renders validated by
   the pinned Caddy and Authelia, `--start-images`), so the owner's edge is checked in CI without a test naming it. The
   trap: a test that renders "the instance" silently follows `EDGE_INSTANCE_DIR`, and a child process started with
   `child_env` does not inherit it: pass `tenant_test_vars.instance_env()` to any child that resolves the instance.
+  Production code a suite calls in-process (`init_secrets.run`) starts its children without `env=`, and must keep doing
+  so on the runner: each suite calls `child_env.isolate()` instead, and `instance-paths-test.py` fails a suite that
+  does not, or that reads `os.environ` or starts a process in a way it cannot resolve to the allow-list.
   Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 - **The model refuses names and values that could reach another tenant or the core** (2026-12-02, the stage 1 review's
   fix wave). Today's manifests are reviewed here; tenant repositories will author them next, so a manifest is treated

@@ -3,7 +3,6 @@
 instance's group_vars plus fake secrets, and checks them against the SSO spec (§ 4.1, § 4.4–4.6, § 4.8, § 4.10)."""
 import base64
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -21,7 +20,9 @@ import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_test_vars  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate, flag  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
@@ -557,7 +558,7 @@ class StackEnvFiles(unittest.TestCase):
             "owner": "10001", "group": "10001", "mode": "0700"})
         self.assertEqual(owner["loop"], ["authelia-data", "lldap-data"])
 
-    @unittest.skipUnless(shutil.which("docker") or os.environ.get("SSO_STACK_TEST_REQUIRE_DOCKER"), "docker is required")
+    @unittest.skipUnless(shutil.which("docker") or flag("SSO_STACK_TEST_REQUIRE_DOCKER"), "docker is required")
     def test_docker_compose_config_reads_back(self):
         d = Path(tempfile.mkdtemp())
         try:

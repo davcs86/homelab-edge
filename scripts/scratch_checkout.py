@@ -9,7 +9,9 @@ from pathlib import Path
 import yaml
 
 import instance
-from child_env import child_env
+from child_env import child_env, isolate
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ("scripts", "schemas", "playbooks", "roles", "filter_plugins", "versions.yml", "ansible.cfg")

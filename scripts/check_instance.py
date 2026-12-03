@@ -27,7 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import tenant_model  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 SETTLE_SECONDS = 10  # after `up --wait`: a service without a healthcheck that exits has restarted by then

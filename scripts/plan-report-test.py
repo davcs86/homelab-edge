@@ -2,7 +2,6 @@
 """Checks scripts/plan-report.py on ansible.posix.json callback output, hand-made and (with ansible-playbook) real, and the
 committed plan-allow.txt."""
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -15,7 +14,9 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate, patched_environ  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "scripts/plan-report.py"
@@ -208,7 +209,7 @@ class ChildEnvironment(unittest.TestCase):
     """A credential in the caller's environment reaches neither the report nor Ansible."""
 
     def setUp(self):
-        patcher = unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
+        patcher = patched_environ({"DIGITALOCEAN_TOKEN": CANARY, "CANARY_SECRET": CANARY})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -230,9 +231,8 @@ class ChildEnvironment(unittest.TestCase):
 
 class ChildEnvironmentRefuses(unittest.TestCase):
     def test_a_token_handed_in_by_the_caller(self):
-        with unittest.mock.patch.dict(os.environ, {"DIGITALOCEAN_TOKEN": CANARY, "OTHER_API_TOKEN": CANARY}):
-            for extra in ({"DIGITALOCEAN_TOKEN": "x"}, {"DIGITALOCEAN_TOKEN": os.environ["DIGITALOCEAN_TOKEN"]},
-                          {"OTHER_API_TOKEN": os.environ["OTHER_API_TOKEN"]}):
+        with patched_environ({"DIGITALOCEAN_TOKEN": CANARY, "OTHER_API_TOKEN": CANARY}):
+            for extra in ({"DIGITALOCEAN_TOKEN": "x"}, {"DIGITALOCEAN_TOKEN": CANARY}, {"OTHER_API_TOKEN": CANARY}):
                 with self.subTest(sorted(extra)):
                     with self.assertRaises(ValueError) as caught:
                         child_env(extra)

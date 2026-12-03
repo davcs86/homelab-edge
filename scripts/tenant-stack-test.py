@@ -31,7 +31,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import tenant_model  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import caller_path, child_env, flag, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
@@ -47,7 +49,7 @@ snapshot = _load("tenant_snapshot", "scripts/tenant-snapshot.py")
 mt = _load("tenant_manifest_test", "scripts/tenant-manifest-test.py")
 FIXTURES = mt.FIXTURES  # the example instance's tenants beside ok-ldap, as one model root
 
-REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
+REQUIRE = flag("TENANT_STACK_TEST_REQUIRE_DOCKER")
 PLATFORM = mt.PLATFORM
 FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
@@ -489,7 +491,7 @@ echo "fake docker: no daemon" >&2
 exit 1
 ''')
         (bin_dir / "docker").chmod(0o755)
-        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        env = {"PATH": f"{bin_dir}:{caller_path()}"}
         for volume, created, reaches_start in (("present", [], True), ("absent", ["volume create absent"], True), ("broken", [], False)):
             with self.subTest(volume):
                 log.unlink(missing_ok=True)
@@ -746,7 +748,7 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
 [ "$1" = compose ] && [ "${{@: -1}}" = down ]
 ''')
         (self.bin / "docker").chmod(0o755)
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.env = {"PATH": f"{self.bin}:{caller_path()}"}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []

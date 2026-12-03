@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import child_env as _child_env  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
 
 EXAMPLE = ROOT / "examples/instance"
 KEY_FILE = instance.secrets_dir(EXAMPLE) / "test-age-key.txt"
@@ -30,6 +30,8 @@ import yaml  # noqa: E402
 import init_secrets  # noqa: E402  (its key sets come from the resolved instance: the example)
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 # The example's owner values (the manifests' `source: owner` secrets) and operator values: fake, fixed.
 OWNER = {

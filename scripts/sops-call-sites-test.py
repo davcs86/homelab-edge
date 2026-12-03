@@ -3,7 +3,6 @@
 sits at the default place or outside it (scripts/scratch_checkout.py; throwaway key only): the community.sops encrypt of
 roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh."""
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -18,10 +17,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
+from child_env import isolate, caller_path, flag  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
-REQUIRE = os.environ.get("SOPS_CALL_SITES_TEST_REQUIRE")
+REQUIRE = flag("SOPS_CALL_SITES_TEST_REQUIRE")
 READY = all(shutil.which(c) for c in ("sops", "ssh-keygen", "ansible-playbook"))
 EXPIRY = 1893456000  # 2030-01-01
 
@@ -97,7 +99,7 @@ class CallSites(unittest.TestCase):
             domain = yaml.safe_load((instance.vars_dir(co.inst) / "main.yml").read_text())["domain"]
             for args, key in ((["up"], "tskey-deploy-RUNNER"), (["up", "ci"], "tskey-ci-RUNNER")):
                 log.unlink(missing_ok=True)
-                env = co.env(PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
+                env = co.env(PATH=f"{bin_dir}:{caller_path()}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
                              RUNNER_TEMP=str(co.root), GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
                 r = subprocess.run(["scripts/runner-tailnet.sh", *args], cwd=co.root, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

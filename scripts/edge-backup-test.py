@@ -15,7 +15,9 @@ import yaml
 
 import instance
 import tenant_test_vars
-from child_env import child_env
+from child_env import child_env, isolate, caller_path, flag
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
@@ -300,7 +302,7 @@ class Snapshot(unittest.TestCase):
         if os.geteuid() != 0 or missing:
             msg = "SKIPPED (" + ("not root" if os.geteuid() != 0 else f"missing {', '.join(missing)}") + ")"
             print(msg)
-            if os.environ.get("EDGE_BACKUP_TEST_REQUIRE_ROOT") == "1":
+            if flag("EDGE_BACKUP_TEST_REQUIRE_ROOT"):
                 self.fail(msg + " but EDGE_BACKUP_TEST_REQUIRE_ROOT=1")
             self.skipTest(msg)
         self.base = Path(tempfile.mkdtemp(prefix="edge-backup-test-", dir="/tmp"))
@@ -340,7 +342,7 @@ class Snapshot(unittest.TestCase):
         shim.mkdir(mode=0o755)
         (shim / "sqlite3").write_text(SHIM.format(log=self.caplog, real=shutil.which("sqlite3")))
         os.chmod(shim / "sqlite3", 0o755)
-        self.path = f"{shim}:{os.environ['PATH']}"
+        self.path = f"{shim}:{caller_path()}"
 
     def app(self, cmd, popen=False, env=None, **kw):
         """Runs cmd as uid 10001 with no capabilities, in /data bind-mounted from the volume (the container's view)."""

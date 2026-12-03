@@ -18,7 +18,9 @@ from unittest import mock
 from typer.testing import CliRunner
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-from child_env import child_env  # noqa: E402
+from child_env import child_env, flag, isolate, patched_environ  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 spec = importlib.util.spec_from_file_location("pve_setup", Path(__file__).with_name("pve-setup.py"))
 pve = importlib.util.module_from_spec(spec)
@@ -1064,7 +1066,7 @@ class Firewall(Isolated):
         self.patches = [mock.patch.object(pve, "FW_FILE", str(t / "cluster.fw")), mock.patch.object(pve, "FW_SAVE_DIR", str(t / "save")),
                         mock.patch.object(pve, "FW_BEFORE", str(t / "save/before")), mock.patch.object(pve, "FW_ABSENT", str(t / "save/absent")),
                         mock.patch.object(pve, "FW_WRITTEN", str(t / "save/written")),
-                        mock.patch.dict(os.environ, {"SSH_CONNECTION": "100.64.0.9 5555 100.64.0.2 22"})]
+                        patched_environ({"SSH_CONNECTION": "100.64.0.9 5555 100.64.0.2 22"})]
         for p in self.patches:
             p.start()
 
@@ -1088,7 +1090,7 @@ class Firewall(Isolated):
 
     def test_session_check(self):
         for conn, expected in (("100.64.0.9 1 2 22", True), ("192.168.1.50 1 2 22", True), ("203.0.113.5 1 2 22", False), ("", True)):
-            with mock.patch.dict(os.environ, {"SSH_CONNECTION": conn}):
+            with patched_environ({"SSH_CONNECTION": conn}):
                 self.assertEqual(pve.session_allowed("192.168.1.0/24"), expected, conn)
 
     def test_plan_snapshots_arms_the_timer_writes_in_place_and_validates(self):
@@ -1101,7 +1103,7 @@ class Firewall(Isolated):
         self.assertEqual(order, sorted(order), out)
 
     def test_foreign_session_needs_the_lockout_word(self):
-        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "203.0.113.5 1 2 22"}), Env(soft=ZFS_SOFT) as env:
+        with patched_environ({"SSH_CONNECTION": "203.0.113.5 1 2 22"}), Env(soft=ZFS_SOFT) as env:
             r = env.run(["firewall"], "192.168.1.0/24\n\nnope\n")
             self.assertEqual(env.steps, [])
         self.assertIn("would cut it", r.output)
@@ -1315,7 +1317,7 @@ HAVE_AGE = bool(shutil.which("age") and shutil.which("age-keygen"))
 
 
 class AgeRequired(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("PVE_SETUP_REQUIRE_AGE"), "only enforced in CI")
+    @unittest.skipUnless(flag("PVE_SETUP_REQUIRE_AGE"), "only enforced in CI")
     def test_ci_has_age_so_the_encryption_tests_cannot_skip(self):
         self.assertTrue(HAVE_AGE, "age and age-keygen must be installed")
 

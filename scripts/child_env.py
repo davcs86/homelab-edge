@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 PASSED = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "VIRTUAL_ENV", "TMPDIR")
 SET = ("HOME", "DIGITALOCEAN_TOKEN")
@@ -30,6 +31,50 @@ def child_env(extra=None):
     env.update(HOME=_home[0], DIGITALOCEAN_TOKEN="")
     env.update(extra)
     return env
+
+
+def isolate():
+    """In this process, a child started without env= gets child_env(): for production code a test runs in-process."""
+    if getattr(subprocess.Popen, "isolated", False):
+        return
+
+    class Popen(subprocess.Popen):
+        isolated = True
+
+        def __init__(self, *args, env=None, **kwargs):
+            super().__init__(*args, env=child_env() if env is None else env, **kwargs)
+
+    subprocess.Popen = Popen
+
+
+def flag(name):
+    """True when the caller set name to 1 (a test's REQUIRE switch): a flag, never a value, leaves the environment."""
+    return os.environ.get(name) == "1"
+
+
+def caller_path():
+    return os.environ["PATH"]
+
+
+class patched_environ:  # noqa: N801  (used like unittest.mock.patch.dict: start/stop or a with block)
+    """This process's environment with values set and names unset, restored after: for code a test runs in-process."""
+
+    def __init__(self, values=None, unset=()):
+        self.patch, self.unset = mock.patch.dict(os.environ, values or {}), unset
+
+    def start(self):
+        self.patch.start()
+        for name in self.unset:
+            os.environ.pop(name, None)
+        return self
+
+    def stop(self):
+        self.patch.stop()
+
+    __enter__ = start
+
+    def __exit__(self, *exc):
+        self.stop()
 
 
 def rerun(argv, extra=None):

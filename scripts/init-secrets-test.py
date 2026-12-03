@@ -4,7 +4,6 @@ import base64
 import contextlib
 import hashlib
 import io
-import os
 import re
 import shutil
 import subprocess
@@ -26,7 +25,9 @@ import scratch_checkout  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate, flag  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
@@ -274,7 +275,7 @@ class InstanceLayout(unittest.TestCase):
 
 
 class RequireSops(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("INIT_SECRETS_TEST_REQUIRE_SOPS"), "only enforced in CI")
+    @unittest.skipUnless(flag("INIT_SECRETS_TEST_REQUIRE_SOPS"), "only enforced in CI")
     def test_ci_has_sops_so_the_tests_above_cannot_skip(self):
         self.assertTrue(shutil.which("sops") and shutil.which("ssh-keygen"))
 

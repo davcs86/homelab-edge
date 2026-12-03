@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import secret_keys  # noqa: E402
+from child_env import isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
