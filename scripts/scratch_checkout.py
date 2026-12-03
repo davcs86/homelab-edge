@@ -77,7 +77,7 @@ class Checkout:
 
 
 def workflow_step(workflow: str, name: str) -> dict:
-    doc = yaml.safe_load((ROOT / ".github/workflows" / f"{workflow}.yml").read_text())
+    doc = yaml.safe_load((ROOT / ".github/workflows" / f"edge-{workflow}.yml").read_text())
     return next(s for job in doc["jobs"].values() for s in job["steps"] if s.get("name") == name)
 
 

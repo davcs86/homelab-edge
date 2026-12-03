@@ -25,8 +25,12 @@ PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # w
 PUSH = 'git -C "$EDGE_INSTANCE_DIR" push '  # in the instance's repository, wherever the step runs
 
 
+def path(name):
+    return WF / f"edge-{name}.yml"
+
+
 def load(name):
-    return yaml.safe_load((WF / f"{name}.yml").read_text())
+    return yaml.safe_load(path(name).read_text())
 
 
 def steps(name):
@@ -44,7 +48,7 @@ def push_step(name):
 class Wiring(unittest.TestCase):
     def test_the_only_push_uses_the_push_token_after_staging(self):
         for name in PUSHERS:
-            text = (WF / f"{name}.yml").read_text()
+            text = path(name).read_text()
             self.assertNotIn("git push origin", text, name)
             self.assertEqual(len(re.findall(r"\bgit\b[^\n]*\bpush ", text)), 1, name)
             self.assertEqual(text.count(PUSH), 1, name)
@@ -69,7 +73,7 @@ class Wiring(unittest.TestCase):
         for f in WF.glob("*.yml"):
             for jname, job in yaml.safe_load(f.read_text())["jobs"].items():
                 if "secrets.PUSH_TOKEN" in yaml.dump(job):
-                    holders.append(f.stem)
+                    holders.append(f.stem.removeprefix("edge-"))
                     self.assertEqual(job.get("environment"), "production", f"{f.stem}/{jname}")
         self.assertEqual(sorted(holders), sorted(PUSHERS))
 

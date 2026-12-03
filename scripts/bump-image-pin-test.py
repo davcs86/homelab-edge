@@ -28,7 +28,7 @@ isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
-WF = ROOT / ".github/workflows/bump-tenants.yml"
+WF = ROOT / ".github/workflows/edge-bump-tenants.yml"
 VAR = "ok_mcp_image"
 IMAGE = "ghcr.io/example/ok-mcp"
 OLD = "sha256:" + "09e1e5f2" + "0" * 56
@@ -443,7 +443,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("bump-*")), ["bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["edge-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):
