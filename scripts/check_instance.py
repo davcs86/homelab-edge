@@ -110,11 +110,20 @@ def secrets(key):
     if r.returncode:
         sys.exit("edge.sops.yaml: sops could not decrypt it with the given key")
     real = yaml.safe_load(r.stdout) or {}
-    problems = [p for t in m["tenants"] for p in (f"{t['name']}: {x}" for x in tenant_model.secret_problems(t, real, v))]
-    for p in problems:
-        print(p)
-    print(f"secrets: {len(real)} keys decrypted in memory; {len(m['tenants'])} tenants checked; {len(problems)} problems")
-    sys.exit(1 if problems else 0)
+    failing = [(t["name"], named(t, tenant_model.secret_problems(t, real, v))) for t in m["tenants"]]
+    failing = [(name, keys) for name, keys in failing if keys]
+    for name, keys in failing:
+        print(f"{name}: a problem with {', '.join(keys)}")
+    print(f"secrets: decrypted in memory; {len(m['tenants'])} tenants checked; {len(failing)} with problems")
+    sys.exit(1 if failing else 0)
+
+
+def named(tenant, problems):
+    """The tenant's secret keys and settings a list of problems names, taken from the model: a problem's own text is
+    derived from secret values, so it is never printed."""
+    names = [*tenant["secret_keys"].values(), *(f"setting {s}" for s in tenant["settings"])]
+    found = [n for n in names if any(n in p for p in problems)]
+    return found or (["a key the model does not name"] if problems else [])
 
 
 def install_secret_file(dst, content, uid, mode):
@@ -175,9 +184,9 @@ def start_images(render_dir, *args):
         sys.exit("start-images <dir> [--skip <tenant>]...")
     failed = []
     for t in (t for t in m["tenants"] if t["name"] not in skip):  # the caller reports what it skipped
-        problems = tenant_model.secret_problems(t, fake, v)
-        if problems:
-            print(f"SKIP: {t['name']}: no usable fake for {', '.join(problems)}")
+        keys = named(t, tenant_model.secret_problems(t, fake, v))
+        if keys:
+            print(f"SKIP: {t['name']}: no usable fake for {', '.join(keys)}")
             continue
         d = Path(tempfile.mkdtemp(prefix=f"start-{t['name']}-"))
         project = f"check-instance-{t['name']}-{os.getpid()}"

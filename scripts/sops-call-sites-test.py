@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The SOPS call sites outside init_secrets.py, run with real sops and ansible against a throwaway checkout whose instance
 sits at the default place or outside it (scripts/scratch_checkout.py; throwaway key only): the community.sops encrypt of
-roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh."""
+roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh; and
+scripts/example-secrets.py on a copy of the platform and the example."""
 import json
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
-from child_env import isolate, caller_path, flag  # noqa: E402
+from child_env import child_env, isolate, caller_path, flag  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -105,6 +106,46 @@ class CallSites(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 up = next(ln for ln in log.read_text().splitlines() if ln.startswith("tailscale up "))
                 self.assertIn(f"--login-server https://hs.{domain} --auth-key {key} ", up)
+
+
+
+@unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
+class ExampleSecrets(unittest.TestCase):
+    """example-secrets.py decrypts and re-encrypts the example's files with the test key: an unchanged run writes nothing,
+    a rotation changes that key only, and its output names keys and counts, never a value."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for name in scratch_checkout.PLATFORM:
+            src = ROOT / name
+            (shutil.copytree if src.is_dir() else shutil.copy2)(src, self.root / name)
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.root / "examples/instance")
+        self.secrets = instance.secrets_dir(self.root / "examples/instance")
+        self.key = self.secrets / "test-age-key.txt"
+
+    def run_it(self, *args):
+        return subprocess.run([sys.executable, str(self.root / "scripts/example-secrets.py"), *args], capture_output=True,
+                              text=True, env=child_env(), timeout=600)
+
+    def decrypt(self, name):
+        return yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(self.secrets / name)], check=True,
+                                             capture_output=True, env=child_env({"SOPS_AGE_KEY_FILE": str(self.key)})).stdout)
+
+    def test_an_unchanged_run_writes_nothing_and_a_rotation_names_its_key_only(self):
+        files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
+        r = self.run_it()
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertRegex(r.stdout, r"(?m)^edge\.sops\.yaml: unchanged \(\d+ keys\)$")
+        self.assertEqual({p.name: p.read_bytes() for p in self.secrets.iterdir()}, files)
+        before = self.decrypt("edge.sops.yaml")
+        r = self.run_it("--rotate", "ok_internal_api_token")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertIn("added []; dropped []; rotated ['ok_internal_api_token']", r.stdout)
+        after = self.decrypt("edge.sops.yaml")
+        self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
+        for value in (*before.values(), *after.values()):
+            self.assertNotIn(str(value), r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

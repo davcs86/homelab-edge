@@ -1404,6 +1404,43 @@ class CheckInstanceRules(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("9999", r.stdout)
 
+    CANARY = "CANARY-Not-A-Login"  # fails ok's admin_username pattern
+
+    def py(self, *args):
+        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
+        return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), *args], capture_output=True, text=True,
+                              env=env, timeout=300, cwd=ROOT)
+
+    @property
+    def key(self):
+        return instance.secrets_dir(self.inst) / "test-age-key.txt"
+
+    def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
+        path = instance.secrets_dir(self.inst) / "edge.sops.yaml"
+        env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
+        doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
+                                            check=True, env=env).stdout)
+        doc["ok_admin_login"] = self.CANARY
+        path.write_bytes(subprocess.run(["sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override",
+                                         str(path), "/dev/stdin"], input=yaml.safe_dump(doc).encode(), capture_output=True,
+                                        check=True, env=env, cwd=path.parent).stdout)
+        r = self.py("secrets", str(self.key))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ok: a problem with ok_admin_login\n", r.stdout)
+        self.assertNotIn(self.CANARY, r.stdout + r.stderr)
+
+    def test_a_tenant_without_a_usable_fake_is_skipped_naming_the_key_only(self):
+        render = self.tmp / "render"
+        render.mkdir()
+        self.assertEqual(self.py("fakes", str(render / "fake-secrets.json")).returncode, 0)
+        fake = json.loads((render / "fake-secrets.json").read_text())
+        fake["edge_secrets"]["ok_admin_login"] = self.CANARY
+        (render / "fake-secrets.json").write_text(json.dumps(fake))
+        r = self.py("start-images", str(render), "--skip", "ok-mcp", "--skip", "ok-files")  # nothing is started
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "SKIP: ok: no usable fake for ok_admin_login\n")
+        self.assertNotIn(self.CANARY, r.stdout + r.stderr)
+
     def test_the_rules_moved_from_the_owners_values_fail_a_broken_instance(self):
         main, policy = instance.vars_dir(self.inst) / "main.yml", instance.policy_file(self.inst)
         cases = ((main, 'backup_host_known_hosts: "backup.ts.', 'backup_host_known_hosts: "other.ts.',

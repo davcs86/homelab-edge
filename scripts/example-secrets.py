@@ -31,7 +31,7 @@ import init_secrets  # noqa: E402  (its key sets come from the resolved instance
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
 
-isolate()  # in-process production code starts its children under the allow-list
+isolate({"SOPS_AGE_KEY_FILE": str(KEY_FILE)})  # init_secrets' sops calls see the test key and nothing else
 
 # The example's owner values (the manifests' `source: owner` secrets) and operator values: fake, fixed.
 OWNER = {
@@ -114,16 +114,20 @@ def wanted_keys(model: dict) -> set[str]:
 
 def write(name: str, wanted: set[str], fresh, rotate: set[str]) -> None:
     path = instance.secrets_dir(EXAMPLE) / name
+    # Printed names come from `wanted` and the file's plaintext key names, never from the decrypted values' mapping.
+    before = {k for k in (yaml.safe_load(path.read_text()) or {}) if k != "sops"} if path.exists() else set()
     current = yaml.safe_load(init_secrets.run("sops", "decrypt", "--output-type", "yaml", str(path))) if path.exists() else {}
     kept = {k: v for k, v in (current or {}).items() if k in wanted and k not in rotate}
     new = fresh(wanted - kept.keys()) if wanted - kept.keys() else {}
     doc = {**kept, **new}
+    if doc.keys() != wanted:
+        sys.exit(f"{name}: the generated keys are not the wanted ones")
     if doc == current:
-        print(f"{name}: unchanged ({len(doc)} keys)")
+        print(f"{name}: unchanged ({len(wanted)} keys)")
         return
     init_secrets.encrypt_to(doc, str(path))
-    print(f"{name}: {len(doc)} keys; added {sorted(doc.keys() - (current or {}).keys())}; "
-          f"dropped {sorted((current or {}).keys() - doc.keys())}; rotated {sorted(rotate & doc.keys())}")
+    print(f"{name}: {len(wanted)} keys; added {sorted(wanted - before)}; dropped {sorted(before - wanted)}; "
+          f"rotated {sorted(rotate & wanted)}")
 
 
 def main(argv: list[str]) -> None:

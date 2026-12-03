@@ -33,8 +33,8 @@ def child_env(extra=None):
     return env
 
 
-def isolate():
-    """In this process, a child started without env= gets child_env(): for production code a test runs in-process."""
+def isolate(extra=None):
+    """In this process, a child started without env= gets child_env(extra): for production code run in-process."""
     if getattr(subprocess.Popen, "isolated", False):
         return
 
@@ -42,7 +42,7 @@ def isolate():
         isolated = True
 
         def __init__(self, *args, env=None, **kwargs):
-            super().__init__(*args, env=child_env() if env is None else env, **kwargs)
+            super().__init__(*args, env=child_env(extra) if env is None else env, **kwargs)
 
     subprocess.Popen = Popen
 
