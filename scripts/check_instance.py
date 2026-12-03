@@ -12,8 +12,9 @@ itself or with the code, never with a literal value, and prints key names and co
   check_instance.py tenants                the instance's tenant names, one per line
   check_instance.py start-images <dir> [--skip <tenant>]...
                                            starts each tenant's pinned images on its rendered compose file with fake
-                                           secrets, waits for health and SETTLE_SECONDS more, fails a service that is not
-                                           running or has restarted, then removes the project; exit 1 naming the tenant"""
+                                           secrets, waits for health (WAIT_SECONDS) and SETTLE_SECONDS more, fails a
+                                           service that is not running or has restarted, then removes the project; exit 1
+                                           naming the tenant"""
 import json
 import os
 import re
@@ -34,7 +35,8 @@ from child_env import child_env, isolate  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
-SETTLE_SECONDS = 10  # after `up --wait`: a service without a healthcheck that exits has restarted by then
+SETTLE_SECONDS = 10  # after the wait: a service without a healthcheck that exits has restarted by then
+WAIT_SECONDS = 120  # for every service that declares a healthcheck to leave `starting`
 
 
 def model():
@@ -128,23 +130,32 @@ def install_secret_file(dst, content, uid, mode):
 
 
 def start(compose):
-    """Problems of `up --wait` on a compose project, as `service: status, N restarts` lines; [] when it started."""
-    up = subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "120"], capture_output=True, text=True,
-                        env=child_env(), timeout=600)
+    """Problems of starting a compose project, as `service: status, N restarts[, health]` lines; [] when it started.
+    Never `up --wait`: Compose versions differ on a project in which no service has a healthcheck."""
+    up = subprocess.run([*compose, "up", "-d"], capture_output=True, text=True, env=child_env(), timeout=600)
     if up.returncode:
         return [f"up: {up.stderr[-1500:]}"]
+    deadline = time.monotonic() + WAIT_SECONDS
+    while any(c["State"].get("Health", {}).get("Status") == "starting" for c in containers(compose)):
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(2)
     time.sleep(SETTLE_SECONDS)
-    ids = subprocess.run([*compose, "ps", "-aq"], capture_output=True, text=True, check=True, env=child_env(), timeout=60).stdout.split()
     problems = []
-    for c in json.loads(subprocess.run(["docker", "inspect", *ids], capture_output=True, text=True, check=True, env=child_env(),
-                                       timeout=60).stdout) if ids else []:
+    for c in containers(compose):
         state, restarts = c["State"], c["RestartCount"]
-        health = state.get("Health", {}).get("Status", "healthy")
+        health = state.get("Health", {}).get("Status", "healthy")  # a service without a healthcheck has no Health
         if state["Status"] != "running" or restarts or health != "healthy":
             name = c["Config"]["Labels"].get("com.docker.compose.service", c["Name"])
             problems.append(f"{name}: {state['Status']}, {restarts} restart{'' if restarts == 1 else 's'}"
                             + ("" if health == "healthy" else f", {health}"))
     return problems
+
+
+def containers(compose):
+    ids = subprocess.run([*compose, "ps", "-aq"], capture_output=True, text=True, check=True, env=child_env(), timeout=60).stdout.split()
+    return json.loads(subprocess.run(["docker", "inspect", *ids], capture_output=True, text=True, check=True, env=child_env(),
+                                     timeout=60).stdout) if ids else []
 
 
 def tenants():

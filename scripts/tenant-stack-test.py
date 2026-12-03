@@ -1092,6 +1092,54 @@ class StartImages(unittest.TestCase):
     def test_a_steady_service_passes(self):
         self.assertEqual(check_instance.start(self.project("steady", ["sleep", "86400"])), [])
 
+    def mixed(self, name, check):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        svc = {"image": STANDIN, "entrypoint": ["sleep", "86400"], "restart": "unless-stopped"}
+        (d / "compose.yml").write_text(yaml.safe_dump({"services": {
+            "plain": {**svc, "healthcheck": {"disable": True}},
+            "checked": {**svc, "healthcheck": {"test": ["CMD-SHELL", check], "interval": "2s", "retries": 2}}}}))
+        compose = ["docker", "compose", "-p", f"start-images-test-{name}-{os.getpid()}", "-f", str(d / "compose.yml")]
+        self.addCleanup(run, *compose, "down", "-v", "--remove-orphans")
+        return compose
+
+    def test_a_project_mixing_both_kinds_waits_for_the_healthcheck(self):
+        self.assertEqual(check_instance.start(self.mixed("mixed", "exit 0")), [])
+
+    def test_a_failing_healthcheck_beside_a_plain_service_fails(self):
+        self.assertEqual(check_instance.start(self.mixed("unhealthy", "exit 1")), ["checked: running, 0 restarts, unhealthy"])
+
+
+class StartWithoutWait(unittest.TestCase):
+    """start() never asks Compose to wait: some Compose versions fail `up --wait` for a project in which no service has a
+    healthcheck ("has no healthcheck configured"), others pass it. A fake docker on PATH behaves as the failing ones."""
+
+    def test_up_without_wait_and_the_state_read_back(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "bin").mkdir()
+        log = tmp / "argv"
+        state = {"State": {"Status": "running"}, "RestartCount": 0, "Name": "/p-svc-1",
+                 "Config": {"Labels": {"com.docker.compose.service": "svc"}}}
+        fake = tmp / "bin/docker"
+        fake.write_text(f"""#!/bin/sh
+echo "$*" >> {log}
+case "$*" in
+  *--wait*) echo "container p-svc-1 has no healthcheck configured" >&2; exit 1 ;;
+  *" ps -aq"*) echo cid1 ;;
+  "inspect cid1") echo '{json.dumps([state])}' ;;
+esac
+""")
+        fake.chmod(0o755)
+        env = child_env({"PATH": f"{tmp / 'bin'}:/usr/bin:/bin"})
+        with unittest.mock.patch.object(check_instance, "child_env", return_value=env), \
+                unittest.mock.patch.object(check_instance, "SETTLE_SECONDS", 0):
+            problems = check_instance.start(["docker", "compose", "-p", "p", "-f", str(tmp / "compose.yml")])
+        calls = log.read_text()
+        self.assertEqual(problems, [], calls)
+        self.assertNotIn("--wait", calls)
+        self.assertIn(f"compose -p p -f {tmp / 'compose.yml'} up -d\n", calls)
+
 
 class StartSkip(unittest.TestCase):
     """`--start-skip <tenant>=<reason>`: the caller exempts a tenant from --start-images; it is reported as SKIP with the
