@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The SOPS call sites outside init_secrets.py, run with real sops and ansible against a throwaway checkout whose instance
 sits at the default place or outside it (scripts/scratch_checkout.py; throwaway key only): the community.sops encrypt of
-roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh."""
+roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh; and
+scripts/example-secrets.py on a copy of the platform and the example; and check_instance.py's secret checks on a copy of the
+example."""
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,15 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
+from child_env import child_env, isolate, caller_path, flag  # noqa: E402
 
-REQUIRE = os.environ.get("SOPS_CALL_SITES_TEST_REQUIRE")
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
+
+REQUIRE = flag("SOPS_CALL_SITES_TEST_REQUIRE")
 READY = all(shutil.which(c) for c in ("sops", "ssh-keygen", "ansible-playbook"))
 EXPIRY = 1893456000  # 2030-01-01
 
@@ -94,12 +101,85 @@ class CallSites(unittest.TestCase):
             domain = yaml.safe_load((instance.vars_dir(co.inst) / "main.yml").read_text())["domain"]
             for args, key in ((["up"], "tskey-deploy-RUNNER"), (["up", "ci"], "tskey-ci-RUNNER")):
                 log.unlink(missing_ok=True)
-                env = co.env(PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
+                env = co.env(PATH=f"{bin_dir}:{caller_path()}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
                              RUNNER_TEMP=str(co.root), GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
                 r = subprocess.run(["scripts/runner-tailnet.sh", *args], cwd=co.root, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 up = next(ln for ln in log.read_text().splitlines() if ln.startswith("tailscale up "))
                 self.assertIn(f"--login-server https://hs.{domain} --auth-key {key} ", up)
+
+
+
+@unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
+class ExampleSecrets(unittest.TestCase):
+    """example-secrets.py decrypts and re-encrypts the example's files with the test key: an unchanged run writes nothing,
+    a rotation changes that key only, and its output is one fixed outcome word per file, never a key name or value."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for name in scratch_checkout.PLATFORM:
+            src = ROOT / name
+            (shutil.copytree if src.is_dir() else shutil.copy2)(src, self.root / name)
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.root / "examples/instance")
+        self.secrets = instance.secrets_dir(self.root / "examples/instance")
+        self.key = self.secrets / "test-age-key.txt"
+
+    def run_it(self, *args):
+        return subprocess.run([sys.executable, str(self.root / "scripts/example-secrets.py"), *args], capture_output=True,
+                              text=True, env=child_env(), timeout=600)
+
+    def decrypt(self, name):
+        return yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(self.secrets / name)], check=True,
+                                             capture_output=True, env=child_env({"SOPS_AGE_KEY_FILE": str(self.key)})).stdout)
+
+    def test_an_unchanged_run_writes_nothing_and_a_rotation_rewrites_that_key_only(self):
+        files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
+        r = self.run_it()
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout, "edge.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        self.assertEqual({p.name: p.read_bytes() for p in self.secrets.iterdir()}, files)
+        before = self.decrypt("edge.sops.yaml")
+        r = self.run_it("--rotate", "ok_internal_api_token")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout, "edge.sops.yaml: rewritten\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        after = self.decrypt("edge.sops.yaml")
+        self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
+        for value in (*before.values(), *after.values(), "ok_internal_api_token"):
+            self.assertNotIn(str(value), r.stdout + r.stderr)
+
+
+@unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
+class CheckInstanceSecrets(unittest.TestCase):
+    """check_instance.py secrets on a copy of the example: a bad value is named by its key, never printed."""
+
+    CANARY = "CANARY-Not-A-Login"  # fails ok's admin_username pattern
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.inst = tmp / "instance"
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.inst)
+        self.key = instance.secrets_dir(self.inst) / "test-age-key.txt"
+
+    def py(self, *args):
+        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
+        return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), *args], capture_output=True, text=True,
+                              env=env, timeout=300, cwd=ROOT)
+
+    def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
+        path = instance.secrets_dir(self.inst) / "edge.sops.yaml"
+        env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
+        doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
+                                            check=True, env=env).stdout)
+        doc["ok_admin_login"] = self.CANARY
+        path.write_bytes(subprocess.run(["sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override",
+                                         str(path), "/dev/stdin"], input=yaml.safe_dump(doc).encode(), capture_output=True,
+                                        check=True, env=env, cwd=path.parent).stdout)
+        r = self.py("secrets", str(self.key))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ok: a problem with ok_admin_login\n", r.stdout)
+        self.assertNotIn(self.CANARY, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

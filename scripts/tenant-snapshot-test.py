@@ -12,6 +12,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import tenant_model  # noqa: E402
+from child_env import isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 
 def _load(name, path):

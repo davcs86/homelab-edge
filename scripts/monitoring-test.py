@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Renders roles/monitoring's dead-man script and playbooks/diag-boot.yml's evidence script for the core project and
 each tenant project, and runs the dead-man against a fake docker and curl."""
-import os
 import shutil
 import stat
 import subprocess
@@ -15,6 +14,11 @@ import yaml
 import instance
 import tenant_model
 import tenant_test_vars
+from child_env import child_env, isolate, caller_path
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = yaml.safe_load((ROOT / "roles/monitoring/tasks/main.yml").read_text())
@@ -89,7 +93,7 @@ class Rendered(unittest.TestCase):
             for name, text in (("deadman", deadman(FV, "/opt/edge")), ("diag", DiagBoot.render(FV))):
                 p = Path(d) / name
                 p.write_text("#!/usr/bin/env bash\n" + text if name == "diag" else text)
-                r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(p)], capture_output=True, text=True)
+                r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(p)], capture_output=True, text=True, env=child_env())
                 self.assertEqual(r.returncode, 0, name + "\n" + r.stdout + r.stderr)
 
 
@@ -155,7 +159,7 @@ class Behaviour(unittest.TestCase):
         script.write_text(deadman(vars, self.edge).replace(". /etc/edge-notify.env", f". {self.state}/notify.env"))
         (self.state / "pings").unlink(missing_ok=True)
         r = subprocess.run(["bash", str(script)], capture_output=True, text=True,
-                           env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STATE": str(self.state)})
+                           env=child_env({"PATH": f"{self.bin}:{caller_path()}", "STATE": str(self.state)}))
         return r.returncode, r.stderr.strip(), (self.state / "pings").exists()
 
     def test_core_only_behaves_as_before(self):

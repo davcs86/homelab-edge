@@ -23,7 +23,7 @@ The SSO keys are all generated, none is the owner's, and `fill_missing` creates 
 
 The directory's keys exist only once a tenant's manifest sets `ldap: true` (none does yet), and `fill_missing` then creates them: `lldap_bind_password_<tenant>` (48 URL-safe characters, `-` in the tenant name as `_`) is that tenant's read-only lldap account `svc-<tenant>`, whose password every deploy sets from here, so a change here and a deploy rotate it; and `lldap_ldaps_ca_crt` / `_ca_key` / `_server_crt` / `_server_key` (an ECDSA P-256 CA for 10 years and a 3-year server certificate for `lldap`) is lldap's LDAPS set, created whole, one for all LDAP tenants, its CA key kept here only for reissuing. Renewal and reading the expiry dates: `docs/runbooks/sso.md` § 9.10.
 
-CI (`scripts/secrets-keys-test.py`) fails when a role reads a key this file lacks, so the gap shows up on the pull request, not mid-deploy. Committing the result to `main` needs the push token (`docs/runbooks/github-push-token.md`).
+CI's `instance` job (`scripts/check-instance.sh`, through `scripts/secrets-keys-test.py`) fails when a role reads a key this file lacks, so the gap shows up on the pull request, not mid-deploy. Committing the result to `main` needs the push token (`docs/runbooks/github-push-token.md`).
 
 Read a value locally:
 

@@ -9,7 +9,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import secret_keys  # noqa: E402
+from child_env import isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 # Paths inside a throwaway instance, relative to its root (the trees below are platform and instance in one).
 VARS = instance.vars_dir(Path())
@@ -74,7 +80,7 @@ class Extraction(unittest.TestCase):
         self.assertEqual(secret_keys.used_keys(d, d), {"real"})
 
     def test_tenant_keys_are_counted(self):
-        fixtures = Path(__file__).resolve().parent / "tenant-fixtures"
+        example, fixtures = tenant_test_vars.EXAMPLE, tenant_test_vars.FIXTURES_DIR
         platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
                     "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
@@ -83,18 +89,20 @@ class Extraction(unittest.TestCase):
                     "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
                     "lldap_base_dn: dc=example,dc=test\nauthelia_ldap_bind_user: authelia\n")
         d = tree({f"{VARS}/platform.yml": platform,
-                  str(instance.registry_file(Path())): (fixtures / "registry.yml").read_text(),
-                  **{f"{n}/manifest.yml": (fixtures / n / "manifest.yml").read_text() for n in ("ok", "ok-mcp", "ok-files")}})
+                  f"{VARS}/tenant-versions.yml": instance.tenant_versions(example).read_text(),
+                  str(instance.registry_file(Path())): instance.registry_file(example).read_text(),
+                  **{str(instance.tenants_dir(Path()) / n / "manifest.yml"): (instance.tenants_dir(example) / n / "manifest.yml").read_text()
+                     for n in ("ok", "ok-mcp", "ok-files")}})
         used = secret_keys.used_keys(d, d)
         self.assertIn("ok_internal_api_token", used)
         self.assertTrue({"ok_admin_login", "authelia_client_secret_ok_pbkdf2", "ok_files_smtp_tls_ca_crt"} <= used)
         self.assertFalse({k for k in used if k.startswith("lldap_")})  # the directory's keys only with an LDAP tenant
         ldap = yaml.safe_load((fixtures / "registry-ldap.yml").read_text())
-        reg = yaml.safe_load((fixtures / "registry.yml").read_text())
+        reg = yaml.safe_load(instance.registry_file(example).read_text())
         reg = {**reg, **ldap, **{k: reg[k] + ldap[k] for k in ("edge_tenants", "edge_links")}}
         (d / instance.registry_file(Path())).write_text(yaml.safe_dump(reg))
-        (d / "ok-ldap").mkdir()
-        (d / "ok-ldap/manifest.yml").write_text((fixtures / "ok-ldap/manifest.yml").read_text())
+        (instance.tenants_dir(d) / "ok-ldap").mkdir()
+        (instance.tenants_dir(d) / "ok-ldap" / "manifest.yml").write_text((fixtures / "ok-ldap/manifest.yml").read_text())
         self.assertTrue({"lldap_bind_password_ok_ldap", "lldap_ldaps_ca_crt", "lldap_ldaps_server_crt", "lldap_ldaps_server_key"}
                         <= secret_keys.used_keys(d, d))
 
@@ -108,10 +116,11 @@ class Repository(unittest.TestCase):
         used = secret_keys.used_keys()
         self.assertIn("gatus_heartbeat_db_token", used)   # dotted
         self.assertTrue({"pgbackrest_tls_ca_crt", "pgbackrest_tls_server_crt", "pgbackrest_tls_server_key"} <= used)  # edge_secrets[item.key]
-        self.assertIn("db_role_xstockstrat_production_password", used)  # password_key in group_vars
-        self.assertTrue({"commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops"} <= used)  # model
+        self.assertIn("db_role_app_production_password", used)  # password_key in group_vars
+        self.assertIn("app_gate_app_staging_public_key", used)  # gate_sops_key in hosts.yml
+        self.assertTrue({"ok_internal_api_token", "ok_files_app_key_a", "ok_files_senders"} <= used)  # model
         # {% for client in authelia_oidc_clients %}…edge_secrets[client.key]: the registry-loop form's one reader
-        self.assertTrue({"authelia_client_secret_xstockstrat_web_pbkdf2", "authelia_client_secret_xstockstrat_staging_web_pbkdf2"} <= used)
+        self.assertTrue({"authelia_client_secret_app_web_pbkdf2", "authelia_client_secret_app_staging_web_pbkdf2"} <= used)
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
         missing = secret_keys.used_keys() - secret_keys.file_keys()

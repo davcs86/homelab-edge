@@ -5,13 +5,12 @@ import functools
 import http.client
 import io
 import json
-import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -22,11 +21,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
 import instance  # noqa: E402
-from child_env import child_env  # noqa: E402
+import tenant_test_vars  # noqa: E402
+from child_env import child_env, isolate, caller_path, patched_environ  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows/bump-tenants.yml"
-VAR = "webhooks_mcp_image"
-IMAGE = "ghcr.io/davcs86/webhooks-mcp"
+VAR = "ok_mcp_image"
+IMAGE = "ghcr.io/example/ok-mcp"
 OLD = "sha256:" + "09e1e5f2" + "0" * 56
 NEW = "sha256:" + "37a12ff2" + "1" * 56
 REV = "1115593c86e8f9c384745d2bb275d7c6501b3750"
@@ -34,7 +38,7 @@ VERSIONS = f'other_image: "x.test/o@sha256:{"a" * 64}"\n{VAR}: "{IMAGE}@{OLD}"\n
 DOCS = (
     "| Component | Pin | Why |\n|---|---|---|\n"
     f"| other (`other_image`) | `x.test/o@sha256:aaaaaaaa…`, digest only (commit `1234567`, 2026-01-01) | keep |\n"
-    f"| webhooks-mcp (`{VAR}`) | `{IMAGE}@sha256:09e1e5f2…`, digest only (commit `64c15cc`, 2026-11-11) | why. To bump: by hand. |\n"
+    f"| ok-mcp (`{VAR}`) | `{IMAGE}@sha256:09e1e5f2…`, digest only (commit `64c15cc`, 2026-11-11) | why. To bump: by hand. |\n"
 )
 
 
@@ -55,10 +59,10 @@ class FakeRegistry:
 
 
 BASE = "https://ghcr.io"
-M = f"{BASE}/v2/davcs86/webhooks-mcp/manifests/"
-B = f"{BASE}/v2/davcs86/webhooks-mcp/blobs/"
+M = f"{BASE}/v2/example/ok-mcp/manifests/"
+B = f"{BASE}/v2/example/ok-mcp/blobs/"
 TOKEN = (200, {}, {"token": "tok"})
-TOKEN_URL = f"{BASE}/token?scope=repository:davcs86/webhooks-mcp:pull"
+TOKEN_URL = f"{BASE}/token?scope=repository:example/ok-mcp:pull"
 
 
 def registry(tag_digest=NEW, label=REV, index=True, extra=None):
@@ -92,7 +96,7 @@ class Edits(unittest.TestCase):
         with self.assertRaises(bump.BumpError):
             bump.current_pin(VERSIONS, "missing_var", IMAGE)
         with self.assertRaises(bump.BumpError):
-            bump.current_pin(VERSIONS, VAR, "ghcr.io/davcs86/other")
+            bump.current_pin(VERSIONS, VAR, "ghcr.io/example/other")
         with self.assertRaises(bump.BumpError):
             bump.current_pin(VERSIONS + f'{VAR}: "{IMAGE}@{OLD}"\n', VAR, IMAGE)
         with self.assertRaises(bump.BumpError):
@@ -111,7 +115,7 @@ class Edits(unittest.TestCase):
 
     def test_docs_errors_when_row_or_pattern_is_not_exactly_once(self):
         with self.assertRaises(bump.BumpError):
-            bump.replace_docs_row(DOCS.replace("webhooks_mcp_image", "x"), VAR, IMAGE, NEW, REV, "2026-12-01")
+            bump.replace_docs_row(DOCS.replace("ok_mcp_image", "x"), VAR, IMAGE, NEW, REV, "2026-12-01")
         with self.assertRaises(bump.BumpError):
             bump.replace_docs_row(DOCS.replace("digest only", "pinned"), VAR, IMAGE, NEW, REV, "2026-12-01")
         with self.assertRaises(bump.BumpError):
@@ -242,11 +246,8 @@ class Cli(unittest.TestCase):
     def run_cli(self, *extra, reg=None, env=True):
         argv = ["--var", VAR, "--image", IMAGE, "--versions", str(self.v), "--docs", str(self.d), *extra]
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
-            if env:
-                os.environ["GITHUB_OUTPUT"] = str(self.out)
-            else:
-                os.environ.pop("GITHUB_OUTPUT", None)
+        with patched_environ({"GITHUB_OUTPUT": str(self.out)} if env else {}, unset=() if env else ("GITHUB_OUTPUT",)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):  # main runs in-process
             rc = bump.main(argv, fetch=reg or registry(), today="2026-12-01")
         return rc, out.getvalue(), err.getvalue()
 
@@ -258,12 +259,24 @@ class Cli(unittest.TestCase):
         for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        with mock.patch.dict(os.environ, {"EDGE_INSTANCE_DIR": str(inst)}), contextlib.redirect_stdout(io.StringIO()):
-            os.environ.pop("GITHUB_OUTPUT", None)
+        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
             rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
         self.assertEqual(rc, 0)
         self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
         self.assertIn(f"`{IMAGE}@{NEW[:15]}…`", instance.tenant_versions_doc(inst).read_text())
+
+    def test_a_tenant_bump_touches_only_the_instance_tenant_pin_files(self):
+        """A tenant pin is bumped in the instance's tenant-versions.yml and its docs; the core pin files stay as they are."""
+        inst = self.tmp / "inst"
+        shutil.copytree(instance.instance_dir(), inst)
+        core = {p: p.read_bytes() for p in (instance.core_versions(), ROOT / "docs/versions.md")}
+        before = {p: p.read_bytes() for p in inst.rglob("*") if p.is_file()}
+        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
+            rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
+        self.assertEqual(rc, 0)
+        self.assertEqual({p: p.read_bytes() for p in core}, core)
+        self.assertEqual({p for p, b in before.items() if p.read_bytes() != b},
+                         {instance.tenant_versions(inst), instance.tenant_versions_doc(inst)})
 
     def test_up_to_date_changes_nothing(self):
         self.v.write_text(VERSIONS.replace(OLD, NEW))
@@ -434,13 +447,14 @@ class Workflow(unittest.TestCase):
 
 
 def run_matrix_step(tenant="", digests=""):
-    """The matrix job's step as Actions runs it, on the real registry, with GITHUB_OUTPUT captured."""
+    """The matrix job's step as Actions runs it, on the resolved instance's registry, with GITHUB_OUTPUT captured."""
     with tempfile.TemporaryDirectory() as d:
         Path(d, "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
         Path(d, "python3").chmod(0o755)
         out = Path(d, "out")
         out.write_text("")
-        env = child_env({"PATH": f"{d}:{os.environ['PATH']}", "TENANT": tenant, "DIGESTS": digests, "GITHUB_OUTPUT": str(out)})
+        env = tenant_test_vars.instance_env({"PATH": f"{d}:{caller_path()}", "TENANT": tenant, "DIGESTS": digests,
+                                             "GITHUB_OUTPUT": str(out)})
         r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", matrix_step()["run"]], cwd=ROOT, env=env,
                            capture_output=True, text=True, check=False)
         return r, out.read_text()
@@ -455,20 +469,20 @@ class MatrixStep(unittest.TestCase):
         r, out = run_matrix_step()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.included(out), list(matrix().values()))
-        self.assertEqual(sorted(matrix()), ["commsgun", "happybabytracker", "webhooks-mcp"])
+        self.assertEqual(sorted(matrix()), ["ok", "ok-files", "ok-mcp"])
 
     def test_a_tenant_selects_exactly_that_tenant(self):
         for tenant, item in matrix().items():
             r, out = run_matrix_step(tenant)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(self.included(out), [item])
-        r, out = run_matrix_step("commsgun", f"api={API_NEW},ui={UI_NEW}")
+        r, out = run_matrix_step("ok", f"api={API_NEW},ui={UI_NEW}")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.included(out), [matrix()["commsgun"]])
+        self.assertEqual(self.included(out), [matrix()["ok"]])
 
     def test_anything_but_an_exact_tenant_name_fails_and_lists_none(self):
-        for tenant in ("nosuch", "commsg", "gun", "commsgun-x", "bump-commsgun", "Commsgun", "commsgun ", " commsgun", "commsgun.*",
-                       ".*", "^commsgun$", "commsgun|webhooks-mcp", "commsgun,webhooks-mcp", "commsgun\nwebhooks-mcp",
+        for tenant in ("nosuch", "commsg", "gun", "ok-x", "bump-ok", "Commsgun", "ok ", " ok", "ok.*",
+                       ".*", "^ok$", "ok|ok-mcp", "ok,ok-mcp", "ok\nok-mcp",
                        "x\n::warning::y", "$(touch pwned)", "*"):
             with self.subTest(tenant=tenant):
                 r, out = run_matrix_step(tenant)
@@ -477,7 +491,7 @@ class MatrixStep(unittest.TestCase):
                 self.assertRegex(r.stdout, r"^::error::[^\n]*nothing proposed\.\n$")
                 self.assertFalse((ROOT / "pwned").exists())
         r, _ = run_matrix_step("nosuch")
-        self.assertEqual(r.stdout, "::error::no tenant named nosuch in the bump matrix (happybabytracker, webhooks-mcp, commsgun); "
+        self.assertEqual(r.stdout, "::error::no tenant named nosuch in the bump matrix (ok, ok-mcp, ok-files); "
                                    "nothing proposed.\n")
 
     def test_digests_without_a_tenant_are_refused(self):
@@ -541,11 +555,11 @@ API_NEW, UI_NEW = "sha256:" + "c3" * 32, "sha256:" + "d4" * 32
 class App:
     def __init__(self, name, short):
         self.api_var, self.ui_var = f"{name}_api_image", f"{name}_ui_image"
-        self.api_img, self.ui_img = f"ghcr.io/davcs86/{name}-api", f"ghcr.io/davcs86/{name}-ui"
+        self.api_img, self.ui_img = f"ghcr.io/example/{name}-api", f"ghcr.io/example/{name}-ui"
         self.rev = short + "0" * 33
 
 
-APPS = (App("commsgun", "145add0"), App("happybabytracker", "f66ecae"))
+APPS = (App("ok", "145add0"),)  # the example's pair
 
 
 class PairPins(unittest.TestCase):
@@ -565,6 +579,7 @@ class PairPins(unittest.TestCase):
 COMMIT, OTHER_COMMIT = "1a2b3c4" + "5" * 33, "9f8e7d6" + "5" * 33
 OLDS, NEWS = (API_OLD, UI_OLD), (API_NEW, UI_NEW)
 SHIM = """import importlib.util, json, os, sys
+os.environ["EDGE_CHECK_INSTANCE"] = "1"  # only FakeRegistry is used, in a scratch repo with its own instance
 spec = importlib.util.spec_from_file_location("bump_tests", os.environ["BUMP_TESTS"])
 tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tests)
@@ -584,7 +599,7 @@ sys.exit(rc)
 @functools.cache
 def matrix():
     out = subprocess.run([sys.executable, str(ROOT / "scripts/tenant_model.py"), "bump-matrix"], cwd=ROOT,
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, check=True, env=tenant_test_vars.instance_env()).stdout
     return {t["tenant"]: t for t in json.loads(out)}
 
 
@@ -646,7 +661,7 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
             Path(d, "bin", name).chmod(0o755)
         Path(d, "routes.json").write_text(json.dumps(tenant_routes(item, newest, labels)))
         log, summary = Path(d, "log"), Path(d, "summary")
-        env = child_env({"PATH": f"{d}/bin:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
+        env = child_env({"PATH": f"{d}/bin:{caller_path()}", "FAKE_LOG": str(log), "FAKE_ROUTES": str(Path(d, "routes.json")),
                          "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
                          "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
                          "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
@@ -703,22 +718,22 @@ class Tenant(unittest.TestCase):
         self.assertNotIn(SECRET, run["out"] + run["summary"])
 
     def test_single_image_title_and_body(self):
-        run = run_bump("webhooks-mcp")
+        run = run_bump("ok-mcp")
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertEqual([c["argv"] for c in calls_of(run, "bump_image_pin.py")],
-                         [["--var", "webhooks_mcp_image", "--image", "ghcr.io/davcs86/webhooks-mcp"]])
-        self.assert_rebuilt(run, "webhooks-mcp")
+                         [["--var", "ok_mcp_image", "--image", "ghcr.io/example/ok-mcp"]])
+        self.assert_rebuilt(run, "ok-mcp")
         pr = created_pr(run)
-        title = f"Bump webhooks-mcp to sha256:{API_NEW[7:19]}…"
+        title = f"Bump ok-mcp to sha256:{API_NEW[7:19]}…"
         self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1], title)
         commit = calls_of(run, "git", "commit")[0]["argv"]
         self.assertEqual(commit[commit.index("-m") + 1], title)
         self.assertTrue(pr["body"].startswith(f"Previous: `{API_OLD}`\nNew: `{API_NEW}`\n\n"), pr["body"])
-        self.assertIn(f"https://github.com/davcs86/webhooks-mcp/commit/{COMMIT}", pr["body"])
+        self.assertIn(f"https://github.com/example/ok-mcp/commit/{COMMIT}", pr["body"])
         self.assertIn(API_NEW, run["versions"])
 
     def test_pair_title_and_body(self):
-        for tenant in ("commsgun", "happybabytracker"):
+        for tenant in ("ok",):
             run = run_bump(tenant)
             self.assertEqual(run["rc"], 0, run["out"])
             self.assertEqual([c["argv"][1] for c in calls_of(run, "bump_image_pin.py")], [f"{tenant}_api_image", f"{tenant}_ui_image"])
@@ -728,43 +743,43 @@ class Tenant(unittest.TestCase):
                              f"Bump {tenant} to api sha256:{API_NEW[7:19]}… / ui sha256:{UI_NEW[7:19]}…")
             self.assertTrue(pr["body"].startswith(f"API previous: `{API_OLD}`\nAPI new: `{API_NEW}`\n"
                                                   f"UI previous: `{UI_OLD}`\nUI new: `{UI_NEW}`\n\n"), pr["body"])
-            self.assertIn(f"https://github.com/davcs86/{tenant}/commit/{COMMIT}", pr["body"])
+            self.assertIn(f"https://github.com/example/{tenant}/commit/{COMMIT}", pr["body"])
 
     def test_pair_from_different_commits_proposes_nothing(self):
-        run = run_bump("commsgun", labels=[COMMIT, OTHER_COMMIT])
+        run = run_bump("ok", labels=[COMMIT, OTHER_COMMIT])
         self.assertEqual(run["rc"], 0, run["out"])
-        self.assertIn(f"::warning::commsgun images are from different commits or unlabelled (api {COMMIT}, ui {OTHER_COMMIT}); nothing proposed.",
+        self.assertIn(f"::warning::ok images are from different commits or unlabelled (api {COMMIT}, ui {OTHER_COMMIT}); nothing proposed.",
                       run["out"])
-        self.assertEqual(run["summary"], f"commsgun images are from different commits or unlabelled (api `{COMMIT}`, ui `{OTHER_COMMIT}`); nothing proposed.\n")
+        self.assertEqual(run["summary"], f"ok images are from different commits or unlabelled (api `{COMMIT}`, ui `{OTHER_COMMIT}`); nothing proposed.\n")
         self.assert_nothing_written(run)
         self.assertEqual(calls_of(run, "gh"), [])
 
     def test_unchanged_sibling_commit_comes_from_the_docs_row(self):
-        run = run_bump("commsgun", newest=[API_OLD, UI_NEW])
+        run = run_bump("ok", newest=[API_OLD, UI_NEW])
         self.assertEqual(run["rc"], 0, run["out"])
         pr = created_pr(run)
-        self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1], f"Bump commsgun to api sha256:{API_OLD[7:19]}… / ui sha256:{UI_NEW[7:19]}…")
+        self.assertEqual(pr["argv"][pr["argv"].index("--title") + 1], f"Bump ok to api sha256:{API_OLD[7:19]}… / ui sha256:{UI_NEW[7:19]}…")
         self.assertIn(f"API previous: `{API_OLD}`\nAPI new: `{API_OLD}` (unchanged)\nUI previous: `{UI_OLD}`\nUI new: `{UI_NEW}`\n", pr["body"])
-        refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[OTHER_COMMIT[:7], COMMIT[:7]])
+        refused = run_bump("ok", newest=[API_OLD, UI_NEW], docs_commits=[OTHER_COMMIT[:7], COMMIT[:7]])
         self.assertIn(f"(api {OTHER_COMMIT[:7]}, ui {COMMIT}); nothing proposed.", refused["out"])
         self.assert_nothing_written(refused)
-        prefix_only = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:6], COMMIT[:7]])
+        prefix_only = run_bump("ok", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:6], COMMIT[:7]])
         self.assert_nothing_written(prefix_only)
 
     def test_unlabelled_image_proposes_nothing(self):
         for labels in ([COMMIT, None], [None, COMMIT], [None, None]):
-            run = run_bump("happybabytracker", labels=labels)
+            run = run_bump("ok", labels=labels)
             self.assertEqual(run["rc"], 0, run["out"])
-            self.assertIn("::warning::happybabytracker images are from different commits or unlabelled (api ", run["out"])
+            self.assertIn("::warning::ok images are from different commits or unlabelled (api ", run["out"])
             self.assertIn("unknown", run["summary"])
             self.assert_nothing_written(run)
-        single = run_bump("webhooks-mcp", labels=[None])
+        single = run_bump("ok-mcp", labels=[None])
         self.assertEqual(single["rc"], 0, single["out"])
         self.assertIn("Source commit: unknown (this image has no org.opencontainers.image.revision label).", created_pr(single)["body"])
 
     def test_already_proposed_digests_only_start_ci_when_missing(self):
-        for tenant, message in (("commsgun", "these digests are already proposed: https://github.com/owner/repo/pull/7"),
-                                ("webhooks-mcp", f"{API_NEW} is already proposed: https://github.com/owner/repo/pull/7")):
+        for tenant, message in (("ok", "these digests are already proposed: https://github.com/owner/repo/pull/7"),
+                                ("ok-mcp", f"{API_NEW} is already proposed: https://github.com/owner/repo/pull/7")):
             open_pr = [pr_json("OPEN", 7, title_for(matrix()[tenant], NEWS))]
             ran = run_bump(tenant, prs=open_pr, ci_runs=[{"headSha": HEAD_SHA}])
             self.assertEqual(ran["rc"], 0, ran["out"])
@@ -779,11 +794,11 @@ class Tenant(unittest.TestCase):
             self.assertEqual(dispatches(missing["calls"]), [["workflow", "run", "ci.yml", "--ref", f"bump/{tenant}"]])
 
     def test_open_pr_behind_main_is_rebuilt(self):
-        title = title_for(matrix()["happybabytracker"], NEWS)
-        run = run_bump("happybabytracker", prs=[pr_json("OPEN", 7, title)], ci_runs=[{"headSha": HEAD_SHA}], behind="2")
+        title = title_for(matrix()["ok"], NEWS)
+        run = run_bump("ok", prs=[pr_json("OPEN", 7, title)], ci_runs=[{"headSha": HEAD_SHA}], behind="2")
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
-        self.assert_rebuilt(run, "happybabytracker")
+        self.assert_rebuilt(run, "ok")
         self.assertEqual(calls_of(run, "gh", "create"), [])
         edits = writes_by_gh_api(run["calls"])
         self.assertEqual([e["argv"][:4] for e in edits], [["api", "-X", "PATCH", "repos/owner/repo/pulls/7"]])
@@ -821,8 +836,8 @@ class Tenant(unittest.TestCase):
 
     def test_rejected_title_is_not_proposed_again(self):
         url = "https://github.com/owner/repo/pull/9"
-        for tenant, message in (("commsgun", f"this bump was rejected (PR closed without merging: {url}); not proposed again."),
-                                ("webhooks-mcp", f"{API_NEW} was rejected (PR closed without merging: {url}); not proposed again.")):
+        for tenant, message in (("ok", f"this bump was rejected (PR closed without merging: {url}); not proposed again."),
+                                ("ok-mcp", f"{API_NEW} was rejected (PR closed without merging: {url}); not proposed again.")):
             run = run_bump(tenant, prs=[pr_json("CLOSED", 9, title_for(matrix()[tenant], NEWS))])
             self.assertEqual(run["rc"], 0, run["out"])
             self.assertIn("::warning::" + message, run["out"])
@@ -831,11 +846,11 @@ class Tenant(unittest.TestCase):
             self.assertEqual(dispatches(run["calls"]), [])
 
     def test_fork_branches_of_the_same_name_are_ignored(self):
-        title = title_for(matrix()["commsgun"], NEWS)
-        run = run_bump("commsgun", prs=[pr_json("OPEN", 4, "Bump commsgun to x", fork=True), pr_json("CLOSED", 5, title, fork=True)])
+        title = title_for(matrix()["ok"], NEWS)
+        run = run_bump("ok", prs=[pr_json("OPEN", 4, "Bump ok to x", fork=True), pr_json("CLOSED", 5, title, fork=True)])
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertNotIn("::warning::", run["out"])
-        self.assert_rebuilt(run, "commsgun")
+        self.assert_rebuilt(run, "ok")
         self.assertIsNotNone(created_pr(run))
         self.assertEqual(writes_by_gh_api(run["calls"]), [])
 
@@ -846,7 +861,7 @@ class Tenant(unittest.TestCase):
             self.assertNotIn(f"bump-{tenant}", body)
 
     def test_up_to_date_pins_propose_nothing(self):
-        for tenant, line in (("webhooks-mcp", "webhooks-mcp pin is up to date.\n"), ("commsgun", "commsgun pins are up to date.\n")):
+        for tenant, line in (("ok-mcp", "ok-mcp pin is up to date.\n"), ("ok", "ok pins are up to date.\n")):
             run = run_bump(tenant, newest=list(OLDS))
             self.assertEqual(run["rc"], 0, run["out"])
             self.assertEqual(run["summary"], line)
@@ -854,16 +869,16 @@ class Tenant(unittest.TestCase):
             self.assertEqual(calls_of(run, "gh"), [])
 
     def test_chosen_digests_reach_only_their_image(self):
-        run = run_bump("commsgun", newest=list(OLDS), digests=[None, UI_NEW])
+        run = run_bump("ok", newest=list(OLDS), digests=[None, UI_NEW])
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertEqual([c["argv"] for c in calls_of(run, "bump_image_pin.py")],
-                         [["--var", "commsgun_api_image", "--image", "ghcr.io/davcs86/commsgun-api"],
-                          ["--var", "commsgun_ui_image", "--image", "ghcr.io/davcs86/commsgun-ui", "--digest", UI_NEW]])
+                         [["--var", "ok_api_image", "--image", "ghcr.io/example/ok-api"],
+                          ["--var", "ok_ui_image", "--image", "ghcr.io/example/ok-ui", "--digest", UI_NEW]])
         self.assertIn(f"UI new: `{UI_NEW}`\n", created_pr(run)["body"])
 
     def test_a_revision_that_is_not_a_commit_or_unknown_is_refused(self):
         for forged in ("[x](https://evil.test)", COMMIT.upper(), f"{COMMIT}\n**merged**", f"{COMMIT}\nrevision=abc", COMMIT[:7], ""):
-            for tenant in ("webhooks-mcp", "commsgun"):
+            for tenant in ("ok-mcp", "ok"):
                 with self.subTest(tenant=tenant, forged=forged):
                     run = run_bump(tenant, forged_revision=forged)
                     self.assertNotEqual(run["rc"], 0, run["out"])
@@ -871,20 +886,20 @@ class Tenant(unittest.TestCase):
                     self.assertIn("nothing proposed", run["out"])
                     self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
         for ok in ("unknown", COMMIT):
-            self.assertEqual(run_bump("webhooks-mcp", forged_revision=ok)["rc"], 0, ok)
+            self.assertEqual(run_bump("ok-mcp", forged_revision=ok)["rc"], 0, ok)
 
     def test_a_previous_pin_that_is_not_a_digest_is_refused(self):
         # bump_image_pin.py has no non-digest form: a missing or malformed pin fails it, and an unchanged image reports none.
         for forged in (f"{API_OLD}\n**merged**", f"{API_OLD}\nprevious=x", "[x](https://evil.test)", f"`{API_OLD}`",
                        API_OLD.upper(), API_OLD[:-1], "sha256:", "none", ""):
-            for tenant in ("webhooks-mcp", "commsgun"):
+            for tenant in ("ok-mcp", "ok"):
                 with self.subTest(tenant=tenant, forged=forged):
                     run = run_bump(tenant, forged_previous=forged)
                     self.assertNotEqual(run["rc"], 0, run["out"])
                     self.assertIn(f"::error::{tenant} image ", run["out"])
                     self.assertIn("nothing proposed", run["out"])
                     self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
-        self.assertEqual(run_bump("webhooks-mcp", forged_previous=API_OLD)["rc"], 0)
+        self.assertEqual(run_bump("ok-mcp", forged_previous=API_OLD)["rc"], 0)
 
     def test_a_failing_pr_lookup_stops_before_anything_is_written(self):
         for tenant in matrix():
@@ -904,22 +919,22 @@ class Tenant(unittest.TestCase):
 
     def test_more_than_one_docs_row_for_an_unchanged_image_is_refused(self):
         for second in (COMMIT[:7], "deadbee"):
-            dup = f"| api again (`commsgun_api_image`) | `ghcr.io/davcs86/commsgun-api@sha256:a1a1a1a1…`, digest only (commit `{second}`, 2026-11-30) | x |\n"
-            run = run_bump("commsgun", newest=[API_OLD, UI_NEW], extra_docs=dup)
+            dup = f"| api again (`ok_api_image`) | `ghcr.io/example/ok-api@sha256:a1a1a1a1…`, digest only (commit `{second}`, 2026-11-30) | x |\n"
+            run = run_bump("ok", newest=[API_OLD, UI_NEW], extra_docs=dup)
             self.assertEqual(run["rc"], 0, run["out"])
-            self.assertIn("::warning::commsgun images are from different commits or unlabelled (api unknown, ", run["out"])
+            self.assertIn("::warning::ok images are from different commits or unlabelled (api unknown, ", run["out"])
             self.assert_nothing_written(run)
 
     def test_an_open_pr_and_a_rejection_of_the_same_title(self):
-        title = title_for(matrix()["webhooks-mcp"], NEWS)
+        title = title_for(matrix()["ok-mcp"], NEWS)
         both = [pr_json("CLOSED", 1, title), pr_json("OPEN", 2, title)]
-        run = run_bump("webhooks-mcp", prs=both, ci_runs=[{"headSha": HEAD_SHA}])
+        run = run_bump("ok-mcp", prs=both, ci_runs=[{"headSha": HEAD_SHA}])
         self.assertNotIn("::warning::", run["out"])
         self.assert_nothing_written(run)
-        run = run_bump("webhooks-mcp", prs=both, behind="1")
+        run = run_bump("ok-mcp", prs=both, behind="1")
         self.assertNotIn("::warning::", run["out"])
-        self.assert_rebuilt(run, "webhooks-mcp")
-        run = run_bump("webhooks-mcp", prs=[pr_json("CLOSED", 9, title), pr_json("OPEN", 10, "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…")])
+        self.assert_rebuilt(run, "ok-mcp")
+        run = run_bump("ok-mcp", prs=[pr_json("CLOSED", 9, title), pr_json("OPEN", 10, "Bump ok-mcp to sha256:cdcdcdcdcdcd…")])
         self.assertIn("::warning::", run["out"])
         self.assert_nothing_written(run)
 
@@ -937,10 +952,10 @@ class Tenant(unittest.TestCase):
                 self.assertIn(f'{i["pin"]}: "{i["repository"]}@{NEWS[k]}"\n', run["versions"])
 
     def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
-        title = title_for(matrix()["webhooks-mcp"], NEWS)
+        title = title_for(matrix()["ok-mcp"], NEWS)
         for fail, behind in ((("gh", "api"), "0"), (None, ""), (None, "null"), (None, "3\n4")):
             with self.subTest(fail=fail, behind=behind):
-                run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title)], fail=fail, behind=behind)
+                run = run_bump("ok-mcp", prs=[pr_json("OPEN", 7, title)], fail=fail, behind=behind)
                 self.assertNotEqual(run["rc"], 0)
                 self.assert_nothing_written(run)
                 self.assertEqual(dispatches(run["calls"]), [])
@@ -948,11 +963,11 @@ class Tenant(unittest.TestCase):
                               run["out"])
 
     def test_a_closed_or_merged_pr_with_another_title_does_not_block_a_new_pr(self):
-        other = "Bump webhooks-mcp to sha256:cdcdcdcdcdcd…"
-        run = run_bump("webhooks-mcp", prs=[pr_json("MERGED", 8, other), pr_json("CLOSED", 9, other)])
+        other = "Bump ok-mcp to sha256:cdcdcdcdcdcd…"
+        run = run_bump("ok-mcp", prs=[pr_json("MERGED", 8, other), pr_json("CLOSED", 9, other)])
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertNotIn("::warning::", run["out"])
-        self.assert_rebuilt(run, "webhooks-mcp")
+        self.assert_rebuilt(run, "ok-mcp")
         self.assertIsNotNone(created_pr(run))
 
     def test_pr_lookup_is_for_the_one_bump_branch_in_every_state(self):
@@ -975,26 +990,26 @@ class Tenant(unittest.TestCase):
             self.assertIn("Updated https://github.com/owner/repo/pull/3", run["summary"])
 
     def test_two_full_revisions_sharing_a_short_prefix_are_refused(self):
-        run = run_bump("commsgun", labels=[COMMIT, COMMIT[:7] + "9" * 33])
+        run = run_bump("ok", labels=[COMMIT, COMMIT[:7] + "9" * 33])
         self.assertEqual(run["rc"], 0, run["out"])
-        self.assertIn("::warning::commsgun images are from different commits or unlabelled", run["out"])
+        self.assertIn("::warning::ok images are from different commits or unlabelled", run["out"])
         self.assert_nothing_written(run)
 
     def test_only_the_unchanged_image_docs_commit_is_read(self):
         # The changed ui's own docs row is stale ("unknown") and ignored; the unchanged api's row is what is compared.
-        run = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:7], "unknown"])
+        run = run_bump("ok", newest=[API_OLD, UI_NEW], docs_commits=[COMMIT[:7], "unknown"])
         self.assertEqual(run["rc"], 0, run["out"])
-        self.assert_rebuilt(run, "commsgun")
+        self.assert_rebuilt(run, "ok")
         self.assertIn(f"/commit/{COMMIT}", created_pr(run)["body"])
-        refused = run_bump("commsgun", newest=[API_OLD, UI_NEW], docs_commits=["unknown", COMMIT[:7]])
+        refused = run_bump("ok", newest=[API_OLD, UI_NEW], docs_commits=["unknown", COMMIT[:7]])
         self.assertIn("(api unknown, ui ", refused["out"])
         self.assert_nothing_written(refused)
-        refused = run_bump("commsgun", newest=[API_NEW, UI_OLD], docs_commits=[COMMIT[:7], "unknown"])
+        refused = run_bump("ok", newest=[API_NEW, UI_OLD], docs_commits=[COMMIT[:7], "unknown"])
         self.assertIn(f"(api {COMMIT}, ui unknown); nothing proposed.", refused["out"])
         self.assert_nothing_written(refused)
 
     def test_open_pr_for_this_digest_not_behind_main_is_checked_and_left_alone(self):
-        run = run_bump("webhooks-mcp", prs=[pr_json("OPEN", 7, title_for(matrix()["webhooks-mcp"], NEWS))],
+        run = run_bump("ok-mcp", prs=[pr_json("OPEN", 7, title_for(matrix()["ok-mcp"], NEWS))],
                        ci_runs=[{"headSha": HEAD_SHA}], behind="0")
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertEqual(compares(run["calls"]), [["api", COMPARE, "--jq", ".behind_by"]])
@@ -1002,7 +1017,7 @@ class Tenant(unittest.TestCase):
         self.assertEqual(dispatches(run["calls"]), [])
 
     def test_a_failed_lookup_stops_before_git_and_gh(self):
-        run = run_bump("commsgun", digests=["sha256:" + "f" * 64, None])
+        run = run_bump("ok", digests=["sha256:" + "f" * 64, None])
         self.assertNotEqual(run["rc"], 0)
         self.assertEqual(len(calls_of(run, "bump_image_pin.py")), 1)
         self.assertEqual([c for c in run["calls"] if c["cmd"] in ("git", "gh")], [])
@@ -1010,16 +1025,16 @@ class Tenant(unittest.TestCase):
         self.assertEqual(run["versions"].count(OLDS[0]), 1)
 
     def test_a_repository_off_ghcr_is_refused_naming_tenant_and_image(self):
-        item = json.loads(json.dumps(matrix()["commsgun"]))
-        item["images"][1]["repository"] = "registry.example.test/davcs86/commsgun-ui"
-        run = run_bump("commsgun", item=item)
+        item = json.loads(json.dumps(matrix()["ok"]))
+        item["images"][1]["repository"] = "registry.example.test/example/ok-ui"
+        run = run_bump("ok", item=item)
         self.assertNotEqual(run["rc"], 0)
-        self.assertIn("::error::commsgun image ui: registry.example.test/davcs86/commsgun-ui is not on ghcr.io", run["out"])
+        self.assertIn("::error::ok image ui: registry.example.test/example/ok-ui is not on ghcr.io", run["out"])
         self.assertIn("nothing proposed", run["out"])
         self.assertEqual(run["calls"], [])
 
     def test_tenant_json_is_data_and_bad_values_are_refused(self):
-        good = matrix()["commsgun"]
+        good = matrix()["ok"]
 
         def with_(path, value):
             item = json.loads(json.dumps(good))
@@ -1033,27 +1048,27 @@ class Tenant(unittest.TestCase):
             "not json": "{", "two items": json.dumps(good) + json.dumps(good), "a list": json.dumps([good]), "empty": "",
             "no images": json.dumps(with_(["images"], [])),
             "tenant with a command": json.dumps(with_(["tenant"], "x$(touch pwned)")),
-            "tenant with a newline": json.dumps(with_(["tenant"], "commsgun\n::warning::x")),
+            "tenant with a newline": json.dumps(with_(["tenant"], "ok\n::warning::x")),
             "tenant leaving bump/": json.dumps(with_(["tenant"], "../main")),
             "tenant upper-case": json.dumps(with_(["tenant"], "Commsgun")),
             "empty tenant": json.dumps(with_(["tenant"], "")),
-            "source with a path": json.dumps(with_(["source"], "davcs86/commsgun/../x")),
-            "source dot-dot": json.dumps(with_(["source"], "davcs86/..")),
+            "source with a path": json.dumps(with_(["source"], "example/ok/../x")),
+            "source dot-dot": json.dumps(with_(["source"], "example/..")),
             "image name with a space": json.dumps(with_(["images", 0, "name"], "api ui")),
             "image name with a tab": json.dumps(with_(["images", 0, "name"], "api\tx")),
             "empty image name": json.dumps(with_(["images", 0, "name"], "")),
-            "pin with a quote": json.dumps(with_(["images", 0, "pin"], 'commsgun_api_image"')),
-            "pin with a dash": json.dumps(with_(["images", 0, "pin"], "commsgun-api-image")),
-            "repository with a tag": json.dumps(with_(["images", 0, "repository"], "ghcr.io/davcs86/commsgun-api:main")),
-            "repository with a digest": json.dumps(with_(["images", 0, "repository"], f"ghcr.io/davcs86/commsgun-api@{API_NEW}")),
+            "pin with a quote": json.dumps(with_(["images", 0, "pin"], 'ok_api_image"')),
+            "pin with a dash": json.dumps(with_(["images", 0, "pin"], "ok-api-image")),
+            "repository with a tag": json.dumps(with_(["images", 0, "repository"], "ghcr.io/example/ok-api:main")),
+            "repository with a digest": json.dumps(with_(["images", 0, "repository"], f"ghcr.io/example/ok-api@{API_NEW}")),
             "repository without a path": json.dumps(with_(["images", 0, "repository"], "ghcr.io")),
             "duplicate image": json.dumps(with_(["images", 1, "name"], "api")),
-            "duplicate pin": json.dumps(with_(["images", 1, "pin"], "commsgun_api_image")),
+            "duplicate pin": json.dumps(with_(["images", 1, "pin"], "ok_api_image")),
             "number as tenant": json.dumps(with_(["tenant"], 7)),
         }
         for name, raw in bad.items():
             with self.subTest(name):
-                run = run_bump("commsgun", tenant_json=raw)
+                run = run_bump("ok", tenant_json=raw)
                 self.assertNotEqual(run["rc"], 0, name)
                 self.assertIn("nothing proposed", run["out"])
                 self.assertEqual(run["calls"], [], name)
@@ -1062,19 +1077,19 @@ class Tenant(unittest.TestCase):
 
     def test_digests_are_exact_pairs_for_known_images(self):
         ok = f"api={API_NEW},ui={UI_NEW}"
-        run = run_bump("commsgun", newest=list(OLDS), digests_raw=ok)
+        run = run_bump("ok", newest=list(OLDS), digests_raw=ok)
         self.assertEqual(run["rc"], 0, run["out"])
         self.assertEqual([c["argv"][-1] for c in calls_of(run, "bump_image_pin.py")], [API_NEW, UI_NEW])
         for raw in (f"api={API_NEW},", f",api={API_NEW}", "api=sha256:abc", f"api={API_NEW.upper()}", f"web={API_NEW}",
                     f"api={API_NEW},api={API_NEW}", f"api={API_NEW}\nui={UI_NEW}", f"api={API_NEW};touch pwned", f"api= {API_NEW}",
                     f"app={API_NEW}", f"api={API_NEW} ui={UI_NEW}", "=", "api"):
             with self.subTest(raw):
-                run = run_bump("commsgun", digests_raw=raw)
+                run = run_bump("ok", digests_raw=raw)
                 self.assertNotEqual(run["rc"], 0, raw)
                 self.assertIn("nothing proposed", run["out"])
                 self.assertEqual(run["calls"], [], raw)
                 self.assertFalse(run["pwned"])
-        single = run_bump("webhooks-mcp", newest=[API_OLD], digests_raw=f"app={API_NEW}")
+        single = run_bump("ok-mcp", newest=[API_OLD], digests_raw=f"app={API_NEW}")
         self.assertEqual(calls_of(single, "bump_image_pin.py")[0]["argv"][-2:], ["--digest", API_NEW])
 
 

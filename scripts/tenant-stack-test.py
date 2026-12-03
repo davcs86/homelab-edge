@@ -5,11 +5,9 @@ Without a Docker daemon: the compose template's structure and hardening, `docker
 (the CLI alone), the secret-file hash command, a role run with an empty registry, and a role run whose every tenant
 fails (DOCKER_HOST points nowhere). With a daemon: the role against real projects on stand-in images (the pinned lldap
 image, its entrypoint replaced by sleep), a tenant with a digest that does not exist beside healthy ones, the
-running containers' hardening and uid, and the restart on a secret-file change. For the real
-happybabytracker tenant: its compose file as `docker compose config` reads it, and, with a daemon, its pinned images
-answering health in each AUTH_MODE.
+running containers' hardening and uid, and the restart on a secret-file change. A registered tenant's own pinned
+images are started by `scripts/check-instance.sh --start-images`.
 TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure."""
-import base64
 import copy
 import hashlib
 import importlib.util
@@ -22,17 +20,22 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import tenant_model  # noqa: E402
-from child_env import child_env  # noqa: E402
+from child_env import caller_path, child_env, flag, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 
 def _load(name, path):
@@ -44,8 +47,9 @@ def _load(name, path):
 
 snapshot = _load("tenant_snapshot", "scripts/tenant-snapshot.py")
 mt = _load("tenant_manifest_test", "scripts/tenant-manifest-test.py")
+FIXTURES = mt.FIXTURES  # the example instance's tenants beside ok-ldap, as one model root
 
-REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
+REQUIRE = flag("TENANT_STACK_TEST_REQUIRE_DOCKER")
 PLATFORM = mt.PLATFORM
 FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
@@ -90,7 +94,7 @@ def remove_tree(path):
 def standin_fixtures(dest: Path, broken=(), registry_edit=None):
     """A copy of the fixtures whose images are the stand-in; tenants in `broken` get a digest that does not exist."""
     shutil.copytree(FIXTURES, dest, dirs_exist_ok=True)
-    v = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
+    v = {**PLATFORM, **tenant_test_vars.registry_vars(tenant_test_vars.FIXTURE_REGISTRY)}
     for entry in v["edge_tenants"]:
         path = dest / entry["manifest"]
         manifest = yaml.safe_load(path.read_text())
@@ -487,7 +491,7 @@ echo "fake docker: no daemon" >&2
 exit 1
 ''')
         (bin_dir / "docker").chmod(0o755)
-        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        env = {"PATH": f"{bin_dir}:{caller_path()}"}
         for volume, created, reaches_start in (("present", [], True), ("absent", ["volume create absent"], True), ("broken", [], False)):
             with self.subTest(volume):
                 log.unlink(missing_ok=True)
@@ -744,7 +748,7 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
 [ "$1" = compose ] && [ "${{@: -1}}" = down ]
 ''')
         (self.bin / "docker").chmod(0o755)
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.env = {"PATH": f"{self.bin}:{caller_path()}"}
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -874,7 +878,7 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         shutil.copytree(FIXTURES, d / "fixtures")
-        path = d / "fixtures/ok/manifest.yml"
+        path = instance.tenants_dir(d / "fixtures") / "ok" / "manifest.yml"
         manifest = yaml.safe_load(path.read_text())
         manifest["services"]["api"]["env"]["JINJA"] = JINJA
         path.write_text(yaml.safe_dump(manifest, sort_keys=False))
@@ -1029,250 +1033,146 @@ class Stack(unittest.TestCase):
                          hashlib.sha256((self.fixture_values["ok_files_smtp_tls_server_crt"] + key).encode()).hexdigest())
 
 
-# ---------- the real happybabytracker tenant ----------
-
-P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
-HBT_SECRETS = {"happybabytracker_internal_api_token": "fake-internal-api-token-".ljust(48, "x"),
-               "happybabytracker_session_seal_key": "fake-session-seal-key-".ljust(48, "x"),
-               "happybabytracker_vapid_private_key": "fake-vapid-key-".ljust(43, "x"),
-               "authelia_client_secret_happybabytracker": "fake-oidc-client-secret-".ljust(64, "x")}
-HBT_API, HBT_UI = "happybabytracker-api", "happybabytracker-ui"
+# ---------- scripts/check-instance.sh --start-images (scripts/check_instance.py) ----------
+check_instance = _load("check_instance", "scripts/check_instance.py")
 
 
-def real_vapid_key():
-    """A key the API accepts at start (a P-256 scalar), as init_secrets.py makes it."""
-    while True:
-        raw = os.urandom(32)
-        if 1 <= int.from_bytes(raw, "big") < P256_ORDER:
-            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+class StartImagesFiles(unittest.TestCase):
+    """A tenant's secret files get their uid and mode through `install` from an owner-only staged copy: under sudo -n when
+    not root (a CI runner), directly as root."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "bin").mkdir()
+        self.log = self.tmp / "argv"
+        for name in ("sudo", "install"):  # record the call and the staged copy's mode; the copy itself is not made
+            fake = self.tmp / "bin" / name
+            fake.write_text(f'#!/bin/sh\necho "{name} $* staged=$(stat -c %a "$(eval echo \\${{$(($#-1))}})")" >> {self.log}\n')
+            fake.chmod(0o755)
+
+    def install(self, euid):
+        dst = self.tmp / "files/api/server.key"
+        dst.parent.mkdir(parents=True)
+        env = child_env({"PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin"})
+        with unittest.mock.patch.object(check_instance.os, "geteuid", return_value=euid), \
+                unittest.mock.patch.object(check_instance, "child_env", return_value=env):
+            check_instance.install_secret_file(dst, "-----BEGIN X-----\n", 10001, "0400")
+        self.assertEqual(sorted(p.name for p in dst.parent.iterdir()), [], "the staged copy is removed")
+        return self.log.read_text().split("\n")[0], str(dst)
+
+    def test_not_root_goes_through_sudo_n(self):
+        line, dst = self.install(1001)
+        self.assertRegex(line, rf"^sudo -n install -o 10001 -g 10001 -m 0400 \S+ {re.escape(dst)} staged=600$")
+
+    def test_root_installs_directly(self):
+        line, dst = self.install(0)
+        self.assertRegex(line, rf"^install -o 10001 -g 10001 -m 0400 \S+ {re.escape(dst)} staged=600$")
 
 
-class Happybabytracker(unittest.TestCase):
-    """The tenant as the real registry and manifest render it through roles/tenant."""
+@unittest.skipUnless(REQUIRE or docker_ready(), "a Docker daemon is required")
+class StartImages(unittest.TestCase):
+    """A tenant counts as started only when every service runs with no restart after the settle period: a service with
+    no healthcheck that exits and restarts fails, whatever `up --wait` returned."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
-        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "happybabytracker")
-
-    def files(self, tenant=None, secrets=None):
-        text, _ = snapshot.environments({})
-        t = tenant or self.t
-        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
-        return snapshot.tenant_files(text, ctx, t, tenant_model.render(t, secrets or HBT_SECRETS, self.v))
-
-    def test_the_compose_file_adopts_the_volume_and_publishes_only_the_ui(self):
-        c = yaml.safe_load(self.files()["compose.yml"])
-        self.assertEqual((c["name"], list(c["services"])), ("happybabytracker", [HBT_API, HBT_UI]))
-        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_happybabytracker-data"}})
-        self.assertEqual(c["networks"], {"happybabytracker": {"ipam": {"config": [{"subnet": "172.16.200.32/28",
-                                                                                     "ip_range": "172.16.200.32/29"}]}}})
-        api, ui = c["services"][HBT_API], c["services"][HBT_UI]
-        self.assertEqual((api["volumes"], api["networks"], ui["networks"]), (["data:/data"], ["happybabytracker"], ["happybabytracker"]))
-        self.assertEqual(ui["ports"], ["127.0.0.1:9212:9212"])
-        self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])
-        for absent in ("ports", "healthcheck", "extra_hosts"):  # distroless API: no shell, no node
-            self.assertNotIn(absent, api)
-        self.assertEqual((api["read_only"], ui["read_only"]), (True, True))
-        self.assertEqual((api["mem_limit"], ui["mem_limit"], api["stop_grace_period"]), ("96m", "192m", "30s"))
-        self.assertEqual(ui["healthcheck"], {
-            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9212/healthz").then(r => process.exit(r.ok ? 0 : 1), '
-                                         "() => process.exit(1))"],
-            "interval": "30s", "timeout": "5s", "retries": 3})
-        for svc in (api, ui):
-            self.assertNotIn("environment", svc)
-
-    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
-    def test_docker_compose_reads_back_env_ports_volume_and_network(self):
+    def project(self, name, entrypoint):
         d = Path(tempfile.mkdtemp())
-        try:
-            write_files(d, {"happybabytracker": self.files()})
-            r = run("docker", "compose", "-f", str(d / "happybabytracker/compose.yml"), "config", "--format", "json", check=True)
-            cfg = json.loads(r.stdout)
-            svc = cfg["services"]
-            env = tenant_model.render(self.t, HBT_SECRETS, self.v)["env"]
-            self.assertEqual({n: svc[n]["environment"] for n in (HBT_API, HBT_UI)}, env)
-            self.assertNotIn("ports", svc[HBT_API])
-            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[HBT_UI]["ports"]], [("127.0.0.1", "9212", 9212)])
-            self.assertEqual([(v["source"], v["target"]) for v in svc[HBT_API]["volumes"]], [("data", "/data")])
-            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_happybabytracker-data", "external": True})
-            self.assertEqual((list(svc[HBT_API]["networks"]), list(svc[HBT_UI]["networks"])), (["happybabytracker"], ["happybabytracker"]))
-        finally:
-            shutil.rmtree(d)
+        self.addCleanup(shutil.rmtree, d)
+        (d / "compose.yml").write_text(yaml.safe_dump({"services": {"svc": {
+            "image": STANDIN, "entrypoint": entrypoint, "restart": "unless-stopped", "healthcheck": {"disable": True}}}}))
+        compose = ["docker", "compose", "-p", f"start-images-test-{name}-{os.getpid()}", "-f", str(d / "compose.yml")]
+        self.addCleanup(run, *compose, "down", "-v", "--remove-orphans")
+        return compose
+
+    def test_a_crash_loop_without_a_healthcheck_fails(self):
+        problems = check_instance.start(self.project("crash", ["sh", "-c", "sleep 1; exit 1"]))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"^svc: (restarting|exited|running), [1-9]\d* restarts?$")
+
+    def test_a_steady_service_passes(self):
+        self.assertEqual(check_instance.start(self.project("steady", ["sleep", "86400"])), [])
+
+    def mixed(self, name, check):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        svc = {"image": STANDIN, "entrypoint": ["sleep", "86400"], "restart": "unless-stopped"}
+        (d / "compose.yml").write_text(yaml.safe_dump({"services": {
+            "plain": {**svc, "healthcheck": {"disable": True}},
+            "checked": {**svc, "healthcheck": {"test": ["CMD-SHELL", check], "interval": "2s", "retries": 2}}}}))
+        compose = ["docker", "compose", "-p", f"start-images-test-{name}-{os.getpid()}", "-f", str(d / "compose.yml")]
+        self.addCleanup(run, *compose, "down", "-v", "--remove-orphans")
+        return compose
+
+    def test_a_project_mixing_both_kinds_waits_for_the_healthcheck(self):
+        self.assertEqual(check_instance.start(self.mixed("mixed", "exit 0")), [])
+
+    def test_a_failing_healthcheck_beside_a_plain_service_fails(self):
+        self.assertEqual(check_instance.start(self.mixed("unhealthy", "exit 1")), ["checked: running, 0 restarts, unhealthy"])
+
+
+class StartWithoutWait(unittest.TestCase):
+    """start() never asks Compose to wait: some Compose versions fail `up --wait` for a project in which no service has a
+    healthcheck ("has no healthcheck configured"), others pass it. A fake docker on PATH behaves as the failing ones."""
+
+    def test_up_without_wait_and_the_state_read_back(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "bin").mkdir()
+        log = tmp / "argv"
+        state = {"State": {"Status": "running"}, "RestartCount": 0, "Name": "/p-svc-1",
+                 "Config": {"Labels": {"com.docker.compose.service": "svc"}}}
+        fake = tmp / "bin/docker"
+        fake.write_text(f"""#!/bin/sh
+echo "$*" >> {log}
+case "$*" in
+  *--wait*) echo "container p-svc-1 has no healthcheck configured" >&2; exit 1 ;;
+  *" ps -aq"*) echo cid1 ;;
+  "inspect cid1") echo '{json.dumps([state])}' ;;
+esac
+""")
+        fake.chmod(0o755)
+        env = child_env({"PATH": f"{tmp / 'bin'}:/usr/bin:/bin"})
+        with unittest.mock.patch.object(check_instance, "child_env", return_value=env), \
+                unittest.mock.patch.object(check_instance, "SETTLE_SECONDS", 0):
+            problems = check_instance.start(["docker", "compose", "-p", "p", "-f", str(tmp / "compose.yml")])
+        calls = log.read_text()
+        self.assertEqual(problems, [], calls)
+        self.assertNotIn("--wait", calls)
+        self.assertIn(f"compose -p p -f {tmp / 'compose.yml'} up -d\n", calls)
+
+
+class StartSkip(unittest.TestCase):
+    """`--start-skip <tenant>=<reason>`: the caller exempts a tenant from --start-images; it is reported as SKIP with the
+    reason, never counted as passed, and an unknown tenant or an empty reason is a usage error."""
+
+    def check(self, *args):
+        return run("bash", str(ROOT / "scripts/check-instance.sh"), str(tenant_test_vars.EXAMPLE), *args, timeout=900)
+
+    def test_an_unknown_tenant_or_an_empty_reason_is_a_usage_error(self):
+        for arg, said in (("no-such-tenant=a reason", "no tenant no-such-tenant"), ("ok=", "<tenant>=<reason>"),
+                          ("=a reason", "<tenant>=<reason>"), ("ok", "<tenant>=<reason>")):
+            with self.subTest(arg):
+                r = self.check("--start-images", "--start-skip", arg)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(said, r.stderr)
+                self.assertNotIn("PASS", r.stdout)
 
     @unittest.skipUnless(REQUIRE or docker_ready(), "a Docker daemon is required")
-    def test_the_pinned_images_answer_health_in_each_auth_mode(self):
-        """A start-up refusal (partial OIDC set, short seal key, unknown AUTH_MODE) fails CI, not the deploy.
-        The issuer is never contacted at start; the volume is the project's own, never the adopted one."""
-        secrets = {**HBT_SECRETS, "happybabytracker_vapid_private_key": real_vapid_key()}
-        for mode in ("local", "oidc", "both"):
-            with self.subTest(mode=mode):
-                t = copy.deepcopy(self.t)
-                t["settings"]["auth_mode"] = mode
-                d = Path(tempfile.mkdtemp())
-                compose = ["docker", "compose", "-p", f"hbt-start-{os.getpid()}-{mode}", "-f", str(d / "compose.yml")]
-                try:
-                    files = self.files(t, secrets)
-                    c = yaml.safe_load(files.pop("compose.yml"))
-                    c["volumes"] = {"data": None}
-                    del c["services"][HBT_UI]["ports"]  # nothing published on the runner
-                    for name, text in files.items():
-                        (d / name).write_text(text)
-                    (d / "compose.yml").write_text(yaml.safe_dump(c))
-                    # A fresh database has no admin and no env admin: the CLI creates it first (the runbook's § 1 step 4).
-                    made = run(*compose, "run", "--rm", "-T", HBT_API, "admin", "create", "ci-admin",
-                               input="ci-admin-password-0123456789\n")
-                    self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
-                    up = run(*compose, "up", "-d", "--wait", "--wait-timeout", "90")
-                    logs = run(*compose, "logs", "--no-color").stdout
-                    self.assertEqual(up.returncode, 0, f"{up.stderr[-2000:]}\n{logs[-3000:]}")
-                    probe = "Promise.all(['/healthz','/healthz/api'].map(p=>fetch('http://127.0.0.1:9212'+p).then(r=>r.status)))" \
-                            ".then(c=>{console.log(c.join(' '));process.exit(c.every(x=>x===200)?0:1)},()=>process.exit(1))"
-                    ok = None
-                    for _ in range(30):  # the API's worker ticks within its first seconds
-                        ok = run(*compose, "exec", "-T", HBT_UI, "node", "-e", probe)
-                        if ok.returncode == 0:
-                            break
-                        time.sleep(2)
-                    logs = run(*compose, "logs", "--no-color").stdout
-                    self.assertEqual(ok.returncode, 0, f"health {ok.stdout.strip()} {ok.stderr[-500:]}\n{logs[-3000:]}")
-                finally:
-                    run(*compose, "down", "-v", "--remove-orphans")
-                    shutil.rmtree(d, ignore_errors=True)
+    def test_a_skipped_tenant_is_a_skip_with_its_reason_and_never_a_pass(self):
+        names = [t["name"] for t in tenant_model.build(*_example_model())["tenants"]]
+        skips = [a for n in names for a in ("--start-skip", f"{n}=it needs a step before its first start")]
+        r = self.check("--start-images", "--require-docker", "--require-rules", *skips)
+        for n in names:
+            self.assertIn(f"SKIP: start images: {n}: it needs a step before its first start (--start-skip)\n", r.stdout)
+        self.assertNotIn("pinned images are healthy", r.stdout)  # no tenant started: nothing passed
+        self.assertNotRegex(r.stdout, r"(?m)^  PASS: ")
+        self.assertNotIn("did not start", r.stdout)  # --require-rules does not turn an asked-for skip into a failure
+        self.assertNotRegex(r.stdout, r"(?m)^FAIL: start images")
 
 
-# ---------- the real webhooks-mcp tenant ----------
-
-WMCP = "webhooks-mcp-app"
-
-
-class WebhooksMcp(unittest.TestCase):
-    """The tenant as the real registry and manifest render it through roles/tenant (webhooks-mcp contracts C1, C2, C4)."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
-        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "webhooks-mcp")
-
-    def files(self):
-        text, _ = snapshot.environments({})
-        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
-        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, {}, self.v))
-
-    def test_the_compose_file_adopts_the_volume_and_publishes_both_listeners(self):
-        c = yaml.safe_load(self.files()["compose.yml"])
-        self.assertEqual((c["name"], list(c["services"])), ("webhooks-mcp", [WMCP]))
-        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_webhooks-data"}})
-        self.assertEqual(c["networks"], {"webhooks-mcp": {"ipam": {"config": [{"subnet": "172.16.200.48/28",
-                                                                                 "ip_range": "172.16.200.48/29"}]}}})
-        app = c["services"][WMCP]
-        self.assertEqual((app["volumes"], app["networks"]), (["data:/data"], ["webhooks-mcp"]))
-        self.assertEqual(app["ports"], ["127.0.0.1:9100:9100", "127.0.0.1:9101:9101"])
-        self.assertEqual(app["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])
-        self.assertEqual((app["read_only"], app["mem_limit"], app["env_file"]), (True, "192m", [f"./{WMCP}.env"]))
-        for absent in ("healthcheck", "depends_on", "stop_grace_period", "environment"):  # distroless: no shell to probe with
-            self.assertNotIn(absent, app)
-
-    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
-    def test_docker_compose_reads_back_env_ports_and_volume(self):
-        d = Path(tempfile.mkdtemp())
-        try:
-            write_files(d, {"webhooks-mcp": self.files()})
-            r = run("docker", "compose", "-f", str(d / "webhooks-mcp/compose.yml"), "config", "--format", "json", check=True)
-            cfg = json.loads(r.stdout)
-            svc = cfg["services"][WMCP]
-            origin = f"https://webhooks-mcp.{self.v['public_zone']}"
-            self.assertEqual(svc["environment"], {
-                "AUTH_MODE": "oauth", "OAUTH_ISSUER": f"https://{self.v['authelia_public_hostname']}",
-                "OAUTH_RESOURCE": f"{origin}/mcp", "INGEST_BASE_URLS": f'{{"default":"https://webhooks.{self.v["private_zone"]}"}}'})
-            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc["ports"]],
-                             [("127.0.0.1", "9100", 9100), ("127.0.0.1", "9101", 9101)])
-            self.assertEqual([(v["source"], v["target"]) for v in svc["volumes"]], [("data", "/data")])
-            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_webhooks-data", "external": True})
-        finally:
-            shutil.rmtree(d)
-
-
-# ---------- the real commsgun tenant ----------
-
-CG_API, CG_UI, CG_ADMIN = "commsgun-api", "commsgun-ui", "commsgun-admin"
-
-
-class Commsgun(unittest.TestCase):
-    """The tenant as the real registry and manifest render it through roles/tenant (the compose services, networks and env
-    files the hand-wired core project held)."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.v = tenant_model.load_vars(*instance.edge_vars_files())
-        cls.t = tenant_of(tenant_model.build(cls.v, instance.instance_dir()), "commsgun")
-        cls.fixture_values = mt.Commsgun().fixture_values()
-
-    def files(self):
-        text, _ = snapshot.environments({})
-        ctx = {"authelia_public_hostname": self.v["authelia_public_hostname"], "ansible_managed": "tenant-stack-test"}
-        return snapshot.tenant_files(text, ctx, self.t, tenant_model.render(self.t, self.fixture_values, self.v))
-
-    def test_the_compose_file_keeps_the_services_addresses_link_and_volume(self):
-        c = yaml.safe_load(self.files()["compose.yml"])
-        self.assertEqual((c["name"], list(c["services"])), ("commsgun", [CG_API, CG_UI, CG_ADMIN]))
-        self.assertEqual(c["volumes"], {"data": {"external": True, "name": "edge_commsgun-data"}})
-        # The core project owns the link; the tenant's own network keeps today's subnet, the addresses outside its ip_range.
-        self.assertEqual(c["networks"], {"commsgun": {"ipam": {"config": [{"subnet": "172.16.200.0/28", "ip_range": "172.16.200.0/29"}]}},
-                                         "authelia-smtp": {"external": True, "name": "edge_authelia-smtp"}})
-        api, ui, admin = (c["services"][n] for n in (CG_API, CG_UI, CG_ADMIN))
-        hardening = c["x-hardening"]
-        for name, svc in ((CG_API, api), (CG_UI, ui)):
-            self.assertEqual({k: svc[k] for k in hardening}, hardening, name)
-            self.assertIs(svc["read_only"], True, name)
-        self.assertEqual((api["image"], ui["image"], admin["image"]), (self.v["commsgun_api_image"], self.v["commsgun_ui_image"],
-                                                                       self.v["commsgun_api_image"]))
-        self.assertEqual(api["ports"], ["127.0.0.1:9200:9200"])  # never 9201
-        self.assertEqual(api["volumes"], ["data:/data", "./files/api/server.crt:/smtp-tls/server.crt:ro",
-                                          "./files/api/server.key:/smtp-tls/server.key:ro"])
-        self.assertEqual(api["networks"], {"commsgun": {"ipv4_address": "172.16.200.10", "gw_priority": 1},
-                                           "authelia-smtp": {"ipv4_address": "172.16.200.26"}})
-        self.assertEqual((api["mem_limit"], api["stop_grace_period"], api["env_file"]), ("96m", "30s", [f"./{CG_API}.env"]))
-        for absent in ("healthcheck", "extra_hosts", "depends_on", "environment"):
-            self.assertNotIn(absent, api)
-        self.assertEqual((ui["ports"], ui["networks"], ui["depends_on"]), (["127.0.0.1:9202:9202"], ["commsgun"], [CG_API]))
-        self.assertEqual(ui["extra_hosts"], [f"{self.v['authelia_public_hostname']}:host-gateway"])  # SSO spec § 4.2
-        self.assertEqual((ui["mem_limit"], ui["env_file"]), ("192m", [f"./{CG_UI}.env"]))
-        self.assertEqual(ui["healthcheck"], {
-            "test": ["CMD", "node", "-e", 'fetch("http://127.0.0.1:9202/healthz").then(r => process.exit(r.ok ? 0 : 1), '
-                                         "() => process.exit(1))"],
-            "interval": "30s", "timeout": "5s", "retries": 3})
-        # The CLI: `docker compose run --rm -T commsgun-admin admin <verb>`; no network, never started with the project.
-        self.assertEqual({k: admin[k] for k in hardening if k != "restart"}, {k: v for k, v in hardening.items() if k != "restart"})
-        self.assertEqual((admin["restart"], admin["profiles"], admin["network_mode"], admin["read_only"], admin["mem_limit"]),
-                         ("no", ["admin"], "none", True, "96m"))
-        self.assertEqual(admin["volumes"], ["data:/data"])
-        for absent in ("ports", "networks", "environment"):
-            self.assertNotIn(absent, admin)
-
-    @unittest.skipUnless(REQUIRE or compose_cli(), "the docker compose CLI is required")
-    def test_docker_compose_reads_back_env_ports_volume_and_networks(self):
-        d = Path(tempfile.mkdtemp())
-        try:
-            write_files(d, {"commsgun": self.files()})
-            r = run("docker", "compose", "-f", str(d / "commsgun/compose.yml"), "--profile", "admin", "config", "--format", "json",
-                    check=True)
-            cfg = json.loads(r.stdout)
-            svc = cfg["services"]
-            env = tenant_model.render(self.t, self.fixture_values, self.v)["env"]
-            # `config` prints a literal $ as $$ so its output stays interpolation-safe.
-            got = {n: {k: v.replace("$$", "$") for k, v in (svc[n].get("environment") or {}).items()} for n in (CG_API, CG_UI, CG_ADMIN)}
-            self.assertEqual(got, env)
-            senders = json.loads(got[CG_API]["COMMSGUN_CONFIG"])["apps"][2]["channels"]["email"]["senders"]
-            self.assertEqual(senders, [mt.Commsgun.TRICKY, mt.Commsgun.BACKSLASH])  # quotes, $, # and backslashes survive
-            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_API]["ports"]], [("127.0.0.1", "9200", 9200)])
-            self.assertEqual([(p["host_ip"], p["published"], p["target"]) for p in svc[CG_UI]["ports"]], [("127.0.0.1", "9202", 9202)])
-            self.assertEqual([(v["source"], v["target"]) for v in svc[CG_API]["volumes"]][0], ("data", "/data"))
-            self.assertEqual(cfg["volumes"]["data"], {"name": "edge_commsgun-data", "external": True})
-            self.assertEqual({k: cfg["networks"]["authelia-smtp"][k] for k in ("name", "external")}, {"name": "edge_authelia-smtp", "external": True})
-            self.assertEqual(svc[CG_ADMIN]["network_mode"], "none")
-        finally:
-            shutil.rmtree(d)
+def _example_model():
+    inst = tenant_test_vars.EXAMPLE
+    return tenant_model.load_vars(*instance.edge_vars_files(inst)), inst
 
 
 if __name__ == "__main__":

@@ -1,0 +1,38 @@
+---
+# Renders the edge's configuration from the instance into render_out, on the controller only, for check-instance.sh.
+# Takes the tenant model and fake secrets as extra vars; never connects to a host or reads a SOPS file.
+- name: The inventory is the instance's
+  ansible.builtin.import_playbook: instance-check.yml
+
+- name: Render the instance
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    staging_vm_ips: ["192.0.2.10"]
+  tasks:
+    - name: The model and fake secrets are given and the output directory is absolute
+      ansible.builtin.assert:
+        that:
+          - edge_tenant_model is defined
+          - edge_secrets is defined
+          - render_out is defined and render_out is ansible.builtin.abs
+        fail_msg: run through scripts/check-instance.sh, which passes edge_tenant_model, edge_secrets and render_out
+        quiet: true
+
+    - name: Core configuration files
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/stack/templates/{{ item }}.j2"
+        dest: "{{ render_out }}/{{ item }}"
+        mode: "0600"
+      loop: [Caddyfile, gatus-config.yaml, authelia-config.yml, compose.yml, headscale-config.yaml, ntfy-server.yml]
+
+    - name: Tenant compose files
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/tenant/templates/compose.yml.j2"
+        dest: "{{ render_out }}/tenant-{{ tenant.name }}-compose.yml"
+        mode: "0600"
+      loop: "{{ edge_tenant_model.tenants }}"
+      loop_control:
+        loop_var: tenant
+        label: "{{ tenant.name }}"

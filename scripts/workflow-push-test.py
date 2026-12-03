@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Checks how the workflows that commit to main do it: the `PUSH_TOKEN` PAT only when something changed, key confined to `production`, pins, staging shell."""
-import os
 import re
 import shutil
 import subprocess
@@ -14,7 +13,12 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
-from child_env import child_env  # noqa: E402
+import tenant_test_vars  # noqa: E402
+from child_env import child_env, isolate, caller_path  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # workflow file -> job
@@ -82,8 +86,8 @@ class PushStep(unittest.TestCase):
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_GIT_LOG"\n')
             fake.chmod(0o755)
             log = Path(d, "log")
-            env = {"PATH": f"{d}:{os.environ['PATH']}", "FAKE_GIT_LOG": str(log), "PUSH_TOKEN": token,
-                   "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main"}
+            env = child_env({"PATH": f"{d}:{caller_path()}", "FAKE_GIT_LOG": str(log), "PUSH_TOKEN": token,
+                             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main"})
             r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
             return r, (log.read_text().split() if log.exists() else None)
 
@@ -109,7 +113,7 @@ class StageStep(unittest.TestCase):
     def run_stage(self, name, files, env=None, change=True):
         script = re.sub(r"\$\{\{[^}]*\}\}", "X", step_by_id(name, "stage")["run"])
         with tempfile.TemporaryDirectory() as d:
-            sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True)  # noqa: E731
+            sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
             sh("git", "init", "-q", "-b", "main")
             Path(d, "scripts").mkdir()
             shutil.copy(ROOT / "scripts/instance.sh", Path(d, "scripts/instance.sh"))

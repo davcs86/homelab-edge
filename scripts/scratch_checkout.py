@@ -9,7 +9,9 @@ from pathlib import Path
 import yaml
 
 import instance
-from child_env import child_env
+from child_env import child_env, isolate
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ("scripts", "schemas", "playbooks", "roles", "filter_plugins", "versions.yml", "ansible.cfg")
@@ -36,7 +38,7 @@ class Checkout:
         shutil.copy2(instance.policy_file(real), instance.policy_file(self.inst))
         instance.secrets_dir(self.inst).mkdir()
         self.key = base / "key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f", str(self.key)], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f", str(self.key)], check=True, env=child_env())
         self.recipient = " ".join((base / "key.pub").read_text().split()[:2])
         rules = yaml.safe_load(instance.sops_config(real).read_text())
         for rule in rules["creation_rules"]:

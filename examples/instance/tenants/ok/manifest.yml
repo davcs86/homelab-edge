@@ -8,8 +8,10 @@ images:
 secrets:
   admin_username: {source: owner, pattern: '^[a-z0-9._-]{3,32}$'}
   internal_api_token: {source: generated, kind: token, length: 48, min_length: 32}
+  vapid_private_key: {source: generated, kind: p256_scalar}
 settings:
   npi_search: {type: boolean, default: false}
+  auth_mode: {type: string, enum: [local, oidc, both]}
 routes:
   ui:
     service: ui
@@ -28,6 +30,8 @@ services:
       INTERNAL_API_TOKEN: "${secret.internal_api_token}"
       PUBLIC_ORIGIN: "${route.ui.origin}"
       NPI_SEARCH: {value: "1", when: settings.npi_search}
+      AUTH_MODE: "${setting.auth_mode}"
+      VAPID_PRIVATE_KEY: "${secret.vapid_private_key}"
     volumes: {data: /data}
     mem_limit: 96m
     stop_grace_period: 30s

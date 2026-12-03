@@ -8,7 +8,9 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$repo_root/scripts/instance.sh"
 policy="${1:-$EDGE_POLICY_FILE}"
 image="$(awk -F'"' '/^headscale_image:/{print $2}' "$EDGE_CORE_VERSIONS")"
-users="david david_admin"
+# The instance's headscale users; tagged nodes belong to the first member of group:admins.
+users="$(python3 -c 'import sys, yaml; print(" ".join(yaml.safe_load(open(sys.argv[1]))["headscale_users"]))' "$EDGE_VARS_DIR/main.yml")"
+admin="$(python3 "$repo_root/scripts/hujson2json.py" "$policy" groups | python3 -c 'import json, sys; print(json.load(sys.stdin)["groups"]["group:admins"][0].rstrip("@"))')"
 
 work="$(mktemp -d)"
 name="hs-policy-test-$$"
@@ -90,7 +92,7 @@ register() { # <user> <node-name> [tag]
 
 for u in $users; do register "$u" "dev-${u//_/-}"; done
 for t in $(python3 -c 'import json,sys; print(" ".join(sorted(json.load(sys.stdin)["tagOwners"])))' <"$work/bootstrap-policy.json"); do
-  register david_admin "node-${t#tag:}" "$t"
+  register "$admin" "node-${t#tag:}" "$t"
 done
 
 hs policy check --file /etc/headscale/policy.hujson

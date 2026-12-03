@@ -16,6 +16,7 @@ secrets:
         required: [senders]
         properties:
           senders: {type: array, items: {type: string}}
+          default_sender: {type: string}
 settings:
   config:
     type: object
@@ -50,6 +51,7 @@ services:
     mem_limit: 96m
 probes:
   - {name: backlog, route: enqueue, path: /healthz/backlog, status: 200}
+  - {name: api-private, route: enqueue, path: /healthz, status: 200}
   - {name: smtp, kind: starttls, service: api, network: smtp, port: 9203, certificate: 720h}
 backup:
   - {volume: data, sqlite: ok-files.db, uid: 10001}

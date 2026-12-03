@@ -9,6 +9,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import yaml
+from child_env import child_env, isolate
+
+isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = (ROOT / "templates/app-deploy/deploy.yml").read_text()
@@ -27,7 +30,7 @@ def run_step(s, env, **extra):
         out, summary = Path(d, "out"), Path(d, "summary")
         out.touch()
         summary.touch()
-        full = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary), **env}
+        full = child_env({"GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary), **env})
         r = subprocess.run(["bash", "-e", "-c", s["run"]], env=full, capture_output=True, text=True, check=False, **extra)
         return r, out.read_text(), summary.read_text()
 

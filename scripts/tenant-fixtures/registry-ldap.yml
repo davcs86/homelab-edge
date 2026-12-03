@@ -5,7 +5,7 @@ ok_ldap_api_image: "ghcr.io/example/ok-ldap-api@sha256:5555555555555555555555555
 edge_tenants:
   - name: ok-ldap
     source: example/ok-ldap
-    manifest: ok-ldap/manifest.yml
+    manifest: tenants/ok-ldap/manifest.yml
     images: {api: {pin: ok_ldap_api_image, repository: ghcr.io/example/ok-ldap-api}}
     subnet: 172.16.201.64/28
 

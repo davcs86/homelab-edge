@@ -11,6 +11,11 @@ import yaml
 
 import instance
 import tenant_test_vars
+from child_env import child_env, isolate
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,33 +47,39 @@ EXTERNAL = {e["name"]: e for e in CONFIG["external-endpoints"]}
 
 
 class Gatus(unittest.TestCase):
-    def test_fixture_probe_is_rendered(self):
-        fv = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
-        text = render(fv)
-        self.assertEqual(text.count("<<:"), TEXT.count("<<:"))  # expanded in full, no anchors across the loop
-        cfg = yaml.safe_load(text)
-        got = {e["name"]: e for e in cfg["endpoints"]}
-        self.assertEqual(set(got) - set(ENDPOINTS), {"ok-ui-public", "ok-api-public", "ok-mcp-portal-requires-auth",
-                                                     "ok-mcp-ingest-private", "ok-files-backlog", "ok-files-smtp"})
-        real = {p["name"] for p in V["edge_tenant_model"]["probes"]}  # the fixture registry replaces the real one
-        self.assertEqual({k: v for k, v in got.items() if k in ENDPOINTS}, {k: v for k, v in ENDPOINTS.items() if k not in real})
-        self.assertEqual(cfg["external-endpoints"], CONFIG["external-endpoints"])
-        pz, vz = fv["public_zone"], fv["private_zone"]
-        # Each is the hand-written probe of the same kind but for its name and URL.
-        for name, url, like in (("ok-ui-public", f"https://ok.{pz}/healthz", "happybabytracker-ui-public"),
-                                ("ok-api-public", f"https://ok.{pz}/healthz/api", "happybabytracker-api-public"),
-                                ("ok-mcp-portal-requires-auth", f"https://ok-mcp.{pz}/mcp", "webhooks-mcp-portal-requires-auth"),
-                                ("ok-mcp-ingest-private", f"https://hooks.{vz}/healthz", "webhooks-mcp-ingest-private"),
-                                ("ok-files-backlog", f"https://files.{vz}/healthz/backlog", "commsgun-backlog"),
-                                ("ok-files-smtp", "starttls://172.16.201.58:9203", "commsgun-smtp")):
+    def test_each_tenant_probe_renders_in_full(self):
+        pz, vz, smtp = V["public_zone"], V["private_zone"], V["edge_tenant_model"]["links"][0]["address"]
+        public = {"group": "public", "interval": "1m", "client": {"dns-resolver": "tcp://1.1.1.1:53", "timeout": "10s"},
+                  "alerts": [{"type": "ntfy"}]}
+        private = {"group": "edge", "interval": "1m", "conditions": ["[STATUS] == 200"], "alerts": [{"type": "ntfy"}],
+                   "client": {"dns-resolver": "udp://100.100.100.100:53", "timeout": "10s", "ignore-redirect": True}}
+        want = {
+            "ok-ui-public": {**public, "url": f"https://ok.{pz}/healthz", "conditions": ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"]},
+            "ok-api-public": {**public, "url": f"https://ok.{pz}/healthz/api", "conditions": ["[STATUS] == 200"]},
+            "ok-mcp-portal-requires-auth": {**public, "url": f"https://ok-mcp.{pz}/mcp", "method": "POST", "interval": "2m",
+                                            "conditions": ["[STATUS] == 401"]},
+            "ok-mcp-ingest-private": {**private, "url": f"https://hooks.{vz}/healthz"},
+            "ok-files-backlog": {**private, "url": f"https://files.{vz}/healthz/backlog"},
+            "ok-files-api-private": {**private, "url": f"https://files.{vz}/healthz"},
+            # private CA: Gatus skips verification but still reads the expiry, which a silent notifier would otherwise hide
+            "ok-files-smtp": {"group": "edge", "url": f"starttls://{smtp}:9203", "interval": "1m",
+                              "client": {"insecure": True, "timeout": "10s"},
+                              "conditions": ["[CONNECTED] == true", "[CERTIFICATE_EXPIRATION] > 720h"], "alerts": [{"type": "ntfy"}]},
+        }
+        self.assertEqual({p["name"] for p in V["edge_tenant_model"]["probes"]}, set(want))
+        for name, endpoint in want.items():
             with self.subTest(name):
-                self.assertEqual(got[name], {**ENDPOINTS[like], "name": name, "url": url})
+                self.assertEqual(ENDPOINTS[name], {"name": name, **endpoint})
+
+    def test_a_tenant_probe_is_expanded_in_full_with_no_anchor_across_the_loop(self):
+        empty = render({**V, "edge_tenant_model": {**V["edge_tenant_model"], "probes": []}})
+        self.assertEqual(TEXT.count("<<:"), empty.count("<<:"))
 
     def test_keys_are_unique_across_polled_and_pushed_endpoints(self):
         keys = [f"{e['group']}_{e['name']}" for e in CONFIG["endpoints"] + CONFIG["external-endpoints"]]
         self.assertEqual(len(keys), len(set(keys)), keys)
 
-    def test_xstockstrat_probes_follow_the_workload_tags_and_no_app_names_remain(self):
+    def test_app_probes_follow_the_workload_tags_and_no_app_names_remain(self):
         for name in ("xstockstrat-ui-vm", "xstockstrat-agent-vm", "xstockstrat-staging-ui-vm", "xstockstrat-staging-agent-vm"):
             self.assertIn(name, ENDPOINTS)
             self.assertEqual(ENDPOINTS[name]["group"], "machines")
@@ -76,10 +87,10 @@ class Gatus(unittest.TestCase):
 
     def test_prod_and_staging_probe_their_own_node_on_the_same_ports(self):
         d = V["magicdns_base_domain"]
-        self.assertEqual(ENDPOINTS["xstockstrat-ui-vm"]["url"], f"http://xstockstrat.{d}:3000/trader/api/health")
-        self.assertEqual(ENDPOINTS["xstockstrat-staging-ui-vm"]["url"], f"http://xstockstrat-staging.{d}:3000/trader/api/health")
-        self.assertTrue(ENDPOINTS["xstockstrat-agent-vm"]["url"].startswith(f"http://xstockstrat.{d}:9000/"))
-        self.assertTrue(ENDPOINTS["xstockstrat-staging-agent-vm"]["url"].startswith(f"http://xstockstrat-staging.{d}:9000/"))
+        self.assertEqual(ENDPOINTS["xstockstrat-ui-vm"]["url"], f"http://app.{d}:3000/trader/api/health")
+        self.assertEqual(ENDPOINTS["xstockstrat-staging-ui-vm"]["url"], f"http://app-staging.{d}:3000/trader/api/health")
+        self.assertTrue(ENDPOINTS["xstockstrat-agent-vm"]["url"].startswith(f"http://app.{d}:9000/"))
+        self.assertTrue(ENDPOINTS["xstockstrat-staging-agent-vm"]["url"].startswith(f"http://app-staging.{d}:9000/"))
 
     def test_staging_is_probed_over_the_tailnet_resolver_like_prod(self):
         for name in ("xstockstrat-ui-vm", "xstockstrat-staging-ui-vm", "xstockstrat-agent-vm", "xstockstrat-staging-agent-vm"):
@@ -106,7 +117,7 @@ class Gatus(unittest.TestCase):
         self.assertIn(f"[BODY].resource == {base}/agent", ENDPOINTS["staging-mcp-oauth-metadata"]["conditions"])
         self.assertIn("[STATUS] == 401", ENDPOINTS["staging-mcp-requires-auth"]["conditions"])
 
-    def test_each_xstockstrat_ui_is_probed_publicly_for_its_health_body(self):
+    def test_each_app_ui_is_probed_publicly_for_its_health_body(self):
         for name, host in (("xstockstrat-ui-public", V["public_app_hostname"]),
                            ("xstockstrat-staging-ui-public", V["staging_public_hostname"])):
             e = ENDPOINTS[name]
@@ -121,12 +132,6 @@ class Gatus(unittest.TestCase):
             probed = [n for n, e in ENDPOINTS.items() if e["url"].startswith("https://") and e["url"].split("/")[2].split(":")[0].endswith("." + zone)
                       and "[CERTIFICATE_EXPIRATION] > 336h" in e["conditions"]]
             self.assertTrue(probed, zone)
-
-    def test_the_commsgun_backlog_is_probed_on_the_private_name(self):
-        e = ENDPOINTS["commsgun-backlog"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://comms.{V['private_zone']}/healthz/backlog", "1m"))
-        self.assertEqual(e["conditions"], ["[STATUS] == 200"])
-        self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
 
     # Probes aimed at a *.ts service name. Empty since the *.ts services were retired; it must stay empty.
     LEGACY_TS_PROBES = set()
@@ -150,37 +155,6 @@ class Gatus(unittest.TestCase):
             self.assertTrue(name.endswith(("-vm", "-host")), name)
         self.assertEqual({e["group"] for e in CONFIG["external-endpoints"]}, {"home", "edge"})
 
-    def test_services_with_a_portal_zone_probe_are_not_probed_twice(self):
-        for old in ("commsgun-api", "commsgun-ui", "webhooks-mcp-requires-auth"):
-            self.assertFalse(old in ENDPOINTS, old)
-
-    def test_the_dashboard_is_probed_on_its_public_name_from_the_internet_resolver(self):
-        self.assertNotIn("commsgun-ui-private", ENDPOINTS)
-        e = ENDPOINTS["commsgun-ui-public"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("public", f"https://commsgun.{V['public_zone']}/healthz", "1m"))
-        self.assertEqual(e["conditions"], ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"])
-        self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53")
-
-    def test_the_smtp_listener_is_probed_on_its_fixed_address(self):
-        e = ENDPOINTS["commsgun-smtp"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"starttls://{V['edge_tenant_model']['links'][0]['address']}:9203", "1m"))
-        # private CA: Gatus skips verification but still reads the expiry, which a silent notifier would otherwise hide
-        self.assertEqual(e["client"], {"insecure": True, "timeout": "10s"})
-        self.assertEqual(e["conditions"], ["[CONNECTED] == true", "[CERTIFICATE_EXPIRATION] > 720h"])
-
-    def test_the_happybabytracker_name_is_probed_on_its_public_name_from_the_internet_resolver(self):
-        host = f"happybaby.{V['public_zone']}"
-        for name, path, conditions in (("happybabytracker-ui-public", "/healthz", ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"]),
-                                       ("happybabytracker-api-public", "/healthz/api", ["[STATUS] == 200"])):
-            e = ENDPOINTS[name]
-            self.assertEqual((e["group"], e["url"], e["interval"]), ("public", f"https://{host}{path}", "1m"), name)
-            self.assertEqual(e["conditions"], conditions, name)
-            self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53", name)
-            self.assertEqual(e["alerts"], [{"type": "ntfy"}], name)
-        self.assertNotIn("happybabytracker-ui-private", ENDPOINTS)  # SSO P6: EDGE-07 undone
-        self.assertNotIn("happybabytracker-api-private", ENDPOINTS)
-        self.assertNotIn("happybabytracker_api_port", V)
-
     def test_the_lldap_name_is_probed_over_the_tailnet(self):
         e = ENDPOINTS["lldap-private"]
         self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://{V['lldap_ui_private_hostname']}/health", "1m"))
@@ -194,18 +168,6 @@ class Gatus(unittest.TestCase):
 
     def test_alerts_link_to_the_status_page_under_the_private_zone(self):
         self.assertEqual(CONFIG["alerting"]["ntfy"]["click"], f"https://{V['status_private_hostname']}")
-
-    def test_the_private_enqueue_name_is_probed_over_the_tailnet(self):
-        e = ENDPOINTS["commsgun-api-private"]
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://comms.{V['private_zone']}/healthz", "1m"))
-        self.assertEqual(e["conditions"], ["[STATUS] == 200"])
-        self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
-
-    def test_the_webhooks_mcp_public_zone_name_is_probed_for_401(self):
-        e = ENDPOINTS["webhooks-mcp-portal-requires-auth"]
-        self.assertEqual((e["group"], e["method"], e["url"]), ("public", "POST", f"https://webhooks-mcp.{V['public_zone']}/mcp"))
-        self.assertEqual(e["client"]["dns-resolver"], "tcp://1.1.1.1:53")
-        self.assertEqual(e["conditions"], ["[STATUS] == 401"])
 
     def test_the_portal_is_probed_from_the_internet_resolver(self):
         e = ENDPOINTS["authelia-public"]
@@ -235,19 +197,11 @@ class Gatus(unittest.TestCase):
 
     def test_production_is_probed_on_its_public_zone_name(self):
         for name in ("xstockstrat-ui-public", "mcp-oauth-metadata", "mcp-requires-auth"):
-            self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://xstockstrat.public.{V['domain']}/"), name)
-
-    def test_the_private_ingest_name_is_probed_on_443_only(self):
-        e = ENDPOINTS["webhooks-mcp-ingest-private"]  # was webhooks-ingest-private: a new history
-        self.assertEqual((e["group"], e["url"], e["interval"]), ("edge", f"https://webhooks.{V['private_zone']}/healthz", "1m"))
-        self.assertEqual(e["conditions"], ["[STATUS] == 200"])
-        self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
-        self.assertFalse({"webhooks-ingest-private", "webhooks-ingest-staging-private"} & set(ENDPOINTS))
+            self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://{V['public_app_hostname']}/"), name)
 
     def test_staging_is_probed_once_per_check_on_its_public_zone_name(self):
-        self.assertNotIn("xstockstrat-staging-portal-ui-public", ENDPOINTS)
         for name in ("xstockstrat-staging-ui-public", "staging-mcp-oauth-metadata", "staging-mcp-requires-auth"):
-            self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://xstockstrat-staging.public.{V['domain']}/"), name)
+            self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://{V['staging_public_hostname']}/"), name)
 
     def test_every_polled_endpoint_alerts_through_ntfy(self):
         for name, e in ENDPOINTS.items():
@@ -255,15 +209,16 @@ class Gatus(unittest.TestCase):
 
     def test_probed_ports_are_ones_the_edge_may_reach_on_both_tags(self):
         policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(instance.policy_file())],
-                                           capture_output=True, text=True, check=True).stdout)
+                                           capture_output=True, text=True, check=True, env=child_env()).stdout)
         accepted = {a for t in policy["tests"] if t["src"] == "tag:edge" for a in t["accept"]}
-        for tag in ("tag:xstockstrat", "tag:xstockstrat-staging"):
+        for tag in (f"tag:{V[h].split('.')[0]}" for h in ("app_tailnet_host", "staging_tailnet_host")):  # hostname = tag name
             for port in (V["app_ui_port"], V["app_agent_port"]):
                 self.assertIn(f"{tag}:{port}", accepted)
 
     def test_the_pgbackrest_heartbeat_waits_longer_than_a_daily_backup(self):
         self.assertEqual(EXTERNAL["pgbackrest-backup"]["group"], "edge")
-        self.assertEqual(EXTERNAL["pgbackrest-backup"]["heartbeat"]["interval"], "26h")
+        self.assertEqual(EXTERNAL["pgbackrest-backup"]["heartbeat"]["interval"], V["heartbeat_pgbackrest_interval"])
+        self.assertGreater(int(V["heartbeat_pgbackrest_interval"].rstrip("h")), 24)
         self.assertEqual(EXTERNAL["pgbackrest-backup"]["token"], "${HEARTBEAT_PGBACKREST_TOKEN}")
 
     def test_heartbeats_are_unchanged(self):
