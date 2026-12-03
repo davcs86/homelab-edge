@@ -24,8 +24,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The fixture registry's tenants render beside the real registry's.
-python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json" --beside-real "$repo_root/scripts/tenant-fixtures/registry.yml"
+# The example instance's tenants render beside the real registry's.
+python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json" --beside-real
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
   -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile" \
   -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \

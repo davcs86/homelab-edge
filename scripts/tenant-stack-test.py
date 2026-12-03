@@ -28,9 +28,9 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ROOT / "scripts/tenant-fixtures"
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import tenant_model  # noqa: E402
 from child_env import child_env  # noqa: E402
 
@@ -44,6 +44,7 @@ def _load(name, path):
 
 snapshot = _load("tenant_snapshot", "scripts/tenant-snapshot.py")
 mt = _load("tenant_manifest_test", "scripts/tenant-manifest-test.py")
+FIXTURES = mt.FIXTURES  # the example instance's tenants beside ok-ldap, as one model root
 
 REQUIRE = os.environ.get("TENANT_STACK_TEST_REQUIRE_DOCKER") == "1"
 PLATFORM = mt.PLATFORM
@@ -90,7 +91,7 @@ def remove_tree(path):
 def standin_fixtures(dest: Path, broken=(), registry_edit=None):
     """A copy of the fixtures whose images are the stand-in; tenants in `broken` get a digest that does not exist."""
     shutil.copytree(FIXTURES, dest, dirs_exist_ok=True)
-    v = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
+    v = {**PLATFORM, **tenant_test_vars.registry_vars(tenant_test_vars.FIXTURE_REGISTRY)}
     for entry in v["edge_tenants"]:
         path = dest / entry["manifest"]
         manifest = yaml.safe_load(path.read_text())
@@ -874,7 +875,7 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         shutil.copytree(FIXTURES, d / "fixtures")
-        path = d / "fixtures/ok/manifest.yml"
+        path = instance.tenants_dir(d / "fixtures") / "ok" / "manifest.yml"
         manifest = yaml.safe_load(path.read_text())
         manifest["services"]["api"]["env"]["JINJA"] = JINJA
         path.write_text(yaml.safe_dump(manifest, sort_keys=False))

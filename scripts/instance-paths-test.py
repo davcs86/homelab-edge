@@ -46,6 +46,7 @@ FORBIDDEN = {
 # Markdown is prose; only its commands are checked: fenced code blocks, and inline code that starts with a command.
 COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|test|awk|grep|cat)\b")
 HISTORY = ("docs/superpowers/", "context-scrubber-findings.md", "docs/context-constitution-findings.md")
+INSTANCES = (instance.DEFAULT, "examples/instance")  # the owner's and the example the platform's tests run on
 RESOLVERS = {"scripts/instance.py", "scripts/instance.sh", "playbooks/group_vars/all/instance.yml", "ansible.cfg",
              "scripts/instance-paths-test.py"}
 # Shell variable -> resolver function; the Ansible variables are the subset a playbook or role reads.
@@ -135,7 +136,7 @@ class Paths(unittest.TestCase):
     def test_no_path_into_the_instance_outside_the_resolver(self):
         offenders = []
         for rel in tracked_files():
-            if rel in RESOLVERS or rel.startswith(("instance/", "examples/", "docs/")) or rel.endswith(".md"):
+            if rel in RESOLVERS or rel.startswith((*(f"{d}/" for d in INSTANCES), "scripts/tenant-fixtures/", "docs/")) or rel.endswith(".md"):
                 continue
             path = ROOT / rel
             if path.is_file() and not path.is_symlink():
@@ -145,7 +146,7 @@ class Paths(unittest.TestCase):
     def test_only_the_registry_defines_edge_tenants_and_edge_links(self):
         """The registry reaches the plays through include_vars, which outranks inventory, role and play vars: any other
         definition would be silently overridden, or override it from -e. The fixture registry feeds the model in Python only."""
-        allowed = {str(instance.registry_file().relative_to(ROOT)), "scripts/instance-paths-test.py"}
+        allowed = {str(instance.registry_file(ROOT / d).relative_to(ROOT)) for d in INSTANCES} | {"scripts/instance-paths-test.py"}
         offenders = []
         for rel in tracked_files():
             if rel in allowed or rel.startswith(("scripts/tenant-fixtures/", "schemas/", "docs/")) or rel.endswith(".md"):

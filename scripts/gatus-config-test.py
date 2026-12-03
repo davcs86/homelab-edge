@@ -50,7 +50,8 @@ class Gatus(unittest.TestCase):
         cfg = yaml.safe_load(text)
         got = {e["name"]: e for e in cfg["endpoints"]}
         self.assertEqual(set(got) - set(ENDPOINTS), {"ok-ui-public", "ok-api-public", "ok-mcp-portal-requires-auth",
-                                                     "ok-mcp-ingest-private", "ok-files-backlog", "ok-files-smtp"})
+                                                     "ok-mcp-ingest-private", "ok-files-backlog", "ok-files-api-private",
+                                                     "ok-files-smtp"})
         real = {p["name"] for p in V["edge_tenant_model"]["probes"]}  # the fixture registry replaces the real one
         self.assertEqual({k: v for k, v in got.items() if k in ENDPOINTS}, {k: v for k, v in ENDPOINTS.items() if k not in real})
         self.assertEqual(cfg["external-endpoints"], CONFIG["external-endpoints"])

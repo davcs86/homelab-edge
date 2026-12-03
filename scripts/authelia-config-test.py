@@ -779,7 +779,7 @@ class TenantModel(unittest.TestCase):
                                                     "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
                                                     "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
         core_lifespans = {k: v for k, v in OIDC["lifespans"]["custom"].items() if k not in V["edge_tenant_model"]["lifespans"]}
-        self.assertEqual(oidc["lifespans"]["custom"], {**core_lifespans, "ok-mcp-claude": {"access_token": "5m"}})
+        self.assertEqual(oidc["lifespans"]["custom"], {**core_lifespans, "ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}})
         core_policies = {k: v for k, v in OIDC["authorization_policies"].items() if k not in V["edge_tenant_model"]["sso_groups"]}
         self.assertEqual(oidc["authorization_policies"], {**core_policies, **{
             g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})

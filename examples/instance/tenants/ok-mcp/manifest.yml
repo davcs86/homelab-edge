@@ -16,7 +16,7 @@ routes:
       - {name: mcp}
   ingest: {service: app, port: 9101, staging_vm: allow, body_limit: 262144}
 oidc:
-  - {client: mcp, name: claude, route: mcp, scopes: [ok-mcp, offline_access], access_token: 5m}
+  - {client: mcp, name: claude, route: mcp, scopes: [ok-mcp, offline_access], access_token: 5m, refresh_token: 720h}
   - {client: mcp, name: claude-roles, route: mcp, scopes: [ok-mcp, offline_access], groups: true}
 services:
   app:

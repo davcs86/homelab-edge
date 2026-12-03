@@ -123,8 +123,9 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    `images` (`<key>: {pin: <variable>, repository: <registry host>/<path>}`, the manifest's repository without tag or
    digest), a `subnet`: a `/28` inside `172.16.200.0/22` that no tenant or `edge_links` entry holds, and per route a
    `zone` (`public` or `private`), a `label` (or the manifest's `default_label`) and a `host_port` (1024 or above, not
-   bound by the core). CI also builds the test fixtures beside the real registry, so the subnet and port must be free in
-   `instance/tenants/registry.yml`, `scripts/tenant-fixtures/registry.yml` and `scripts/tenant-fixtures/registry-ldap.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
+   bound by the core). CI also builds the example instance's tenants beside the real registry, so the subnet and port must
+   be free in `instance/tenants/registry.yml`, `examples/instance/tenants/registry.yml` and
+   `scripts/tenant-fixtures/registry-ldap.yml`. Optional: `settings`, `adopt_volumes`, `secret_keys`,
    `extra_secrets`.
    `source` and each `repository` render nothing; `python3 scripts/tenant_model.py bump-matrix` lists them as the matrix
    of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither

@@ -513,7 +513,7 @@ class SmtpTls(unittest.TestCase):
 FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()),
                                             tenant_test_vars.FIXTURE_REGISTRY)["edge_tenant_model"]
 FIXTURE_TLS = [f"ok_files_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS]
-FIXTURE_GENERATED = ["ok_internal_api_token", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]
+FIXTURE_GENERATED = ["ok_internal_api_token", "ok_vapid_private_key", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]
 
 
 class TenantSecrets(unittest.TestCase):

@@ -27,7 +27,7 @@ import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = Path(__file__).resolve().parent / "tenant-fixtures"
+FIXTURES = tenant_test_vars.fixture_tree()  # the example instance's tenants beside ok-ldap, as one model root
 PLATFORM = {
     "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170,
     "public_zone": "public.example.com",
@@ -43,14 +43,15 @@ PLATFORM = {
     "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
                   "mcp": {"events": 120, "window": "1m"}, "general": {"events": 3000, "window": "1m"}},
 }
-VARS = {**PLATFORM, **yaml.safe_load((FIXTURES / "registry.yml").read_text())}
-_LDAP = yaml.safe_load((FIXTURES / "registry-ldap.yml").read_text())
+VARS = {**PLATFORM, **tenant_test_vars.registry_vars(tenant_test_vars.FIXTURE_REGISTRY)}
+_LDAP = tenant_test_vars.registry_vars(tenant_test_vars.LDAP_FIXTURE_REGISTRY)
 # The fixtures plus the LDAP tenant ok-ldap and its directory link (scripts/tenant-fixtures/registry-ldap.yml).
 LDAP_VARS = {**VARS, **_LDAP, **{k: VARS[k] + _LDAP[k] for k in ("edge_tenants", "edge_links")}}
 M = None  # built in FixtureModel.setUpClass, so a build failure fails tests, not the import
 PEM = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
 SECRETS = {
     "ok_admin_login": "owner.name", "ok_internal_api_token": "t" * 40, "authelia_client_secret_ok": "c" * 40,
+    "ok_vapid_private_key": "v" * 43,
     "ok_files_app_key_a": "key-a", "ok_files_senders": {"a": {"senders": ["A <a@example.com>", "it's \\ me"]}},
     **{f"ok_files_smtp_tls_{n}_{k}": PEM for n in ("ca", "server") for k in ("crt", "key")},
 }
@@ -69,7 +70,7 @@ def build_with(tenant_name="ok", service_extra=None, manifest_edit=None, registr
     d = Path(tempfile.mkdtemp())
     try:
         shutil.copytree(FIXTURES, d, dirs_exist_ok=True)
-        path = d / tenant_name / "manifest.yml"
+        path = instance.tenants_dir(d) / tenant_name / "manifest.yml"
         manifest = yaml.safe_load(path.read_text())
         if service_extra:
             next(iter(manifest["services"].values())).update(service_extra)
@@ -150,7 +151,7 @@ class Model(FixtureModel):
                                                     "audience": "https://ok-mcp.public.example.com/mcp", "groups": True,
                                                     "scopes": ["ok-mcp", "offline_access"]})
         self.assertEqual(M["sso_groups"], ["ok", "ok-mcp"])
-        self.assertEqual(M["lifespans"], {"ok-mcp-claude": {"access_token": "5m"}})
+        self.assertEqual(M["lifespans"], {"ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}})
 
     def test_secret_key_defaults_and_overrides(self):
         self.assertEqual(tenant("ok")["secret_keys"]["internal_api_token"], "ok_internal_api_token")
@@ -208,7 +209,7 @@ class Model(FixtureModel):
     def test_the_manifest_schema_stands_alone(self):  # tenant repositories vendor this one file
         schema = json.loads((ROOT / "schemas/tenant-manifest.schema.json").read_text())
         validator = Draft202012Validator(schema)  # stock validator, no registry of other schemas
-        for path in sorted(instance.tenants_dir().glob("*/manifest.yml")) + sorted(FIXTURES.glob("*/manifest.yml")):
+        for path in sorted(instance.tenants_dir().glob("*/manifest.yml")) + sorted(instance.tenants_dir(FIXTURES).glob("*/manifest.yml")):
             with self.subTest(str(path)):
                 self.assertEqual([e.message for e in validator.iter_errors(yaml.safe_load(path.read_text()))], [])
 
@@ -1087,7 +1088,8 @@ class Render(FixtureModel):
     def test_env_values(self):
         env = render_with()["env"]
         self.assertEqual(env["ok-api"], {"ADMIN_USERNAME": "owner.name", "INTERNAL_API_TOKEN": "t" * 40,
-                                         "PUBLIC_ORIGIN": "https://ok.public.example.com", "NPI_SEARCH": "1"})
+                                         "PUBLIC_ORIGIN": "https://ok.public.example.com", "NPI_SEARCH": "1", "AUTH_MODE": "oidc",
+                                         "VAPID_PRIVATE_KEY": "v" * 43})
         self.assertEqual(env["ok-ui"]["API_BASE_URL"], "http://ok-api:9210")
         self.assertEqual(env["ok-ui"]["OIDC_ISSUER"], "https://auth.public.example.com")
         self.assertEqual((env["ok-ui"]["OIDC_CLIENT_ID"], env["ok-ui"]["OIDC_CLIENT_SECRET"]), ("ok", "c" * 40))
@@ -1435,7 +1437,7 @@ class Commsgun(RealModel):
         """Equal as parsed JSON to what commsgun-config.json.j2 rendered on main for these secrets (key order and spacing
         carry no meaning: commsgun parses the value)."""
         config = tenant_model.render(self.t, self.fixture_values(), self.v)["env"]["commsgun-api"]["COMMSGUN_CONFIG"]
-        self.assertEqual(json.loads(config), json.loads((FIXTURES / "commsgun-config.json").read_text()))
+        self.assertEqual(json.loads(config), json.loads((tenant_test_vars.FIXTURES_DIR / "commsgun-config.json").read_text()))
         self.assertEqual((len(config.splitlines()), "'" in config), (1, False))  # one single-quoted env line
         self.assertEqual(json.loads(config)["apps"][2]["channels"]["email"]["senders"], [self.TRICKY, self.BACKSLASH])
         self.assertEqual([list(a) for a in json.loads(config)["apps"]],
@@ -1749,7 +1751,7 @@ class ModelHelperCli(unittest.TestCase):
         try:
             out = d / "model.json"
             r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out),
-                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True, env=child_env())
+                                str(tenant_test_vars.FIXTURE_REGISTRY)], capture_output=True, text=True, env=child_env())
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             self.assertIn("tenants", json.loads(out.read_text())["edge_tenant_model"])
             self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
@@ -1762,7 +1764,7 @@ class ModelHelperCli(unittest.TestCase):
         try:
             out = d / "model.json"
             r = subprocess.run([sys.executable, str(root / "scripts/tenant_test_vars.py"), "--out", str(out), "--beside-real",
-                                str(root / "scripts/tenant-fixtures/registry.yml")], capture_output=True, text=True, env=child_env())
+                                str(tenant_test_vars.FIXTURE_REGISTRY)], capture_output=True, text=True, env=child_env())
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
             m = json.loads(out.read_text())["edge_tenant_model"]
             real = tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())
