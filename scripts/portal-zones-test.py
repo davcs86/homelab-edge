@@ -10,6 +10,8 @@ import yaml
 import instance
 import tenant_test_vars
 
+tenant_test_vars.require_example()
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -28,7 +30,6 @@ def load_vars():
 
 
 V = tenant_test_vars.with_model(load_vars())
-FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 
 
 def render(path, vars=None):
@@ -45,40 +46,31 @@ class PortalZones(unittest.TestCase):
     def test_zone_and_tenant_names(self):
         d = V["domain"]
         self.assertEqual((V["public_zone"], V["private_zone"]), (f"public.{d}", f"private.{d}"))
-        self.assertNotIn("commsgun_ui_private_hostname", V)  # SSO P5: the dashboard left *.private (EDGE-07 undone)
-        self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "commsgun"],
-                         [f"commsgun.public.{d}", f"comms.private.{d}"])
-        self.assertNotIn("happybabytracker_ui_private_hostname", V)  # SSO P6: the UI left *.private (EDGE-07 undone)
-        self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "happybabytracker"],
-                         [f"happybaby.public.{d}"])
+        routes = {t: [r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == t] for t in ("ok", "ok-mcp", "ok-files")}
+        self.assertEqual(routes, {"ok": [f"ok.public.{d}"], "ok-mcp": [f"ok-mcp.public.{d}", f"hooks.private.{d}"],
+                                  "ok-files": [f"files.private.{d}"]})
         self.assertEqual(V["lldap_ui_private_hostname"], f"lldap.private.{d}")
         self.assertEqual(V["authelia_public_hostname"], f"auth.public.{d}")
         self.assertEqual(V["status_private_hostname"], f"status.private.{d}")
         self.assertEqual(V["ntfy_private_hostname"], f"ntfy.private.{d}")
-        self.assertEqual([r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "webhooks-mcp"],
-                         [f"webhooks-mcp.public.{d}", f"webhooks.private.{d}"])
-        self.assertEqual(V["staging_public_hostname"], f"xstockstrat-staging.public.{d}")
-        self.assertEqual(V["public_app_hostname"], f"xstockstrat.public.{d}")
+        self.assertEqual(V["staging_public_hostname"], f"app-staging.public.{d}")
+        self.assertEqual(V["public_app_hostname"], f"app.public.{d}")
 
     def test_staging_lives_under_the_public_zone_with_one_view_for_everyone(self):
         sites = {s["name"]: s for s in resolved_sites()}
-        app = sites["xstockstrat-staging-portal"]
+        app = sites["app-staging-portal"]
         self.assertEqual((app["kind"], app["zone"], app["hostname"]), ("app", "public", V["staging_public_hostname"]))
         self.assertIs(app["ui_public"], True)
         # No exemption for the staging VM and no tailnet bypass: the template drops the bypass for every zone entry.
         self.assertNotIn("isolate_staging_vm", app)
-        self.assertEqual([s["name"] for s in V["edge_sites"] if s.get("zone")], ["xstockstrat-portal", "xstockstrat-staging-portal"])
+        self.assertEqual([s["name"] for s in V["edge_sites"] if s.get("zone")], ["app-portal", "app-staging-portal"])
 
     def test_production_mimics_staging_under_the_public_zone(self):
         sites = {s["name"]: s for s in resolved_sites()}
-        prod, staging = sites["xstockstrat-portal"], sites["xstockstrat-staging-portal"]
+        prod, staging = sites["app-portal"], sites["app-staging-portal"]
         self.assertEqual((prod["hostname"], prod["upstream"]), (V["public_app_hostname"], V["app_tailnet_host"]))
         self.assertEqual({k: prod[k] for k in prod if k not in ("name", "hostname", "upstream")},
                          {k: staging[k] for k in staging if k not in ("name", "hostname", "upstream")})
-        # Production's former name was never used, so nothing is served for it: no redirect, no certificate.
-        self.assertNotIn("xstockstrat", sites)
-        self.assertNotIn("app_legacy_hostname", V)
-        self.assertNotIn(f"xstockstrat.{V['domain']}", [s["hostname"] for s in sites.values()])
 
     def test_no_app_site_has_a_tailnet_bypass(self):
         template = (ROOT / "roles/stack/templates/Caddyfile.j2").read_text()
@@ -86,22 +78,17 @@ class PortalZones(unittest.TestCase):
         self.assertNotIn("@tailnet remote_ip", template)
         self.assertNotIn("isolate_staging_vm", template)
 
-    def test_the_webhooks_mcp_is_served_only_under_the_public_zone(self):
-        self.assertFalse([s for s in resolved_sites() if s["name"].startswith("webhooks-mcp")])
-        self.assertNotIn("webhooks_mcp_hostname", V)
-        mcp = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "webhooks-mcp" and r["name"] == "mcp")
-        self.assertEqual((mcp["kind"], mcp["zone"], mcp["hostname"], mcp["path"]), ("mcp", "public", f"webhooks-mcp.{V['public_zone']}", "/mcp"))
+    def test_a_tenant_mcp_route_is_served_only_under_the_public_zone(self):
+        self.assertFalse([s for s in resolved_sites() if s["name"].startswith("ok-mcp")])
+        mcp = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "ok-mcp" and r["name"] == "mcp")
+        self.assertEqual((mcp["kind"], mcp["zone"], mcp["hostname"], mcp["path"]), ("mcp", "public", f"ok-mcp.{V['public_zone']}", "/mcp"))
 
     def test_every_public_site_is_served_under_the_public_wildcard(self):
         self.assertEqual([s["name"] for s in V["edge_sites"] if s.get("zone") != "public"], [])
         template = (ROOT / "roles/stack/templates/Caddyfile.j2").read_text()
         self.assertNotIn("site.zone is not defined", template)
 
-    def test_the_apps_former_names_are_not_served(self):
-        hostnames = [s["hostname"] for s in resolved_sites()]
-        for old in ("xstockstrat", "xstockstrat-staging"):
-            self.assertNotIn(f"{old}.{V['domain']}", hostnames)
-        self.assertNotIn("staging_legacy_hostname", V)
+    def test_app_sites_are_apps_and_nothing_redirects(self):
         self.assertEqual({s["kind"] for s in V["edge_sites"]}, {"app"})
         self.assertNotIn("redirect", (ROOT / "roles/stack/templates/Caddyfile.j2").read_text().replace("Referer and redirects", ""))
 
@@ -134,26 +121,14 @@ class PortalZones(unittest.TestCase):
 
     def test_private_name_gets_a_record_and_a_certificate_probe(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
-        self.assertNotIn("commsgun", names)
-        self.assertNotIn("happybabytracker_ui", names)
         self.assertIn("lldap_ui_private_hostname", names)
         self.assertIn("status_private_hostname", names)
         self.assertIn("ntfy_private_hostname", names)
         self.assertIn("edge_tenant_model.private_names", names)
-        self.assertIn(f"webhooks.{V['private_zone']}", V["edge_tenant_model"]["private_names"])
-        self.assertIn(f"comms.{V['private_zone']}", V["edge_tenant_model"]["private_names"])
-        self.assertNotIn(f"commsgun.{V['public_zone']}", V["edge_tenant_model"]["private_names"])  # *.public: no record
+        self.assertEqual(sorted(V["edge_tenant_model"]["private_names"]), [f"files.{V['private_zone']}", f"hooks.{V['private_zone']}"])
+        self.assertNotIn(f"ok.{V['public_zone']}", V["edge_tenant_model"]["private_names"])  # *.public: no record
         check = re.search(r"_cert_check: >-\n(.*?)\n  block:", (ROOT / "roles/stack/tasks/main.yml").read_text(), re.S).group(1)
         self.assertIn("status_private_hostname", check)  # one SNI under the *.private wildcard
-        self.assertNotIn("commsgun_ui", check)
-
-    def test_no_role_or_playbook_names_an_old_private_ui_variable(self):
-        for d in (ROOT / "roles", ROOT / "playbooks", instance.inventory_dir(), ROOT / ".github"):
-            for f in d.rglob("*"):
-                if f.is_file() and f.suffix in (".yml", ".yaml", ".j2", ".sh", ".py"):
-                    text = f.read_text(errors="ignore")
-                    self.assertNotIn("commsgun_ui_private_hostname", text, f)
-                    self.assertNotIn("happybabytracker_ui_private_hostname", text, f)
 
 
 def site_block(text, header):
@@ -174,50 +149,46 @@ def handle(block, host):
 
 
 class TenantRoutes(unittest.TestCase):
-    """Routes from the tenant model, rendered with the fixture registry beside the hand-wired tenants."""
+    """Routes from the tenant model: the example instance's fixture tenants."""
 
     @classmethod
     def setUpClass(cls):
-        text = render("roles/stack/templates/Caddyfile.j2", {**FV, "edge_sites": resolved_sites()})
-        cls.public = site_block(text, f"*.{FV['public_zone']}")
-        cls.private = site_block(text, f"*.{FV['private_zone']}")
-        real = render("roles/stack/templates/Caddyfile.j2", {**V, "edge_sites": resolved_sites()})
-        cls.real_public = site_block(real, f"*.{V['public_zone']}")
-        cls.real_private = site_block(real, f"*.{V['private_zone']}")
-
-    def same(self, got, hand, *pairs):
-        for old, new in pairs:
-            hand = [ln.replace(old, new) for ln in hand]
-        self.assertEqual(got, hand)
+        text = render("roles/stack/templates/Caddyfile.j2", {**V, "edge_sites": resolved_sites()})
+        cls.public = site_block(text, f"*.{V['public_zone']}")
+        cls.private = site_block(text, f"*.{V['private_zone']}")
 
     def test_fixture_route_renders_a_handle(self):
-        pz, vz = FV["public_zone"], FV["private_zone"]
+        pz, vz = V["public_zone"], V["private_zone"]
+        strip_cookie = 'header_up Cookie "^(\\s*authelia_session=[^;]*(;\\s*|$))+|;\\s*authelia_session=[^;]*" ""'
+        def zone(name, window, events, match=()):
+            return [f"zone {name} {{", *match, "key {remote_host}", f"window {window}", f"events {events}", "ipv6_prefix 64", "}"]
+        login = ("match {", "method POST", "path /login /account", "}")
         _, ui = handle(self.public, f"ok.{pz}")
-        self.same(ui, handle(self.real_public, f"commsgun.{pz}")[1], ("commsgun_", "ok_"), (":9202", ":9312"))
+        self.assertEqual(ui, ["import deny_staging_vm", "rate_limit {", *zone("ok_general", "1m", 3000),
+                              *zone("ok_login", "1m", 5, login), *zone("ok_login_hourly", "1h", 30, login), "}",
+                              "reverse_proxy 127.0.0.1:9312 {", strip_cookie, "}"])
         _, mcp = handle(self.public, f"ok-mcp.{pz}")
-        self.same(mcp, handle(self.real_public, f"webhooks-mcp.{pz}")[1], ("webhooks-mcp_mcp", "ok-mcp_mcp"), (":9100", ":9300"))
+        self.assertEqual(mcp, ["import deny_staging_vm", "@mcp path /mcp /.well-known/oauth-protected-resource/mcp", "handle @mcp {",
+                               "rate_limit {", *zone("ok-mcp_mcp", "1m", 120), "}", "request_body {", "max_size 1MB", "}",
+                               "reverse_proxy 127.0.0.1:9300 {", strip_cookie, "flush_interval -1", "}", "}",
+                               "handle {", 'respond "Not Found" 404', "}"])
         deny = self.private.index("\timport deny_staging_vm")
         at, hooks = handle(self.private, f"hooks.{vz}")
         self.assertLess(at, deny)  # staging_vm: allow
-        real_at, real_hooks = handle(self.real_private, f"webhooks.{vz}")
-        self.assertLess(real_at, self.real_private.index("\timport deny_staging_vm"))
-        self.same(hooks, real_hooks, (":9101", ":9301"))
+        self.assertEqual(hooks, ["request_body {", "max_size 262144", "}", "reverse_proxy 127.0.0.1:9301"])
         at, files = handle(self.private, f"files.{vz}")
         self.assertGreater(at, deny)
-        real_at, real_files = handle(self.real_private, f"comms.{vz}")
-        self.assertGreater(real_at, self.real_private.index("\timport deny_staging_vm"))
-        self.same(files, real_files, (":9200", ":9302"))
+        self.assertEqual(files, ["request_body {", "max_size 262144", "}", "reverse_proxy 127.0.0.1:9302"])
         for lines in (ui, mcp, hooks, files):  # EDGE-02
             self.assertFalse([ln for ln in lines if "trusted_proxies" in ln or "X-Forwarded" in ln])
-        real_routes = sum(1 for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public")  # replaced by the fixtures
-        self.assertEqual(sum(1 for ln in self.public if " host " in ln), sum(1 for ln in site_block(
-            render("roles/stack/templates/Caddyfile.j2"), f"*.{V['public_zone']}") if " host " in ln) - real_routes + 2)
+        sites = sum(1 for s in V["edge_sites"] if s.get("zone") == "public")
+        tenants = sum(1 for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public")
+        self.assertEqual(sum(1 for ln in self.public if " host " in ln), sites + tenants + 1)  # + the portal
 
-    def test_the_webhooks_mcp_metadata_path_is_derived_from_its_route_path(self):  # RFC 9728, contract C1
-        route = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "webhooks-mcp" and r["name"] == "mcp")
+    def test_an_mcp_metadata_path_is_derived_from_its_route_path(self):  # RFC 9728
+        route = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "ok-mcp" and r["name"] == "mcp")
         self.assertEqual(route["path"], "/mcp")
-        lines = handle(self.real_public, f"webhooks-mcp.{V['public_zone']}")[1]
-        self.assertIn("@mcp path /mcp /.well-known/oauth-protected-resource/mcp", lines)
+        lines = handle(self.public, f"ok-mcp.{V['public_zone']}")[1]
         self.assertEqual([ln for ln in lines if "oauth-protected-resource" in ln],
                          ["@mcp path /mcp /.well-known/oauth-protected-resource/mcp"])
 
@@ -236,22 +207,15 @@ class TenantRoutes(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
         check = next(t for t in tasks if "_cert_check" in (t.get("vars") or {}))["vars"]["_cert_check"]
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-        real, fixture = (env.from_string(check).render(**v, playbook_dir="/p").split()[1:] for v in (V, FV))
-        tenant_names = [r["hostname"] for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public"]
-        core = real[:len(real) - len(tenant_names)]
-        self.assertEqual(real, core + tenant_names)
-        self.assertEqual(fixture, core + [f"ok.{FV['public_zone']}", f"ok-mcp.{FV['public_zone']}"])
-        self.assertEqual(core[-1], V["status_private_hostname"])
+        names = env.from_string(check).render(**V, playbook_dir="/p").split()[1:]
+        self.assertEqual(names[-3:], [V["status_private_hostname"], f"ok.{V['public_zone']}", f"ok-mcp.{V['public_zone']}"])
 
     def test_fixture_private_names_get_a_record(self):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
         expr = names.strip().removeprefix("{{").removesuffix("}}")
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-        real, fixture = env.compile_expression(expr)(**V), env.compile_expression(expr)(**FV)
-        tenant_names = V["edge_tenant_model"]["private_names"]  # replaced by the fixtures
-        core = real[:len(real) - len(tenant_names)]
-        self.assertEqual(real, core + tenant_names)
-        self.assertEqual(fixture, core + [f"hooks.{FV['private_zone']}", f"files.{FV['private_zone']}"])
+        names = env.compile_expression(expr)(**V)
+        self.assertEqual(names[-2:], [f"hooks.{V['private_zone']}", f"files.{V['private_zone']}"])
 
 
 # Service names under the machine zone. Empty since the *.ts services were retired; it must stay empty.

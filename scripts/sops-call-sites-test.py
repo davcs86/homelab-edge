@@ -16,7 +16,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
+
+tenant_test_vars.require_example()
 
 REQUIRE = os.environ.get("SOPS_CALL_SITES_TEST_REQUIRE")
 READY = all(shutil.which(c) for c in ("sops", "ssh-keygen", "ansible-playbook"))

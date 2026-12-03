@@ -23,11 +23,12 @@ import secret_keys  # noqa: E402
 import tenant_test_vars  # noqa: E402
 from child_env import child_env  # noqa: E402
 
+tenant_test_vars.require_example()
+
 TEMPLATE = ROOT / "roles/stack/templates/authelia-config.yml.j2"
 ENV_NAMES = ["EDGE_SESSION_SECRET", "EDGE_STORAGE_ENCRYPTION_KEY", "EDGE_RESET_PASSWORD_JWT_SECRET", "EDGE_OIDC_HMAC_SECRET",
              "EDGE_LDAP_BIND_PASSWORD", "EDGE_SMTP_PASSWORD"]
 SENDER = "Authelia <auth@example.com>"
-SMTP_FAKE = {"commsgun_senders": {"authelia": {"senders": [SENDER], "default_sender": SENDER}}}
 JWKS_TEMPLATE = '{{ env "EDGE_OIDC_JWKS_KEY_B64" | b64dec | mindent 10 "|" | msquote }}'
 CLAUDE_CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]
 
@@ -87,8 +88,10 @@ def with_secrets(vars, s):
 
 
 LAZY_KEYS = {k for k, v in load_raw().items() if "edge_secrets" in json.dumps(v)}  # load_vars leaves them to with_secrets
+# The sender map sso_smtp reads (`{{ edge_secrets.<key>.<app>.default_sender }}`), holding one fake sender.
+_SENDER_AT = re.fullmatch(r"\{\{\s*edge_secrets\.(\w+)\.([\w-]+)\.default_sender\s*\}\}", load_raw()["sso_smtp"]["sender"])
+SMTP_FAKE = {_SENDER_AT[1]: {_SENDER_AT[2]: {"senders": [SENDER], "default_sender": SENDER}}}
 V = tenant_test_vars.with_model(load_vars())
-FV = tenant_test_vars.with_model(load_vars(), tenant_test_vars.FIXTURE_REGISTRY)
 # trim_blocks as Ansible's template module; b64encode as Ansible's filter.
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
 ENV.filters["b64encode"] = lambda s: base64.b64encode(s.encode()).decode()
@@ -172,7 +175,7 @@ class Portal(unittest.TestCase):
 
     def test_ldap_logs_in_by_uid_only_and_only_sso_people(self):
         dn = V["lldap_base_dn"]
-        self.assertEqual(dn, "dc=natanddavehouse,dc=com")
+        self.assertEqual(dn, "dc=example,dc=com")
         self.assertEqual(C["authentication_backend"]["ldap"], {
             "implementation": "lldap", "address": "ldap://lldap:3890", "base_dn": dn,
             "users_filter": f"(&({{username_attribute}}={{input}})(objectClass=person)(memberOf=cn=sso_people,ou=groups,{dn}))",
@@ -183,26 +186,24 @@ class Portal(unittest.TestCase):
 
     def test_lifespans(self):
         self.assertEqual(OIDC["lifespans"], {"access_token": "1h", "refresh_token": "720h",
-                                             "custom": {"webhooks-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}}})
-        self.assertEqual({i: c["lifespan"] for i, c in CLIENTS.items() if "lifespan" in c}, {"webhooks-mcp-claude": "webhooks-mcp-claude"})
+                                             "custom": {"ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}}})
+        self.assertEqual({i: c["lifespan"] for i, c in CLIENTS.items() if "lifespan" in c}, {"ok-mcp-claude": "ok-mcp-claude"})
 
 
 class Clients(unittest.TestCase):
     def test_clients_match_the_spec_table(self):
         app, staging, zone = V["public_app_hostname"], V["staging_public_hostname"], V["public_zone"]
-        hooks = f"webhooks-mcp.{zone}"
-        rw = ["xstockstrat.read", "xstockstrat.write", "xstockstrat.admin", "xstockstrat.trade", "offline_access"]
-        web = {"xstockstrat-web": ("xstockstrat", f"https://{app}/api/auth/sso/callback"),
-               "xstockstrat-staging-web": ("xstockstrat-staging", f"https://{staging}/api/auth/sso/callback"),
-               "commsgun": ("commsgun", f"https://commsgun.{zone}/auth/callback"),
-               "happybabytracker": ("happybabytracker", f"https://happybaby.{zone}/auth/callback")}
-        mcp = {"xstockstrat-mcp-claude": ("xstockstrat", rw, f"https://{app}/agent"),
-               "xstockstrat-staging-mcp-claude": ("xstockstrat-staging", rw, f"https://{staging}/agent"),
-               "xstockstrat-mcp-claude-ro": ("xstockstrat", ["xstockstrat.read", "offline_access"], f"https://{app}/agent"),
-               "xstockstrat-staging-mcp-claude-ro": ("xstockstrat-staging", ["xstockstrat.read", "offline_access"], f"https://{staging}/agent"),
-               "webhooks-mcp-claude": ("webhooks-mcp", ["webhooks-mcp", "offline_access"], f"https://{hooks}/mcp")}
+        hooks = f"ok-mcp.{zone}"
+        rw = ["app.read", "app.write", "offline_access"]
+        web = {"app-web": ("app", f"https://{app}/api/auth/sso/callback"),
+               "app-staging-web": ("app-staging", f"https://{staging}/api/auth/sso/callback")}
+        mcp = {"app-mcp-claude": ("app", rw, f"https://{app}/agent"),
+               "app-staging-mcp-claude": ("app-staging", rw, f"https://{staging}/agent"),
+               "app-mcp-claude-ro": ("app", ["app.read", "offline_access"], f"https://{app}/agent"),
+               "app-staging-mcp-claude-ro": ("app-staging", ["app.read", "offline_access"], f"https://{staging}/agent"),
+               "ok-mcp-claude": ("ok-mcp", ["ok-mcp", "offline_access"], f"https://{hooks}/mcp")}
         self.assertEqual(list(CLIENTS), [c["client_id"] for c in OIDC["clients"]])  # no duplicate id
-        self.assertEqual(set(CLIENTS), set(web) | set(mcp))
+        self.assertEqual(set(CLIENTS), set(web) | set(mcp) | {"ok", "ok-mcp-claude-roles"})  # these two ask for groups: TenantModel
         self.assertEqual(len(CLIENTS), 9)
         common = {"consent_mode": "explicit", "require_pkce": True, "pkce_challenge_method": "S256"}
         hashes = fake_secrets()
@@ -213,24 +214,26 @@ class Clients(unittest.TestCase):
                                             "redirect_uris": [redirect], "scopes": ["openid", "profile", "email"],
                                             "grant_types": ["authorization_code"], "claims_policy": "web"}, cid)
         for cid, (group, scopes, audience) in mcp.items():
-            extra = {"lifespan": "webhooks-mcp-claude"} if cid == "webhooks-mcp-claude" else {}
+            extra = {"lifespan": "ok-mcp-claude"} if cid == "ok-mcp-claude" else {}
             self.assertEqual(CLIENTS[cid], {"client_id": cid, "authorization_policy": group, **common, "public": True,
                                             "token_endpoint_auth_method": "none", "redirect_uris": CLAUDE_CALLBACKS,
                                             "scopes": scopes, "audience": [audience], "requested_audience_mode": "implicit",
                                             "access_token_signed_response_alg": "RS256",
                                             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], **extra}, cid)
-        self.assertEqual(OIDC["claims_policies"], {"web": {"id_token": ["email", "preferred_username"]}})
+        self.assertEqual(OIDC["claims_policies"]["web"], {"id_token": ["email", "preferred_username"]})  # the groups ones: TenantModel
         self.assertNotIn("client_credentials", TEXT)
         self.assertFalse(re.search(r"localhost|127\.0\.0\.1|\[::1\]|http://", TEXT.split("clients:", 1)[1]))
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", "xstockstrat", "xstockstrat-staging", "happybabytracker", "webhooks-mcp", "commsgun"])
+        self.assertEqual(groups, ["sso_people", "app", "app-staging", "ok", "ok-mcp"])
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
         self.assertEqual({c["authorization_policy"] for c in CLIENTS.values()}, apps)
 
+    @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's core web clients until stage 3 Task 3; "
+                     "scripts/check-instance.sh runs this on the owner's instance")
     def test_the_client_keys_match_init_secrets(self):
         self.assertEqual(sorted(CLIENT_KEYS), sorted(f"{k}_pbkdf2" for k in init_secrets.OIDC_CLIENT_KEYS))
         self.assertEqual({c["id"] for c in V["authelia_oidc_clients"] if "key" in c},
@@ -260,29 +263,30 @@ class Secrets(unittest.TestCase):
         self.assertEqual(C["storage"]["encryption_key"], "ENV:EDGE_STORAGE_ENCRYPTION_KEY")
         self.assertEqual(OIDC["jwks"], [{"algorithm": "RS256", "key": "ENV:EDGE_OIDC_JWKS_KEY_B64"}])
 
-    def test_the_notifier_submits_to_commsgun_over_starttls(self):
-        [link] = V["edge_tenant_model"]["links"]  # the address and name commsgun's listener binds and presents
-        commsgun = next(t for t in V["edge_tenant_model"]["tenants"] if t["name"] == link["tenant"])
-        self.assertEqual((link["core_service"], link["tenant"]), ("authelia", "commsgun"))
+    def test_the_notifier_submits_to_the_linked_tenant_over_starttls(self):
+        [link] = V["edge_tenant_model"]["links"]  # the address and name the tenant's listener binds and presents
+        tenant = next(t for t in V["edge_tenant_model"]["tenants"] if t["name"] == link["tenant"])
+        self.assertEqual((link["core_service"], link["tenant"]), ("authelia", "ok-files"))
         self.assertEqual(C["notifier"], {"disable_startup_check": True, "smtp": {
             "address": f"submission://{link['address']}:9203", "username": "authelia",
             "password": "ENV:EDGE_SMTP_PASSWORD", "sender": SENDER,
-            "tls": {"server_name": commsgun["secrets"]["smtp_tls"]["server_name"], "minimum_version": "TLS1.2"}}})
+            "tls": {"server_name": tenant["secrets"]["smtp_tls"]["server_name"], "minimum_version": "TLS1.2"}}})
         self.assertNotIn("filesystem", C["notifier"])
 
     def test_notifier_reads_only_sso_smtp(self):
-        self.assertNotIn("commsgun", TEMPLATE.read_text().lower())
+        [link] = V["edge_tenant_model"]["links"]
+        self.assertNotIn(link["tenant"], TEMPLATE.read_text().lower())
         other = {**V, "sso_smtp": {**V["sso_smtp"], "address": "192.0.2.10", "port": 2525}}
         self.assertEqual(parse(render(vars=other))["notifier"]["smtp"]["address"], "submission://192.0.2.10:2525")
         for name, read in ((AUTHELIA_ENV_TASK, "{{ sso_smtp.password }}"), (CA_TASK, "{{ sso_smtp.ca_crt }}")):
             self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
         core = [p for p in sorted((ROOT / "roles/stack").rglob("*")) if p.is_file()]  # the CA is named after the link
-        self.assertEqual([str(p.relative_to(ROOT)) for p in core if "commsgun" in p.read_text().lower()], [])
+        self.assertEqual([str(p.relative_to(ROOT)) for p in core if link["tenant"] in p.read_text().lower()], [])
         self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
 
-    def test_the_sender_is_commsguns_default_sender_for_authelia(self):
+    def test_the_sender_is_the_one_sso_smtp_names(self):
         other = "Auth <other@example.com>"
-        text = render({**fake_secrets(), "commsgun_senders": {"authelia": {"senders": [other], "default_sender": other}}})
+        text = render({**fake_secrets(), "ok_files_senders": {"a": {"senders": [other], "default_sender": other}}})
         self.assertEqual(parse(text)["notifier"]["smtp"]["sender"], other)
 
     def test_the_ca_is_trusted_from_the_config_mount(self):
@@ -310,13 +314,13 @@ PINS = {"authelia_image": "authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1
         "lldap_image": "lldap/lldap:v0.6.3-alpine-rootless@sha256:ba2c50930ea998eefd5454aa678a7977448019248b1827da87d330df0b71c284"}
 
 
-SMTP_KEYS = ["commsgun_app_key_authelia", "commsgun_smtp_tls_ca_crt", "commsgun_senders"]
+SMTP_KEYS = ["ok_files_app_key_a", "ok_files_smtp_tls_ca_crt", "ok_files_senders"]
 
 
 def stack_secrets(**over):
     s = fake_secrets() | {k: f"fake-{k}-".ljust(64, "x") for k in PLAIN_KEYS} | {"authelia_oidc_jwks_key": FAKE_PEM}
-    s |= SMTP_FAKE | {"commsgun_app_key_authelia": "fake-commsgun_app_key_authelia-".ljust(48, "x"),
-                      "commsgun_smtp_tls_ca_crt": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}
+    s |= SMTP_FAKE | {"ok_files_app_key_a": "fake-ok_files_app_key_a-".ljust(48, "x"),
+                      "ok_files_smtp_tls_ca_crt": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}
     s |= over
     return {k: v for k, v in s.items() if v is not None}
 
@@ -381,7 +385,7 @@ class Stack(unittest.TestCase):
             svc = S[name]
             self.assertEqual({k: svc[k] for k in hardening}, hardening, name)
             self.assertEqual((svc["user"], svc["read_only"], svc["mem_limit"]), ("10001:10001", True, "128m"), name)
-            nets = ["authelia", "authelia-smtp"] if name == "authelia" else ["authelia"]  # authelia-smtp: its notifier's path to commsgun
+            nets = ["authelia", "core-smtp"] if name == "authelia" else ["authelia"]  # core-smtp: its notifier's path to the tenant
             self.assertEqual((svc["image"], svc["env_file"], svc["networks"]), (image, [env_file], nets), name)
             self.assertIn(volume, svc["volumes"], name)
             self.assertNotIn("environment", svc, name)
@@ -458,21 +462,21 @@ class StackAssertions(unittest.TestCase):
 
     def test_the_smtp_ca_must_be_a_pem_and_the_sender_fit_its_line(self):
         for bad in (None, 7, "", "not a pem"):
-            self.assertEqual(first_failure(stack_secrets(commsgun_smtp_tls_ca_crt=bad)),
+            self.assertEqual(first_failure(stack_secrets(ok_files_smtp_tls_ca_crt=bad)),
                              "sso_smtp.ca_crt is missing or not a PEM certificate", repr(bad))
         sender_msg = "sso_smtp.sender is missing or holds a quote, backslash or line break"
         for bad in ("A'uth <a@example.com>", "Auth\\ <a@example.com>", "Auth <a@example.com>\n", "Auth\r <a@example.com>", 7):
-            msg = first_failure(stack_secrets(commsgun_senders={"authelia": {"senders": [bad], "default_sender": bad}}))
+            msg = first_failure(stack_secrets(ok_files_senders={"a": {"senders": [bad], "default_sender": bad}}))
             self.assertEqual(msg, sender_msg, repr(bad))
         for senders in ({}, {"authelia": {}}):
-            self.assertEqual(first_failure(stack_secrets(commsgun_senders=senders)), sender_msg, senders)
+            self.assertEqual(first_failure(stack_secrets(ok_files_senders=senders)), sender_msg, senders)
 
     def test_the_smtp_password_fits_its_env_line(self):  # EDGE_SMTP_PASSWORD='…' in authelia.env
         msg = "sso_smtp.password is missing, empty, or holds a quote, backslash or line break"
-        good = stack_secrets()["commsgun_app_key_authelia"]
+        good = stack_secrets()["ok_files_app_key_a"]
         for bad in (None, "", 7, good[:2] + "'" + good[2:], good + "\\", good + "\r", good + "\n", "a\nb" + good):
             with self.subTest(repr(bad)):
-                self.assertEqual(first_failure(stack_secrets(commsgun_app_key_authelia=bad)), msg)
+                self.assertEqual(first_failure(stack_secrets(ok_files_app_key_a=bad)), msg)
 
     def test_the_smtp_password_is_checked_before_authelias_env_file_is_written(self):
         def flat(tasks):
@@ -519,7 +523,7 @@ class StackEnvFiles(unittest.TestCase):
             "EDGE_RESET_PASSWORD_JWT_SECRET": s["authelia_reset_password_jwt_secret"],
             "EDGE_OIDC_HMAC_SECRET": s["authelia_oidc_hmac_secret"],
             "EDGE_LDAP_BIND_PASSWORD": s["authelia_ldap_bind_password"],
-            "EDGE_SMTP_PASSWORD": s["commsgun_app_key_authelia"],
+            "EDGE_SMTP_PASSWORD": s["ok_files_app_key_a"],
             "EDGE_OIDC_JWKS_KEY_B64": base64.b64encode(FAKE_PEM.encode()).decode()})
         self.assertEqual(set(parse_env(authelia_env)) - {"X_AUTHELIA_CONFIG_FILTERS"}, set(ENV_NAMES + ["EDGE_OIDC_JWKS_KEY_B64"]))
         self.assertEqual(parse_env(render_env(LLDAP_ENV_TASK, s)), {
@@ -563,7 +567,7 @@ class StackEnvFiles(unittest.TestCase):
             (d / "authelia/authelia.env").write_text(render_env(AUTHELIA_ENV_TASK, s))
             (d / "lldap/lldap.env").write_text(render_env(LLDAP_ENV_TASK, s))
             mini = {"name": "edge", "services": {"authelia": S["authelia"], "lldap": S["lldap"]},
-                    "networks": {n: COMPOSE["networks"][n] for n in ("authelia", "authelia-smtp")},
+                    "networks": {n: COMPOSE["networks"][n] for n in ("authelia", "core-smtp")},
                     "volumes": {v: COMPOSE["volumes"][v] for v in ("authelia-data", "lldap-data")}}
             (d / "compose.yml").write_text(yaml.safe_dump(mini))
             r = subprocess.run(["docker", "compose", "-f", str(d / "compose.yml"), "config", "--format", "json"],
@@ -673,7 +677,8 @@ class DeployOrder(unittest.TestCase):
             if cmd == "ensure":
                 want["bind_password"] = fake["authelia_ldap_bind_password"]
                 want["ldap_accounts"] = {}
-                opts |= {"--groups": V["sso_groups"] + V["edge_tenant_model"]["sso_groups"], "--bind-user": [V["authelia_ldap_bind_user"]],
+                opts |= {"--groups": V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
+                         + [g["name"] for g in V["edge_tenant_model"]["role_groups"]], "--bind-user": [V["authelia_ldap_bind_user"]],
                          "--bind-email": [V["authelia_ldap_bind_email"]], "--ldap-prefix": ["svc-"], "--ldap-domain": ["ldap.invalid"]}
             got, key = {}, None
             for a in argv[3:]:
@@ -762,44 +767,34 @@ def client_block(text, client_id):
 
 
 class TenantModel(unittest.TestCase):
-    """Clients, groups, lifespans and links from the tenant model, rendered with the fixture registry."""
+    """Clients, groups, lifespans and links from the tenant model: the example instance's fixture tenants."""
 
     def test_fixture_client_and_group_are_rendered(self):
-        s = fake_secrets() | {"authelia_client_secret_ok_pbkdf2": "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}
-        oidc = parse(render(s, FV))["identity_providers"]["oidc"]
-        clients = {c["client_id"]: c for c in oidc["clients"]}
-        real = {c["id"] for c in V["edge_tenant_model"]["oidc_clients"]}  # the fixture registry replaces the real one
-        self.assertEqual({k: v for k, v in clients.items() if k in CLIENTS}, {k: v for k, v in CLIENTS.items() if k not in real})
-        self.assertEqual(set(clients) - set(CLIENTS), {"ok", "ok-mcp-claude", "ok-mcp-claude-roles"})
-        origin = f"https://ok.{FV['public_zone']}"
-        self.assertEqual(clients["ok"], {**CLIENTS["commsgun"], "client_id": "ok", "authorization_policy": "ok",
-                                         "client_secret": s["authelia_client_secret_ok_pbkdf2"], "redirect_uris": [f"{origin}/auth/callback"],
+        origin = f"https://ok.{V['public_zone']}"
+        self.assertEqual(CLIENTS["ok"], {**CLIENTS["app-web"], "client_id": "ok", "authorization_policy": "ok",
+                                         "client_secret": fake_secrets()["authelia_client_secret_ok_pbkdf2"],
+                                         "redirect_uris": [f"{origin}/auth/callback"],
                                          "scopes": ["openid", "profile", "email", "groups"], "claims_policy": "web_groups"})
-        self.assertEqual(clients["ok-mcp-claude"], {**CLIENTS["webhooks-mcp-claude"], "client_id": "ok-mcp-claude",
-                                                    "authorization_policy": "ok-mcp", "scopes": ["ok-mcp", "offline_access"],
-                                                    "audience": [f"https://ok-mcp.{FV['public_zone']}/mcp"], "lifespan": "ok-mcp-claude"})
-        core_lifespans = {k: v for k, v in OIDC["lifespans"]["custom"].items() if k not in V["edge_tenant_model"]["lifespans"]}
-        self.assertEqual(oidc["lifespans"]["custom"], {**core_lifespans, "ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}})
-        core_policies = {k: v for k, v in OIDC["authorization_policies"].items() if k not in V["edge_tenant_model"]["sso_groups"]}
-        self.assertEqual(oidc["authorization_policies"], {**core_policies, **{
-            g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")}})
+        self.assertEqual(OIDC["lifespans"]["custom"], {"ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}})
+        self.assertEqual({g: p for g, p in OIDC["authorization_policies"].items() if g in V["edge_tenant_model"]["sso_groups"]}, {
+            g: {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": f"group:{g}"}]} for g in ("ok", "ok-mcp")})
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
-        argv = ENV.compile_expression(argv.strip()[2:-2])(**FV)
+        argv = ENV.compile_expression(argv.strip()[2:-2])(**V)
         self.assertEqual(argv[argv.index("--groups") + 1:argv.index("--bind-user")],
-                         FV["sso_groups"] + ["ok", "ok-mcp", "ok-admin", "ok-member", "ok-mcp-reader"])
+                         V["sso_groups"] + ["ok", "ok-mcp", "ok-admin", "ok-member", "ok-mcp-reader"])
 
     def test_roles_become_directory_groups(self):
-        self.assertEqual([(g["name"], g["tenant"]) for g in FV["edge_tenant_model"]["role_groups"]],
+        self.assertEqual([(g["name"], g["tenant"]) for g in V["edge_tenant_model"]["role_groups"]],
                          [("ok-admin", "ok"), ("ok-member", "ok"), ("ok-mcp-reader", "ok-mcp")])
         argv = find_task(TASKS, SYNC["ensure"][0])["ansible.builtin.command"]["argv"]
-        groups = ENV.compile_expression(argv.strip()[2:-2])(**FV)
+        groups = ENV.compile_expression(argv.strip()[2:-2])(**V)
         groups = groups[groups.index("--groups") + 1:groups.index("--bind-user")]
         self.assertEqual(groups[-3:], ["ok-admin", "ok-member", "ok-mcp-reader"])  # the sync is asked to ensure each
-        policies = parse(render(FAKE_OK, FV))["identity_providers"]["oidc"]["authorization_policies"]
+        policies = parse(render(FAKE_OK, V))["identity_providers"]["oidc"]["authorization_policies"]
         self.assertFalse({"ok-admin", "ok-member", "ok-mcp-reader"} & set(policies))  # not an access gate by itself
 
     def test_groups_claim_released_only_when_asked(self):
-        text = render(FAKE_OK, FV)
+        text = render(FAKE_OK, V)
         oidc = parse(text)["identity_providers"]["oidc"]
         clients = {c["client_id"]: c for c in oidc["clients"]}
         asking = {cid for cid, c in clients.items() if "groups" in c["scopes"]}
@@ -811,7 +806,7 @@ class TenantModel(unittest.TestCase):
                                                    "mcp_groups": {"access_token": ["groups"]}})
         self.assertNotIn("scopes", oidc)  # `groups` is Authelia's standard scope: no custom scope, no custom claim
         # The client that does not ask renders byte for byte as before this change.
-        zone = FV["public_zone"]
+        zone = V["public_zone"]
         before = ("      - client_id: 'ok-mcp-claude'\n        authorization_policy: 'ok-mcp'\n        consent_mode: explicit\n"
                   "        require_pkce: true\n        pkce_challenge_method: S256\n        public: true\n"
                   "        token_endpoint_auth_method: none\n        redirect_uris: ['https://claude.ai/api/mcp/auth_callback', "
@@ -837,14 +832,14 @@ class TenantModel(unittest.TestCase):
         """The template alone keeps each value one list item, past the schema (which refuses these characters)."""
         hostile = ["/cb','https://evil.example/cb", '/cb", "https://evil.example/cb', "/cb]\n        audience: [x", "/a#b c: d",
                    '/{{ env "EDGE_SESSION_SECRET" }}']  # Authelia's text/template pass would expand it
-        model = json.loads(json.dumps(FV["edge_tenant_model"]))
+        model = json.loads(json.dumps(V["edge_tenant_model"]))
         web = next(c for c in model["oidc_clients"] if c["id"] == "ok")
         mcp = next(c for c in model["oidc_clients"] if c["id"] == "ok-mcp-claude")
         for value in hostile:
             with self.subTest(repr(value)):
                 web["redirect_uri"], mcp["audience"] = f"https://ok.example{value}", f"https://ok-mcp.example{value}"
                 mcp["scopes"] = ["a:", "null", "on", "1_0", "~", value]
-                clients = {c["client_id"]: c for c in parse(render(FAKE_OK, {**FV, "edge_tenant_model": model}))["identity_providers"]["oidc"]["clients"]}
+                clients = {c["client_id"]: c for c in parse(render(FAKE_OK, {**V, "edge_tenant_model": model}))["identity_providers"]["oidc"]["clients"]}
                 self.assertEqual(clients["ok"]["redirect_uris"], [web["redirect_uri"]])
                 self.assertEqual(clients["ok-mcp-claude"]["audience"], [mcp["audience"]])
                 self.assertEqual(clients["ok-mcp-claude"]["scopes"], mcp["scopes"])
@@ -856,22 +851,16 @@ class TenantModel(unittest.TestCase):
 
     def test_the_hash_assert_covers_the_models_web_clients(self):
         key = "authelia_client_secret_ok_pbkdf2"
-        self.assertIsNone(first_failure(stack_secrets(**{key: "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}), FV))
+        self.assertIsNone(first_failure(stack_secrets(**{key: "$pbkdf2-sha512$310000$fakesalt-ok$fakedigest-ok"}), V))
         for bad in (None, "", "x'y", "x\\y", "x\ny"):
             with self.subTest(repr(bad)):
-                self.assertIn(key, first_failure(stack_secrets(**{key: bad}), FV) or "")
+                self.assertIn(key, first_failure(stack_secrets(**{key: bad}), V) or "")
 
     def test_fixture_link_network_is_joined_by_its_core_service(self):
-        compose = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**FV, ansible_managed="test"))
-        self.assertEqual(compose["services"]["authelia"]["networks"], ["authelia", "core-smtp"])  # the real link left with the registry
-        self.assertEqual(S["authelia"]["networks"], ["authelia", "authelia-smtp"])
-        self.assertEqual({k: v for k, v in compose["services"].items() if k != "authelia"}, {k: v for k, v in S.items() if k != "authelia"})
+        self.assertEqual(S["authelia"]["networks"], ["authelia", "core-smtp"])
         # The core project owns it, so Docker names it edge_core-smtp, the name the tenant declares external.
-        self.assertEqual(compose["networks"], {"authelia": {}, "core-smtp": {
+        self.assertEqual(COMPOSE["networks"], {"authelia": {}, "core-smtp": {
             "ipam": {"config": [{"subnet": "172.16.201.48/28", "ip_range": "172.16.201.48/29"}]}}})
-        # edge_authelia-smtp keeps today's subnet and range: Docker reuses the network, Authelia stays attached.
-        self.assertEqual(COMPOSE["networks"], {"authelia": {}, "authelia-smtp": {
-            "ipam": {"config": [{"subnet": "172.16.200.16/28", "ip_range": "172.16.200.16/29"}]}}})
 
 
 # ---------- the directory's LDAPS for tenants with `ldap: true` (Task 9) ----------
@@ -915,7 +904,7 @@ class DirectoryLdaps(unittest.TestCase):
         self.assertEqual(ld["networks"], ["authelia", "ok-ldap-dir"])
         self.assertEqual(ld["env_file"], ["./lldap/lldap.env"])
         self.assertEqual(ld["ports"], S["lldap"]["ports"])  # 3890 and 6360 are never published
-        self.assertEqual(LCOMPOSE["services"]["authelia"]["networks"], ["authelia", "authelia-smtp"])
+        self.assertEqual(LCOMPOSE["services"]["authelia"]["networks"], ["authelia", "core-smtp"])
         self.assertEqual(LCOMPOSE["networks"]["ok-ldap-dir"], {"ipam": {"config": [{"subnet": "172.16.201.80/28",
                                                                                     "ip_range": "172.16.201.80/29"}]}})
 

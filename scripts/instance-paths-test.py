@@ -18,8 +18,11 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
 from child_env import child_env  # noqa: E402
+
+tenant_test_vars.require_example()
 
 # A path into the instance, as a file outside the resolver could spell it, joined with / or as quoted components. Edge-side
 # paths (/opt/edge/…, {{ edge_root }}/…) and the playbooks' own group_vars are not the instance's.
@@ -203,6 +206,17 @@ class Paths(unittest.TestCase):
         doc = "Run `sops set secrets/edge.sops.yaml x` or\n```\ncd x && sops set instance/secrets/edge.sops.yaml x\n```\n`secrets/` is prose\n"
         self.assertEqual([c for c in commands(doc) if forbidden(stale(c))], ["sops set secrets/edge.sops.yaml x"])
 
+    def test_a_platform_suite_refuses_any_instance_but_the_example(self):
+        for other in (ROOT / instance.DEFAULT, Path(tempfile.gettempdir())):
+            with self.subTest(other):
+                r = subprocess.run([sys.executable, str(ROOT / "scripts/gatus-config-test.py")], capture_output=True, text=True,
+                                   env=child_env({"EDGE_INSTANCE_DIR": str(other)}))
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("set EDGE_INSTANCE_DIR=examples/instance", r.stderr)
+                self.assertNotIn("Ran ", r.stderr)
+        suites = [p for p in sorted(ROOT.glob("scripts/*-test.py")) if re.search(r"^import (?:instance|tenant_test_vars)\b", p.read_text(), re.M)]
+        self.assertEqual([str(p.relative_to(ROOT)) for p in suites if "\ntenant_test_vars.require_example()\n" not in p.read_text()], [])
+
     def test_resolver_honours_the_variable(self):
         with tempfile.TemporaryDirectory() as d:
             for value, want in ((None, ROOT / "instance"), ("", ROOT / "instance"), ("some/where", ROOT / "some/where"), (d, Path(d))):
@@ -243,7 +257,7 @@ class Paths(unittest.TestCase):
 # ---------- child environments ----------
 SPAWN = {("subprocess", n) for n in ("run", "Popen", "call", "check_call", "check_output")}
 # A suite's own helpers whose result is an allow-listed environment.
-CLEAN_CALLS = {"child_env", "clean_env"}
+CLEAN_CALLS = {"child_env", "clean_env", "instance_env"}
 
 
 def _spawns(call):
@@ -292,7 +306,7 @@ def _clean(expr, scope, at, seen):
                                      for r in returns)
     if isinstance(expr, ast.Call):
         f = expr.func
-        return isinstance(f, ast.Name) and f.id in CLEAN_CALLS or isinstance(f, ast.Attribute) and f.attr == "env"
+        return isinstance(f, ast.Name) and f.id in CLEAN_CALLS or isinstance(f, ast.Attribute) and f.attr in ("env", *CLEAN_CALLS)
     if isinstance(expr, ast.Dict):
         return all(_clean(v, scope, at, seen) if k is None else "os.environ" not in ast.unparse(v)
                    for k, v in zip(expr.keys, expr.values))
@@ -453,10 +467,11 @@ class ChildEnvironment(unittest.TestCase):
         return use
 
 
-# The real hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
+# The instance's hosts and groups, all pointing at a closed local port: no outcome of the check can reach a real host.
+_GROUPS = yaml.safe_load(instance.inventory_file().read_text())["all"]["children"]
 UNREACHABLE = {"all": {"vars": {"ansible_host": "127.0.0.1", "ansible_port": 1}, "children": {
-    "edge": {"hosts": {"edge-sfo3-01": None}}, "database": {"hosts": {"db": None}},
-    "apps": {"hosts": {"xstockstrat-staging": None, "xstockstrat": None}}}}}
+    group: {"hosts": {h: None for h in body["hosts"]}} for group, body in _GROUPS.items()}}}
+STAGING_APP = next(h for h in _GROUPS["apps"]["hosts"] if h.endswith("-staging"))  # as app-host.yml limits a run
 WARNING = "[WARNING]"
 
 
@@ -500,7 +515,7 @@ class Plays(unittest.TestCase):
 
     def test_the_refusal_holds_under_limit_and_tags(self):
         half = clean_env(EDGE_INSTANCE_DIR=str(self.other))
-        cases = (("app.yml", "--limit", "xstockstrat-staging"),  # as .github/workflows/app-host.yml runs it
+        cases = (("app.yml", "--limit", STAGING_APP),  # as .github/workflows/app-host.yml runs it
                  ("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
                  ("site.yml", "--tags", "base"), ("db.yml", "--limit", "db", "--tags", "nothing-matches"))
         for name, *args in cases:
@@ -509,7 +524,7 @@ class Plays(unittest.TestCase):
                 self.assert_refused(out, rc)
 
     def test_the_check_has_hosts_under_any_limit_and_tags(self):
-        for name, *args in (("app.yml", "--limit", "xstockstrat-staging"), ("provision.yml",), ("site.yml", "--tags", "base")):
+        for name, *args in (("app.yml", "--limit", STAGING_APP), ("provision.yml",), ("site.yml", "--tags", "base")):
             with self.subTest(name=name, args=args):
                 rc, out = self.run_in_checkout(name, clean_env(), *args, "--list-hosts", "--list-tasks")
                 self.assertEqual(rc, 0, out)
@@ -549,7 +564,7 @@ class Plays(unittest.TestCase):
         resolved = {"EDGE_INSTANCE_DIR": str(self.other), "ANSIBLE_INVENTORY": str(instance.inventory_file(self.other))}
         cases = (("default", {}, ()), ("resolved", resolved, ()),
                  ("directory", {}, ("-i", str(instance.inventory_dir(self.co.inst)))),
-                 ("limited", {}, ("--limit", "xstockstrat-staging")))  # the host's port is closed: no connection
+                 ("limited", {}, ("--limit", STAGING_APP)))  # the host's port is closed: no connection
         for name, variables, args in cases:
             with self.subTest(name):
                 rc, out = self.run_in_checkout("instance-check.yml", clean_env(**variables), *args)

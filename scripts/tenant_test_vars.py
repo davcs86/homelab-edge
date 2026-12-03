@@ -20,12 +20,29 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
 import tenant_model  # noqa: E402
+from child_env import child_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples/instance"
 FIXTURE_REGISTRY = instance.registry_file(EXAMPLE)
 FIXTURES_DIR = ROOT / "scripts/tenant-fixtures"  # fixtures used beside an instance: the LDAP tenant ok-ldap
 LDAP_FIXTURE_REGISTRY = FIXTURES_DIR / "registry-ldap.yml"
+
+
+def is_example() -> bool:
+    return instance.instance_dir() == EXAMPLE.resolve()
+
+
+def require_example() -> None:
+    """The platform's tests assert the example instance's values: refuse any other instance, loudly."""
+    if not is_example() and os.environ.get("EDGE_CHECK_INSTANCE") != "1":
+        sys.exit(f"{Path(sys.argv[0]).name}: the platform's tests run on the example instance; set "
+                 "EDGE_INSTANCE_DIR=examples/instance (scripts/check-instance.sh validates any other instance)")
+
+
+def instance_env(extra: dict | None = None) -> dict:
+    """child_env for a child that resolves the instance itself: the resolved one, made absolute."""
+    return child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), **(extra or {})})
 
 
 def registry_vars(registry: Path) -> dict:

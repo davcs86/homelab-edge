@@ -17,6 +17,8 @@ import instance
 import tenant_test_vars
 from child_env import child_env
 
+tenant_test_vars.require_example()
+
 ROOT = Path(__file__).resolve().parent.parent
 APP_UID = 10001
 AS_APP = f"setpriv --reuid={APP_UID} --regid={APP_UID} --clear-groups"
@@ -28,7 +30,7 @@ SRC_DIR = "$vol_root/$1/_data"
 # (Docker volume, database file, archive dir): each snapshotted as uid 10001 (the calls' fourth argument) by snapshot_as_app.
 # The core's, written in the templates; the tenants' lines follow them, from the model (DATABASES below).
 CORE_DATABASES = [("edge_authelia-data", "db.sqlite3", "authelia"), ("edge_lldap-data", "users.db", "lldap")]
-APP_DATABASE = ("edge_happybabytracker-data", "happybabytracker.db", "happybabytracker")  # the root test's stand-in app
+APP_DATABASE = ("edge_ok-data", "ok.db", "ok")  # the root test's stand-in app: the example's tenant ok
 SNAPSHOT_FN = [
     "snapshot_as_app() {",
     f'local src_dir="{SRC_DIR}" dir',
@@ -233,16 +235,16 @@ class Structure(unittest.TestCase):
                 self.assertIn(f"sqlite3 \"$work/{d}/{db}\" 'PRAGMA integrity_check;' | grep -qx ok "
                               f"|| {{ echo \"FAIL {d} database {db} integrity\"; exit 1; }}", verify)
                 self.assertEqual(verify.count(f'echo "{d} database {db}: integrity ok"'), 1)
-        real = "".join(f", {t}" for t in dict.fromkeys(d for _, _, d in TENANT_DATABASES))  # the fixtures replace them
         for name, item in ((i["name"], i) for i in UNITS_TASK["loop"]):
             desc = next(ln for ln in lines(render(item["content"], fv)) if ln.startswith("Description="))
-            self.assertEqual(desc, next(ln for ln in lines(UNITS[name]) if ln.startswith("Description=")).replace(
-                f"lldap{real} backup", "lldap, ok, ok-files backup"), name)
+            self.assertIn("lldap, ok, ok-files backup", desc, name)
 
     def test_platform_code_names_no_tenant(self):  # tenants come from the model only
-        for t in V["edge_tenant_model"]["tenants"]:
+        self.assertTrue(V["edge_tenant_model"]["backups"])
+        for b in V["edge_tenant_model"]["backups"]:
             for path in ("roles/backup/templates/edge-backup.sh.j2", "roles/backup/templates/edge-backup-verify.sh.j2"):
-                self.assertNotIn(t["name"], (ROOT / path).read_text(), path)
+                for name in (b["volume"], b["file"], f"$work/{b['tenant']}/"):
+                    self.assertNotIn(name, (ROOT / path).read_text(), path)
 
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], r"^backup\.ts\.\S+ ssh-ed25519 [A-Za-z0-9+/]{40,}$")
@@ -252,7 +254,7 @@ class Structure(unittest.TestCase):
 
 CREATE = """
 import sqlite3
-c = sqlite3.connect("happybabytracker.db")
+c = sqlite3.connect("ok.db")
 c.execute("PRAGMA journal_mode=WAL")
 c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
 c.commit()
@@ -260,7 +262,7 @@ c.close()
 """
 WRITER = """
 import sqlite3, time
-c = sqlite3.connect("happybabytracker.db", timeout=10)
+c = sqlite3.connect("ok.db", timeout=10)
 i = 0
 while True:
     i += 1
@@ -271,7 +273,7 @@ while True:
 """
 CLOSE = """
 import sqlite3
-c = sqlite3.connect("happybabytracker.db")
+c = sqlite3.connect("ok.db")
 c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 c.close()
 """
@@ -305,14 +307,14 @@ class Snapshot(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.base, True)
         os.chmod(self.base, 0o755)
         self.volumes = self.base / "docker/volumes"
-        self.data = self.volumes / "edge_happybabytracker-data/_data"
+        self.data = self.volumes / "edge_ok-data/_data"
         self.data.mkdir(parents=True)
         os.chmod(self.base / "docker", 0o710)  # as /var/lib/docker: 0710 root:root
         os.chmod(self.volumes, 0o701)
         os.chmod(self.data.parent, 0o701)
         os.chown(self.data, APP_UID, APP_UID)
         os.chmod(self.data, 0o700)
-        self.live = self.data / "happybabytracker.db"
+        self.live = self.data / "ok.db"
         self.appdata = self.base / "appdata"  # the stand-in app's own /data, as a container mount gives it
         self.appdata.mkdir(mode=0o755)
         self.app([sys.executable, "-I", "-c", CREATE])
@@ -358,7 +360,7 @@ class Snapshot(unittest.TestCase):
             "#!/usr/bin/env bash", "set -euo pipefail", "umask 077", f"vol_root={self.volumes}", a,
             f'stat -c "%u %g %a" "$snap" > {self.out}/snapdir', f'echo "$mnt" > {self.out}/mnt', b,
             f"snapshot_as_app {' '.join(APP_DATABASE)} {APP_UID}", f"snapshot_as_app {' '.join(CORE_DATABASES[0])} {OTHER_UID}",
-            f'cp -p "$work/happybabytracker/happybabytracker.db" {self.out}/',
+            f'cp -p "$work/ok/ok.db" {self.out}/',
             f'cp -p "$work/{CORE_DATABASES[0][2]}/{CORE_DATABASES[0][1]}" {self.out}/', ""])
         (self.base / "snapshot.sh").write_text(script)
         r = subprocess.run(["bash", str(self.base / "snapshot.sh")], capture_output=True, text=True,
@@ -380,7 +382,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(ok.stdout.strip(), "ok")
         auth.unlink()
         self.assertEqual(self.owners(self.auth), {CORE_DATABASES[0][1]: (OTHER_UID, OTHER_UID)})
-        copy = self.out / "happybabytracker.db"
+        copy = self.out / "ok.db"
         ok = subprocess.run(["sqlite3", str(copy), "PRAGMA integrity_check;"], capture_output=True, text=True, check=True, env=child_env())
         self.assertEqual(ok.stdout.strip(), "ok")
         top = subprocess.run(["sqlite3", str(copy), "SELECT max(id) FROM t;"], capture_output=True, text=True, check=True, env=child_env())
@@ -427,13 +429,13 @@ class Snapshot(unittest.TestCase):
         self.assertIsNone(writer.poll())
         owners = self.owners()
         print(f"source files after the snapshot (writer running): {owners}")
-        self.assertTrue({"happybabytracker.db", "happybabytracker.db-wal", "happybabytracker.db-shm"} <= set(owners))
+        self.assertTrue({"ok.db", "ok.db-wal", "ok.db-shm"} <= set(owners))
         self.assertEqual(set(owners.values()), {(APP_UID, APP_UID)})
 
         writer.kill()
         writer.wait()
         self.app([sys.executable, "-I", "-c", CLOSE])
-        self.assertEqual(set(self.owners()), {"happybabytracker.db"}, "no -wal/-shm before the idle snapshot")
+        self.assertEqual(set(self.owners()), {"ok.db"}, "no -wal/-shm before the idle snapshot")
         self.assertGreaterEqual(self.run_snapshot(), after)
         owners = self.owners()
         print(f"source files after the snapshot (app stopped, no -wal/-shm before): {owners}")

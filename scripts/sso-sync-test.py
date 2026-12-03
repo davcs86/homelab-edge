@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import sso_sync  # noqa: E402
 from child_env import child_env  # noqa: E402
 
-GROUPS = ["sso_people", "xstockstrat", "xstockstrat-staging", "webhooks-mcp", "commsgun", "happybabytracker"]
+GROUPS = ["sso_people", "app", "app-staging", "ok-mcp", "ok-files", "ok"]  # the example instance's shape
 BIND = "authelia"
 ADMIN_PW, BIND_PW = "-xAdminFakeSecret0123456789", "-xBindFakeSecret0123456789"
 SUB_A, SUB_B = "0f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
@@ -201,11 +201,11 @@ class Base(unittest.TestCase):
 
 class Ensure(Base):
     def test_ensure_creates_only_the_missing_groups_and_the_attribute(self):
-        fake = self.serve(lldap_state(groups=["sso_people", "commsgun"]))
+        fake = self.serve(lldap_state(groups=["sso_people", "ok-files"]))
         r = self.ensure()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), {
-            "created_groups": ["xstockstrat", "xstockstrat-staging", "webhooks-mcp", "happybabytracker"],
+            "created_groups": ["app", "app-staging", "ok-mcp", "ok"],
             "created_attribute": True, "created_bind_user": True})
         self.assertEqual([m[0] for m in fake.mutations],
                          ["createGroup"] * 4 + ["addUserAttribute", "createUser", "addUserToGroup"])
@@ -355,7 +355,7 @@ class Parse(unittest.TestCase):
 
     def test_lldap_subs_reads_sso_people_only_and_lowercases(self):
         users = lldap_state(users=[user("Alice", ["sso_people"], SUB_A), user("bob", ["sso_people"]),
-                                   user("carol", ["commsgun"], SUB_B)])["users"]
+                                   user("carol", ["ok-files"], SUB_B)])["users"]
         self.assertEqual(sso_sync.lldap_subs(users), {"alice": SUB_A, "bob": None})
 
 
@@ -410,7 +410,7 @@ class Reconcile(Base):
         self.assertEqual(self.adds(), [])
 
     def test_reconcile_ignores_users_outside_sso_people(self):
-        fake, r, before = self.reconcile([user("carol", ["commsgun"], SUB_B), user("dave")], [("openid", "", "dave", SUB_A)])
+        fake, r, before = self.reconcile([user("carol", ["ok-files"], SUB_B), user("dave")], [("openid", "", "dave", SUB_A)])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), {"copied_to_lldap": [], "added_to_authelia": [], "mismatched": [], "unchanged": 0})
         self.assertEqual((fake.mutations, self.adds(), fake.state), ([], [], before))

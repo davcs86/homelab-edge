@@ -12,6 +12,8 @@ import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import secret_keys  # noqa: E402
 
+tenant_test_vars.require_example()
+
 # Paths inside a throwaway instance, relative to its root (the trees below are platform and instance in one).
 VARS = instance.vars_dir(Path())
 INVENTORY = instance.inventory_dir(Path())
@@ -111,10 +113,11 @@ class Repository(unittest.TestCase):
         used = secret_keys.used_keys()
         self.assertIn("gatus_heartbeat_db_token", used)   # dotted
         self.assertTrue({"pgbackrest_tls_ca_crt", "pgbackrest_tls_server_crt", "pgbackrest_tls_server_key"} <= used)  # edge_secrets[item.key]
-        self.assertIn("db_role_xstockstrat_production_password", used)  # password_key in group_vars
-        self.assertTrue({"commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops"} <= used)  # model
+        self.assertIn("db_role_app_production_password", used)  # password_key in group_vars
+        self.assertIn("app_gate_app_staging_public_key", used)  # gate_sops_key in hosts.yml
+        self.assertTrue({"ok_internal_api_token", "ok_files_app_key_a", "ok_files_senders"} <= used)  # model
         # {% for client in authelia_oidc_clients %}…edge_secrets[client.key]: the registry-loop form's one reader
-        self.assertTrue({"authelia_client_secret_xstockstrat_web_pbkdf2", "authelia_client_secret_xstockstrat_staging_web_pbkdf2"} <= used)
+        self.assertTrue({"authelia_client_secret_app_web_pbkdf2", "authelia_client_secret_app_staging_web_pbkdf2"} <= used)
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
         missing = secret_keys.used_keys() - secret_keys.file_keys()

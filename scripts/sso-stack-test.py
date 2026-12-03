@@ -31,11 +31,18 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
+
+# SSO P5 (HardenedStart) delivers Authelia's mail through the owner's commsgun images, so this suite still runs on the
+# owner's instance (the one platform test that names an owner's tenant); the owner decides to retire, keep or generalise it.
+os.environ.update(EDGE_INSTANCE_DIR=str(ROOT / instance.DEFAULT), EDGE_CHECK_INSTANCE="1")
 import init_secrets  # noqa: E402
 import sso_sync  # noqa: E402
 import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
 from child_env import child_env  # noqa: E402
+
+tenant_test_vars.require_example()
 
 _spec = importlib.util.spec_from_file_location("authelia_config_test", ROOT / "scripts/authelia-config-test.py")
 cfg = importlib.util.module_from_spec(_spec)
@@ -43,9 +50,6 @@ _spec.loader.exec_module(cfg)
 _snap_spec = importlib.util.spec_from_file_location("tenant_snapshot", ROOT / "scripts/tenant-snapshot.py")
 snapshot = importlib.util.module_from_spec(_snap_spec)
 _snap_spec.loader.exec_module(snapshot)
-_mt_spec = importlib.util.spec_from_file_location("tenant_manifest_test", ROOT / "scripts/tenant-manifest-test.py")
-mt = importlib.util.module_from_spec(_mt_spec)
-_mt_spec.loader.exec_module(mt)
 
 IMAGE = cfg.V["authelia_image"]
 # The fixture tenants beside the real ones: clients `ok` and `ok-mcp-claude-roles` ask for `groups`, the others do not.
@@ -232,6 +236,29 @@ class Browser:
             return r.status, r.headers, r.read()
 
 
+TRICKY = "O'Brien \"Ops\" $HOME #1 <ops@example.com>"  # quote, double quotes, $ and # must survive
+BACKSLASH = r'"Ops\\Team \'q\'" <team@example.com>'  # backslashes and a backslash before a quote
+CG_SENDERS = {
+    "xstockstrat": {"senders": ["Alerts <alerts@example.com>", TRICKY], "default_sender": "Alerts <alerts@example.com>"},
+    "xstockstrat-staging": {"senders": ["Staging <staging@example.com>"], "default_sender": "Staging <staging@example.com>"},
+    "ops": {"senders": [TRICKY, BACKSLASH], "default_sender": TRICKY},
+    "authelia": {"senders": ["Authelia <auth@example.com>"], "default_sender": "Authelia <auth@example.com>"},
+}
+CG_APP_KEYS = ["commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
+
+
+def commsgun_values(**over):
+    """Fake secret values of the owner's commsgun tenant (moved from tenant-manifest-test.py's retired Commsgun class)."""
+    pem = "-----BEGIN X-----\nAAAA\n-----END X-----\n"
+    s = {k: f"fake-{k}-".ljust(48, "x") for k in ["commsgun_session_secret", "commsgun_admin_api_token", *CG_APP_KEYS,
+                                                   "authelia_client_secret_commsgun"]}
+    s |= {"resend_api_key": "re_fake_resend_key", "commsgun_senders": json.loads(json.dumps(CG_SENDERS)),
+          "commsgun_smtp_tls_ca_crt": pem, "commsgun_smtp_tls_ca_key": pem, "commsgun_smtp_tls_server_crt": pem,
+          "commsgun_smtp_tls_server_key": "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n"}
+    s |= over
+    return {k: v for k, v in s.items() if v is not None}
+
+
 def smtp_tls_pki():
     """The STARTTLS set of commsgun's SMTP listener as init_secrets generates it, for the notifier's server name."""
     return init_secrets.tls_set_pki("commsgun_smtp_tls", CG_SERVER_NAME)
@@ -252,7 +279,7 @@ class HardenedStart(unittest.TestCase):
         cls.dir.chmod(0o750)
         s = stack_test_secrets()
         pki = smtp_tls_pki()  # one set: Authelia trusts the CA that signed commsgun's listener certificate
-        cg_values = mt.Commsgun().fixture_values(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
+        cg_values = commsgun_values(authelia_client_secret_commsgun=s["authelia_client_secret_commsgun"], **pki)
         s["commsgun_app_key_authelia"] = cg_values["commsgun_app_key_authelia"]
         (cls.dir / "authelia").mkdir(mode=0o750)
         (cls.dir / "authelia/config").mkdir(mode=0o755)

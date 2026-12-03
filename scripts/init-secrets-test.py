@@ -28,6 +28,8 @@ import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
 from child_env import child_env  # noqa: E402
 
+tenant_test_vars.require_example()
+
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
     "desec_token": "desec-OLD", "healthchecks_ping_url": "https://hc.example.test/ping/OLD",
@@ -39,23 +41,20 @@ OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
 OLD = {**OLD, "db_role_admin_password": "adm-OLD", "db_role_superadmin_password": "sup-OLD", "gatus_heartbeat_pgbackrest_token": "pgbr-OLD", "db_role_xstockstrat_production_password": "prod-OLD",
        "db_role_xstockstrat_staging_password": "stg-OLD", **{k: PEM for k in init_secrets.DB_TLS_KEYS + init_secrets.PGBACKREST_DB_KEYS}}
 
-COMMSGUN_GENERATED = ["commsgun_session_secret", "commsgun_admin_api_token",
-                      "commsgun_app_key_xstockstrat", "commsgun_app_key_xstockstrat_staging", "commsgun_app_key_ops", "commsgun_app_key_authelia"]
-SMTP_TLS = [f"commsgun_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
-SMTP_SERVER_NAME = "smtp.commsgun.invalid"
-OWNER_KEYS = ["resend_api_key", "commsgun_senders"]
-HBT_GENERATED = ["happybabytracker_internal_api_token", "happybabytracker_session_seal_key",
-                 "happybabytracker_vapid_private_key"]
-# Retired once each app imported its env admin (SSO spec § 3); the owner `sops unset`s them after the deploy.
-RETIRED_ADMIN_KEYS = ["commsgun_admin_password", "happybabytracker_admin_password", "happybabytracker_admin_username"]
+# The example instance's tenants: ok-files' app key and SMTP TLS set, ok's token and P-256 key, their owner keys.
+APP_KEYS = ["ok_files_app_key_a"]
+SMTP_TLS = [f"ok_files_smtp_tls_{n}_{k}" for n in ("ca", "server") for k in ("crt", "key")]
+SMTP_SERVER_NAME = "smtp.ok-files.invalid"
+OWNER_KEYS = ["ok_admin_login", "ok_files_senders"]
+OK_GENERATED = ["ok_internal_api_token", "ok_vapid_private_key"]
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 SSO_TOKENS = ["authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
               "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password"]
 SSO_GENERATED = SSO_TOKENS + ["authelia_oidc_jwks_key"]
 OIDC_PAIR_KEYS = [k + s for k in getattr(init_secrets, "OIDC_CLIENT_KEYS", []) for s in ("", "_pbkdf2")]
 PBKDF2 = re.compile(r"^\$pbkdf2-sha512\$310000\$([./A-Za-z0-9]{22})\$([./A-Za-z0-9]{86})$")
-SENDERS = {"xstockstrat": {"senders": ["Alerts <alerts@example.com>"], "default_sender": "Alerts <alerts@example.com>"},
-           "ops": {"senders": ["Ops <ops@example.com>"], "default_sender": "Ops <ops@example.com>"}}
+SENDERS = {"a": {"senders": ["Alerts <alerts@example.com>"], "default_sender": "Alerts <alerts@example.com>"},
+           "b": {"senders": ["Ops <ops@example.com>"], "default_sender": "Ops <ops@example.com>"}}
 
 
 @unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
@@ -68,7 +67,7 @@ class FillMissing(unittest.TestCase):
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
         # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
         (self.tmp / instance.secrets_dir(Path())).mkdir()
-        self.env = child_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)})
+        self.env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)})
         self.file = str(instance.secrets_dir(Path()) / "edge.sops.yaml")
 
     def tearDown(self):
@@ -93,21 +92,17 @@ class FillMissing(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.read()
         self.assertEqual({k: v for k, v in got.items() if k in OLD}, OLD)
-        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", *COMMSGUN_GENERATED, *HBT_GENERATED,
+        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", *APP_KEYS, *OK_GENERATED,
                                                *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS})
         self.assertRegex(got["gatus_heartbeat_db_token"], r"^[A-Za-z0-9_-]{43}$")
-        self.assertNotIn("webhooks_mcp_auth_key", got)
-        for k in COMMSGUN_GENERATED:
-            self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
-        self.assertEqual(len({got[k] for k in COMMSGUN_GENERATED}), len(COMMSGUN_GENERATED))
-        for k in ("happybabytracker_internal_api_token", "happybabytracker_session_seal_key"):
-            self.assertRegex(got[k], r"^[A-Za-z0-9_-]{48}$", k)
-        self.assertRegex(got["happybabytracker_vapid_private_key"], r"^[A-Za-z0-9_-]{43}$")
-        self.assertTrue(set(OWNER_KEYS + RETIRED_ADMIN_KEYS).isdisjoint(got))
+        self.assertRegex(got["ok_files_app_key_a"], r"^[A-Za-z0-9_-]{36}$")
+        self.assertRegex(got["ok_internal_api_token"], r"^[A-Za-z0-9_-]{48}$")
+        self.assertRegex(got["ok_vapid_private_key"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertTrue(set(OWNER_KEYS).isdisjoint(got))
         self.assertIn("added gatus_heartbeat_db_token", r.stdout)
 
     def test_a_file_that_already_holds_the_owner_keys_keeps_them_including_the_nested_map(self):
-        owner = {"resend_api_key": "re_OLD", "commsgun_senders": SENDERS, "happybabytracker_admin_username": "owner-OLD"}
+        owner = {"ok_admin_login": "owner-OLD", "ok_files_senders": SENDERS}
         self.write({**OLD, **owner})
         r = self.fill()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -115,7 +110,7 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in owner}, owner)
         self.assertEqual({k: got[k] for k in OLD}, OLD)
         added = r.stdout.split("added ", 1)[1].splitlines()[0].split(", ")
-        self.assertLessEqual({"gatus_heartbeat_db_token", *COMMSGUN_GENERATED, *HBT_GENERATED}, set(added))
+        self.assertLessEqual({"gatus_heartbeat_db_token", *APP_KEYS, *OK_GENERATED}, set(added))
         before = (self.tmp / self.file).read_bytes()
         self.assertEqual(self.fill().stdout.strip(), "nothing to add")
         self.assertEqual((self.tmp / self.file).read_bytes(), before)
@@ -175,9 +170,9 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
                          {"gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
-                          *COMMSGUN_GENERATED, *HBT_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
+                          *APP_KEYS, *OK_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
         host = init_secrets.db_host()
-        self.assertEqual(host, "db.ts.natanddavehouse.com")
+        self.assertEqual(host, "db.ts.example.com")
         # the database TLS CA is its own: it signs the server cert and is not the pgBackRest CA
         self.assertTrue(self.verify(got["db_tls_ca_crt"], got["db_tls_server_crt"]))
         self.assertFalse(self.verify(base["pgbackrest_tls_ca_crt"], got["db_tls_server_crt"]))
@@ -290,7 +285,7 @@ class Registry(unittest.TestCase):
         full = set(re.findall(r'^        "([a-z_]+)": ', src, re.M))  # operator keys written in main()
         self.assertEqual(full, set(init_secrets.OPERATOR_KEYS))
         self.assertEqual(set(init_secrets.GENERATED) & set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS), set())
-        self.assertEqual(len(OIDC_PAIR_KEYS), 8)
+        self.assertEqual(len(OIDC_PAIR_KEYS), 6)  # the two core web clients init_secrets names and the example's ok
         self.assertEqual(set(OIDC_PAIR_KEYS) & (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)), set())
         self.assertIn("**oidc_client_pairs()", src)
 
@@ -304,36 +299,25 @@ class Registry(unittest.TestCase):
         tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
         self.assertEqual(set(core_secret_keys.core_keys()) & tenant, set())
 
-    def test_the_webhooks_mcp_key_is_no_longer_generated(self):
-        self.assertNotIn("webhooks_mcp_auth_key", init_secrets.GENERATED)
-
     def test_owner_keys_are_never_generated_or_required_by_fill_missing_but_are_known(self):
         for k in OWNER_KEYS:
             self.assertNotIn(k, init_secrets.GENERATED)
             self.assertNotIn(k, init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)
             self.assertIn(k, init_secrets.HAND_KEYS)
-        self.assertEqual(set(COMMSGUN_GENERATED) - set(init_secrets.GENERATED), set())
+        self.assertEqual(set(APP_KEYS + OK_GENERATED) - set(init_secrets.GENERATED), set())
 
-    def test_the_retired_env_admin_keys_are_neither_generated_nor_known_nor_read(self):
-        for k in RETIRED_ADMIN_KEYS:
-            self.assertNotIn(k, init_secrets.GENERATED)
-            self.assertNotIn(k, init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.HAND_KEYS)
-        self.assertTrue(set(RETIRED_ADMIN_KEYS).isdisjoint(secret_keys.used_keys()))
-        self.assertEqual(set(HBT_GENERATED) - set(init_secrets.GENERATED), set())
-
-    def test_happybabytracker_generated_keys_are_filled_when_missing_and_kept_when_present(self):
-        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS] if k not in HBT_GENERATED}}
-        for present in ({}, {"happybabytracker_vapid_private_key": "vapid-OLD"}):
+    def test_tenant_generated_keys_are_filled_when_missing_and_kept_when_present(self):
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS] if k not in OK_GENERATED}}
+        for present in ({}, {"ok_vapid_private_key": "vapid-OLD"}):
             written = {}
             with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump({**held, **present}).encode()), \
                     mock.patch.object(init_secrets, "encrypt_to", lambda doc, out: written.update(doc)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 init_secrets.fill_missing("unused.sops.yaml")
             self.assertEqual({k: written[k] for k in held | present.keys()}, {**held, **present})
-            self.assertEqual(set(written) - set(held) - set(present), set(HBT_GENERATED) - set(present))
-            self.assertTrue(set(RETIRED_ADMIN_KEYS).isdisjoint(written))
+            self.assertEqual(set(written) - set(held) - set(present), set(OK_GENERATED) - set(present))
             if present:
-                self.assertEqual(written["happybabytracker_vapid_private_key"], "vapid-OLD")
+                self.assertEqual(written["ok_vapid_private_key"], "vapid-OLD")
 
     def test_the_vapid_key_is_43_url_safe_characters_of_a_valid_p256_scalar(self):
         for _ in range(50):
@@ -342,7 +326,7 @@ class Registry(unittest.TestCase):
             raw = base64.urlsafe_b64decode(key + "=")
             self.assertEqual(len(raw), 32)
             self.assertTrue(1 <= int.from_bytes(raw, "big") < P256_ORDER)
-        self.assertIs(init_secrets.GENERATED["happybabytracker_vapid_private_key"], init_secrets.generate_vapid_private_key)
+        self.assertIs(init_secrets.GENERATED["ok_vapid_private_key"], init_secrets.generate_vapid_private_key)
 
     def test_the_vapid_generator_rejects_zero_and_n(self):
         valid = (P256_ORDER - 1).to_bytes(32, "big")
@@ -352,8 +336,8 @@ class Registry(unittest.TestCase):
         self.assertEqual(draw.call_count, 3)
         self.assertEqual(key, base64.urlsafe_b64encode(valid).rstrip(b"=").decode())
 
-    def test_no_happybabytracker_secret_contains_a_quote_backslash_or_line_break(self):
-        for k in HBT_GENERATED:
+    def test_no_generated_tenant_secret_contains_a_quote_backslash_or_line_break(self):
+        for k in APP_KEYS + OK_GENERATED:
             for _ in range(50):
                 self.assertIsNone(re.search(r"[\"'\\\r\n]", init_secrets.GENERATED[k]()), k)
 
@@ -362,6 +346,8 @@ class Registry(unittest.TestCase):
         self.assertIn("**db_tls_pki()", src)
         self.assertIn("**pgbackrest_db_pki(", src)
 
+    @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's core keys until stage 3 Task 3; "
+                     "scripts/check-instance.sh runs this on the owner's instance")
     def test_every_secret_the_roles_use_is_generated_or_known(self):
         known = (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS) | set(init_secrets.PKI_KEYS)
                  | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS)
@@ -448,7 +434,7 @@ class Sso(unittest.TestCase):
 
 
 class SmtpTls(unittest.TestCase):
-    """SSO P5: commsgun's app key for Authelia's notifier and the STARTTLS set of its SMTP listener (plan Task 1, Q3)."""
+    """The linked tenant's app key for Authelia's notifier and the STARTTLS set of its SMTP listener (ok-files)."""
 
     def openssl(self, *args, stdin=None, check=True):
         return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=check, env=child_env())
@@ -456,14 +442,14 @@ class SmtpTls(unittest.TestCase):
     def held(self):
         return {**OLD, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
 
-    def test_the_authelia_app_key_is_generated_like_the_other_app_keys(self):
-        self.assertIn("commsgun_app_key_authelia", init_secrets.GENERATED)
+    def test_the_notifiers_app_key_is_generated_like_the_other_app_keys(self):
+        self.assertIn("ok_files_app_key_a", init_secrets.GENERATED)
         for _ in range(20):
-            self.assertRegex(init_secrets.GENERATED["commsgun_app_key_authelia"](), r"^[A-Za-z0-9_-]{48}$")
+            self.assertRegex(init_secrets.GENERATED["ok_files_app_key_a"](), r"^[A-Za-z0-9_-]{36}$")
 
-    def test_the_set_is_the_commsgun_manifests_and_its_name_is_the_notifiers(self):
-        self.assertEqual(init_secrets.tenant_tls_keys("commsgun_smtp_tls"), SMTP_TLS)
-        self.assertEqual(init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"], SMTP_SERVER_NAME)
+    def test_the_set_is_the_tenants_manifests_and_its_name_is_the_notifiers(self):
+        self.assertEqual(init_secrets.tenant_tls_keys("ok_files_smtp_tls"), SMTP_TLS)
+        self.assertEqual(init_secrets.TENANT_TLS_SETS["ok_files_smtp_tls"], SMTP_SERVER_NAME)
         sso_smtp = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())["sso_smtp"]
         self.assertEqual(sso_smtp["tls_server_name"], SMTP_SERVER_NAME)
 
@@ -485,42 +471,42 @@ class SmtpTls(unittest.TestCase):
             self.assertNotIn("BEGIN", str(e.exception.code))
 
     def test_the_smtp_server_cert_chains_to_its_ca_and_names_the_notifier_server_name(self):
-        s = init_secrets.tls_set_pki("commsgun_smtp_tls", init_secrets.TENANT_TLS_SETS["commsgun_smtp_tls"])
+        s = init_secrets.tls_set_pki("ok_files_smtp_tls", init_secrets.TENANT_TLS_SETS["ok_files_smtp_tls"])
         self.assertEqual(set(s), set(SMTP_TLS))
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
-        (d / "ca.crt").write_text(s["commsgun_smtp_tls_ca_crt"])
-        (d / "server.crt").write_text(s["commsgun_smtp_tls_server_crt"])
+        (d / "ca.crt").write_text(s["ok_files_smtp_tls_ca_crt"])
+        (d / "server.crt").write_text(s["ok_files_smtp_tls_server_crt"])
         v = self.openssl("verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", SMTP_SERVER_NAME, "-purpose", "sslserver",
                          str(d / "server.crt"), check=False)
         self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
         self.assertNotEqual(self.openssl("verify", "-CAfile", str(d / "ca.crt"), "-verify_hostname", "other.invalid",
                                          str(d / "server.crt"), check=False).returncode, 0)
-        san = self.openssl("x509", "-noout", "-ext", "subjectAltName", stdin=s["commsgun_smtp_tls_server_crt"]).stdout
+        san = self.openssl("x509", "-noout", "-ext", "subjectAltName", stdin=s["ok_files_smtp_tls_server_crt"]).stdout
         self.assertEqual(re.findall(r"(?:DNS|IP Address|email|URI):[^,\s]+", san), [f"DNS:{SMTP_SERVER_NAME}"])
-        text = self.openssl("pkey", "-noout", "-text", stdin=s["commsgun_smtp_tls_server_key"]).stdout
+        text = self.openssl("pkey", "-noout", "-text", stdin=s["ok_files_smtp_tls_server_key"]).stdout
         self.assertIn("prime256v1", text)
         pub = lambda pem, *a: self.openssl(*a, stdin=pem).stdout  # noqa: E731
-        self.assertEqual(pub(s["commsgun_smtp_tls_server_key"], "pkey", "-pubout"),
-                         pub(s["commsgun_smtp_tls_server_crt"], "x509", "-noout", "-pubkey"))
-        self.assertNotEqual(s["commsgun_smtp_tls_ca_crt"], s["commsgun_smtp_tls_server_crt"])
+        self.assertEqual(pub(s["ok_files_smtp_tls_server_key"], "pkey", "-pubout"),
+                         pub(s["ok_files_smtp_tls_server_crt"], "x509", "-noout", "-pubkey"))
+        self.assertNotEqual(s["ok_files_smtp_tls_ca_crt"], s["ok_files_smtp_tls_server_crt"])
 
     def test_the_full_generator_writes_the_smtp_tls_set(self):
-        self.assertIn("commsgun_smtp_tls", init_secrets.TENANT_TLS_SETS)
+        self.assertIn("ok_files_smtp_tls", init_secrets.TENANT_TLS_SETS)
         self.assertIn("for base, name in TENANT_TLS_SETS.items() for k, v in tls_set_pki(base, name).items()}", SCRIPT.read_text())
 
 
-FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()),
-                                            tenant_test_vars.FIXTURE_REGISTRY)["edge_tenant_model"]
+FIXTURE_MODEL = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()))["edge_tenant_model"]
 FIXTURE_TLS = [f"ok_files_smtp_tls_{m}" for m in tenant_model.TLS_MEMBERS]
 FIXTURE_GENERATED = ["ok_internal_api_token", "ok_vapid_private_key", "ok_files_app_key_a", "authelia_client_secret_ok", "authelia_client_secret_ok_pbkdf2"]
 
 
 class TenantSecrets(unittest.TestCase):
-    """fill_missing with the fixture registry's tenants added to the core's keys."""
+    """fill_missing on a file holding the core's keys only: the example's tenants add theirs."""
 
     def held(self):
-        return {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
+        core_pairs = [k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")]
+        return {**OLD, **{k: "fake" for k in [*init_secrets.CORE_GENERATED, *core_pairs]}}
 
     def fill(self, held):
         with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)):

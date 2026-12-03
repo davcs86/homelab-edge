@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / "scripts/plan-report.py"
 ALLOW = ROOT / "plan-allow.txt"
 SECRET = "s3cr3t-" + "x" * 33
-HOST, PLAY = "edge-sfo3-01", "Configure the edge"
+HOST, PLAY = "edge-01", "Configure the edge"  # the example instance's edge host
 ANSIBLE_ENV = {"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
                "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_NOCOLOR": "1"}
 

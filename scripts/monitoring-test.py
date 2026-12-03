@@ -17,6 +17,8 @@ import tenant_model
 import tenant_test_vars
 from child_env import child_env
 
+tenant_test_vars.require_example()
+
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = yaml.safe_load((ROOT / "roles/monitoring/tasks/main.yml").read_text())
 DEADMAN = next(t for t in TASKS if t.get("name") == "Dead-man check script")["ansible.builtin.copy"]["content"]

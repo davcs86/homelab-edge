@@ -32,7 +32,11 @@ def _load(name, path):
 
 ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
 import instance  # noqa: E402  (scripts/ is on sys.path through tenant-stack-test)
+import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
+
+tenant_test_vars.require_example()
+EDGE_HOST = next(iter(yaml.safe_load(instance.inventory_file().read_text())["all"]["children"]["edge"]["hosts"]))
 COMMAND = re.compile(r"(command|shell|raw|script)$")  # the module name's last part, any collection
 INCLUDE_ROLE = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_role$")
 INCLUDE_TASKS = re.compile(r"^(ansible\.(builtin|legacy)\.)?(include|import)_tasks$")
@@ -1152,7 +1156,7 @@ class ClassificationBites(unittest.TestCase):
                 lambda: self.add(self.root / "playbooks/group_vars/all/more.yml", "ansible_check_mode: false\n"),
                 r"^ansible_check_mode set in playbooks/group_vars/all/more\.yml$"),
             "a host_vars directory beside the playbooks": (
-                lambda: self.add(self.root / "playbooks/host_vars/edge-sfo3-01.yml", "x: 1\n"),
+                lambda: self.add(self.root / "playbooks/host_vars" / f"{EDGE_HOST}.yml", "x: 1\n"),
                 r"^directory under playbooks/: playbooks/host_vars$"),
             "os in another function of tenant_model.py": (
                 lambda: self.add(self.root / "scripts/tenant_model.py", "\n\ndef _x():\n    os.system('rm /x')\n"),
