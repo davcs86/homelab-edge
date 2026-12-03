@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/check-instance.sh [<instance dir>] [--key FILE] [--start-images] [--caddy-image IMAGE] [--require-*]
+# Usage: check-instance.sh [<instance dir>] [--key FILE] [--start-images] [--caddy-image IMAGE] [--require-docker|-key|-rules]
 # Compares the instance with itself, the code or the policy's tests, never with a literal. Exit 1 a check failed, 2 usage.
 set -uo pipefail
 
@@ -8,7 +8,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$repo_root/scripts/child_env.sh"
 # The instance and the key travel as arguments, never through the caller's environment.
 EDGE_INSTANCE_DIR="" ANSIBLE_INVENTORY="" child_env_reexec "$0" "$@"; shift
-inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0
+inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0 require_rules=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --key) key="${2:?--key needs a file}"; shift 2 ;;
@@ -16,6 +16,7 @@ while [ $# -gt 0 ]; do
     --caddy-image) caddy_image="${2:?--caddy-image needs an image}"; shift 2 ;;
     --require-docker) require_docker=1; shift ;;
     --require-key) require_key=1; shift ;;
+    --require-rules) require_rules=1; shift ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) [ -z "$inst" ] || { echo "one instance directory only" >&2; exit 2; }; inst="$1"; shift ;;
   esac
@@ -41,9 +42,15 @@ run() { # <check> <command...>: PASS or FAIL with the command's output
   if "$@" >"$work/out" 2>&1; then ok "$name"; else bad "$name"; sed 's/^/  /' "$work/out" | tail -40; fi
 }
 docker_ok() { command -v docker >/dev/null && docker info >/dev/null 2>&1; }
-rules() { # <suite> <test ids...>: the suite's literal-free checks on this instance
-  local suite="$1"; shift
-  EDGE_CHECK_INSTANCE=1 python3 "scripts/$suite" "$@"
+rules() { # <check> <suite> <test ids...>: the suite's literal-free checks; any skipped test makes it a SKIP
+  local name="$1" rc
+  shift
+  python3 scripts/check_instance.py rules "$@" >"$work/out" 2>&1; rc=$?
+  case "$rc" in
+    0) ok "$name" ;;
+    3) skipped "$name" "$(tail -1 "$work/out")" "$require_rules" ;;
+    *) bad "$name"; sed 's/^/  /' "$work/out" | tail -40 ;;
+  esac
 }
 
 echo "instance: $EDGE_INSTANCE_DIR"
@@ -64,17 +71,17 @@ encrypted() {
   echo "$n SOPS files"
 }
 run "every secrets/*.sops.yaml is SOPS-encrypted" encrypted
-run "registry and manifests: schemas, the tenant model, pin form, the SMTP link" rules tenant-manifest-test.py \
+rules "registry and manifests: schemas, the tenant model, pin form, the SMTP link" tenant-manifest-test.py \
   Model.test_the_manifest_schema_stands_alone \
   CoreNames.test_site_passes_every_core_input_and_the_real_registry_builds_from_them InstanceRules
-run "every secret key the roles and the model read is in edge.sops.yaml" rules secrets-keys-test.py \
+rules "every secret key the roles and the model read is in edge.sops.yaml" secrets-keys-test.py \
   Repository.test_every_key_the_roles_read_is_in_the_committed_file
-run "init_secrets generates or knows every key the roles read, and every web client's" rules init-secrets-test.py \
+rules "init_secrets generates or knows every key the roles read, and every web client's" init-secrets-test.py \
   Registry.test_every_secret_the_roles_use_is_generated_or_known
-run "the core's OIDC client keys are the ones init_secrets makes" rules authelia-config-test.py Clients.test_the_client_keys_match_init_secrets
-run "zones: machines only under *.ts, services under *.private / *.public" rules portal-zones-test.py ZoneRules
-run "Gatus endpoint keys are unique" rules gatus-config-test.py Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints
-run "plan mode: site.yml and the instance's files are check-safe" rules check-mode-test.py Classification.test_site_is_check_safe
+rules "the core's OIDC client keys are the ones init_secrets makes" authelia-config-test.py Clients.test_the_client_keys_match_init_secrets
+rules "zones: machines only under *.ts, services under *.private / *.public" portal-zones-test.py ZoneRules
+rules "Gatus endpoint keys are unique" gatus-config-test.py Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints
+rules "plan mode: site.yml and the instance's files are check-safe" check-mode-test.py Classification.test_site_is_check_safe
 
 if docker_ok; then
   run "the policy parses and its tests block passes against a scratch headscale" scripts/policy-test.sh
@@ -134,11 +141,7 @@ syntax() {
 run "ansible-playbook --syntax-check of every playbook with this instance's inventory" syntax
 
 if [ -n "$key" ]; then
-  case "$(head -c 4096 "$key")" in
-    *AGE-SECRET-KEY-1*) export SOPS_AGE_KEY_FILE="$key" ;;
-    *) export SOPS_AGE_SSH_PRIVATE_KEY_FILE="$key" ;;
-  esac
-  run "secrets: every tenant's values pass its manifest's checks (decrypted in memory)" python3 scripts/check_instance.py secrets
+  run "secrets: every tenant's values pass its manifest's checks (decrypted in memory)" python3 scripts/check_instance.py secrets "$key"
 else
   skipped "secret values" "no decryption key (--key)" "$require_key"
 fi

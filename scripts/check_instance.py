@@ -2,18 +2,23 @@
 """scripts/check-instance.sh's Python steps, on the instance EDGE_INSTANCE_DIR names. Each compares the instance with
 itself or with the code, never with a literal value, and prints key names and counts, never a secret value.
 
+  check_instance.py rules <suite> <id>...  the suite's selected tests on this instance: exit 0 all ran and passed, 3 some
+                                           were skipped (the reasons printed), 1 a failure or no test ran
   check_instance.py fakes <out.json>       {"edge_secrets": ...}: a fake value of a usable shape for every key the
                                            instance's edge.sops.yaml holds (its key names are plaintext)
-  check_instance.py secrets                decrypts the instance's SOPS files in memory (the key comes from the caller's
-                                           SOPS_AGE_KEY_FILE or SOPS_AGE_SSH_PRIVATE_KEY_FILE) and checks every tenant's
-                                           secrets against its manifest; exit 1 naming keys and problems
+  check_instance.py secrets <key>          decrypts the instance's edge.sops.yaml in memory with the age or ssh key file
+                                           given and checks every tenant's secrets against its manifest; exit 1 naming
+                                           keys and problems
   check_instance.py start-images <dir>     starts each tenant's pinned images on its rendered compose file with fake
-                                           secrets, waits for health, then removes the project; exit 1 naming the tenant"""
+                                           secrets, waits for health and SETTLE_SECONDS more, fails a service that is not
+                                           running or has restarted, then removes the project; exit 1 naming the tenant"""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -25,7 +30,7 @@ import tenant_model  # noqa: E402
 from child_env import child_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSED_KEYS = ("SOPS_AGE_KEY_FILE", "SOPS_AGE_SSH_PRIVATE_KEY_FILE")
+SETTLE_SECONDS = 10  # after `up --wait`: a service without a healthcheck that exits has restarted by then
 
 
 def model():
@@ -53,6 +58,28 @@ def fake_value(key, held, m):
     return "fake-" + key.replace(".", "-").replace("[", "-").replace("]", "") + "-" + "x" * 32
 
 
+def outcome(rc, out):
+    """PASS, SKIP or FAIL of a unittest run, with what to print: a run with a skipped test is never PASS, nor one that
+    ran no test."""
+    ran = re.search(r"^Ran (\d+) tests?", out, re.M)
+    if rc or not ran or ran[1] == "0":
+        return "FAIL", out[-4000:]
+    skips = [m[1] for m in re.findall(r" \.\.\. skipped (['\"])(.*)\1$", out, re.M)]
+    if skips or "skipped=" in out:
+        return "SKIP", f"{len(skips)} of {ran[1]} skipped: " + "; ".join(sorted(set(skips)))
+    return "PASS", f"{ran[1]} test{'' if ran[1] == '1' else 's'}"
+
+
+def rules(suite, *ids):
+    """A suite's literal-free checks on this instance; exit 0 PASS, 3 SKIP, 1 FAIL."""
+    env = child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), "EDGE_CHECK_INSTANCE": "1"})
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / suite), "-v", *ids], capture_output=True, text=True, env=env,
+                       timeout=1800, cwd=ROOT)
+    status, said = outcome(r.returncode, r.stdout + r.stderr)
+    print(said)
+    sys.exit({"PASS": 0, "SKIP": 3}.get(status, 1))
+
+
 def fakes(out):
     v, m = model()
     held = file_keys()
@@ -68,9 +95,10 @@ def fakes(out):
     print(f"fake secrets: {len(s)} keys, the names of the instance's edge.sops.yaml")
 
 
-def secrets():
+def secrets(key):
     v, m = model()
-    env = child_env({k: os.environ[k] for k in PASSED_KEYS if os.environ.get(k)})
+    age = "AGE-SECRET-KEY-1" in Path(key).read_text(errors="replace")[:4096]
+    env = child_env({"SOPS_AGE_KEY_FILE" if age else "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(Path(key).resolve())})
     r = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(instance.secrets_dir() / "edge.sops.yaml")],
                        capture_output=True, env=env)
     if r.returncode:
@@ -81,6 +109,38 @@ def secrets():
         print(p)
     print(f"secrets: {len(real)} keys decrypted in memory; {len(m['tenants'])} tenants checked; {len(problems)} problems")
     sys.exit(1 if problems else 0)
+
+
+def install_secret_file(dst, content, uid, mode):
+    """dst owned by uid with mode, copied from an owner-only staged file: through sudo -n unless this process is root."""
+    staged = dst.with_name(f".{dst.name}.staged")
+    with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(content)
+    try:
+        cmd = ["install", "-o", str(uid), "-g", str(uid), "-m", mode, str(staged), str(dst)]
+        subprocess.run(cmd if os.geteuid() == 0 else ["sudo", "-n", *cmd], check=True, capture_output=True, env=child_env())
+    finally:
+        staged.unlink()
+
+
+def start(compose):
+    """Problems of `up --wait` on a compose project, as `service: status, N restarts` lines; [] when it started."""
+    up = subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "120"], capture_output=True, text=True,
+                        env=child_env(), timeout=600)
+    if up.returncode:
+        return [f"up: {up.stderr[-1500:]}"]
+    time.sleep(SETTLE_SECONDS)
+    ids = subprocess.run([*compose, "ps", "-aq"], capture_output=True, text=True, check=True, env=child_env(), timeout=60).stdout.split()
+    problems = []
+    for c in json.loads(subprocess.run(["docker", "inspect", *ids], capture_output=True, text=True, check=True, env=child_env(),
+                                       timeout=60).stdout) if ids else []:
+        state, restarts = c["State"], c["RestartCount"]
+        health = state.get("Health", {}).get("Status", "healthy")
+        if state["Status"] != "running" or restarts or health != "healthy":
+            name = c["Config"]["Labels"].get("com.docker.compose.service", c["Name"])
+            problems.append(f"{name}: {state['Status']}, {restarts} restart{'' if restarts == 1 else 's'}"
+                            + ("" if health == "healthy" else f", {health}"))
+    return problems
 
 
 def start_images(render_dir):
@@ -105,32 +165,35 @@ def start_images(render_dir):
             rendered = tenant_model.render(t, fake, v)
             ctx = {"authelia_public_hostname": v["authelia_public_hostname"], "ansible_managed": "check-instance"}
             files = snapshot.tenant_files(text, ctx, t, rendered)
-            for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
-                p = d / f["path"]
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(f["content"])
-                os.chown(p, f["uid"], f["uid"])
-                p.chmod(int(f["mode"], 8))
+            try:
+                for f in rendered["files"]:  # owner and mode as the role's "Secret files" task writes them
+                    (d / f["path"]).parent.mkdir(parents=True, exist_ok=True)
+                    install_secret_file(d / f["path"], f["content"], f["uid"], f["mode"])
+            except subprocess.CalledProcessError:
+                print(f"FAIL: {t['name']}: its secret files could not be given their owner (needs root or sudo -n)")
+                failed.append(t["name"])
+                continue
             c = yaml.safe_load(files.pop("compose.yml"))
             c["volumes"] = {k: None for k in c.get("volumes", {})}  # the project's own volumes, never an adopted one
-            c.pop("networks", None)
+            links = {lk["name"]: lk for lk in m["links"]}
+            for name, net in c.get("networks", {}).items():  # a link becomes the project's own network on its subnet
+                if net.get("external"):
+                    c["networks"][name] = {"ipam": {"config": [{"subnet": links[name]["subnet"]}]}}
             for svc in c["services"].values():
                 svc.pop("ports", None)  # nothing published on the runner
-                svc.pop("networks", None)  # the project's default network: a link's core side is not here
             for name, content in files.items():
                 p = d / name
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(content)
             (d / "compose.yml").write_text(yaml.safe_dump(c))
-            up = subprocess.run([*compose, "up", "-d", "--wait", "--wait-timeout", "120"], capture_output=True, text=True,
-                                env=child_env(), timeout=600)
-            if up.returncode:
+            problems = start(compose)
+            if problems:
                 logs = subprocess.run([*compose, "logs", "--no-color", "--tail", "20"], capture_output=True, text=True,
                                       env=child_env(), timeout=120).stdout
-                print(f"FAIL: {t['name']}: its pinned images did not start healthy\n{up.stderr[-1500:]}\n{logs[-3000:]}")
+                print(f"FAIL: {t['name']}: its pinned images did not stay up\n" + "\n".join(problems) + f"\n{logs[-3000:]}")
                 failed.append(t["name"])
             else:
-                print(f"PASS: {t['name']}: its pinned images start healthy")
+                print(f"PASS: {t['name']}: its pinned images start and stay up ({SETTLE_SECONDS}s, no restart)")
         finally:
             subprocess.run([*compose, "down", "-v", "--remove-orphans"], capture_output=True, env=child_env(), timeout=300)
             subprocess.run(["rm", "-rf", str(d)], env=child_env())
@@ -139,5 +202,5 @@ def start_images(render_dir):
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
-    {"fakes": lambda: fakes(*args), "secrets": secrets, "start-images": lambda: start_images(*args)}.get(
+    {"fakes": lambda: fakes(*args), "secrets": lambda: secrets(*args), "rules": lambda: rules(*args), "start-images": lambda: start_images(*args)}.get(
         cmd, lambda: sys.exit(__doc__))()

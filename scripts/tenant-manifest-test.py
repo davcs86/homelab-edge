@@ -1326,10 +1326,14 @@ class InstanceRules(RealModel):
         versions, docs = instance.tenant_versions().read_text(), instance.tenant_versions_doc().read_text()
         for t in self.v["edge_tenants"]:
             for image in t["images"].values():
+                if "repository" not in image:  # never bumped (onboard-service.md step 3)
+                    continue
                 with self.subTest(image["pin"]):
                     digest = bump_image_pin.current_pin(versions, image["pin"], image["repository"])
-                    self.assertNotEqual(bump_image_pin.replace_docs_row(docs, image["pin"], image["repository"], digest, "unknown",
-                                                                        "2000-01-01"), "")
+                    self.assertEqual(self.v[image["pin"]], f"{image['repository']}@{digest}")
+                    other = "sha256:" + ("1" if digest[7] == "0" else "0") * 64
+                    self.assertNotEqual(bump_image_pin.replace_docs_row(docs, image["pin"], image["repository"], other, "1" * 40,
+                                                                        "2000-01-01"), docs)
 
     def test_sso_smtp_points_at_the_link_that_provides_smtp(self):
         [link] = [lk for lk in self.v["edge_links"] if lk.get("provides") == "smtp" and lk["core_service"] == "authelia"]
@@ -1338,6 +1342,53 @@ class InstanceRules(RealModel):
         self.assertEqual(smtp["address"], link["address"])
         names = [d["server_name"] for d in tenant["secrets"].values() if d.get("kind") == "tls_set"]
         self.assertIn(smtp["tls_server_name"], names)
+
+
+class CheckInstanceRules(unittest.TestCase):
+    """scripts/check-instance.sh's rule checks on a scratch copy of the example: a rule outcome is PASS, SKIP (some tests
+    skipped, their reasons shown) or FAIL (a failure, or no test ran), and a registry entry the runbook allows passes."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.inst = self.tmp / "instance"
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.inst)
+
+    def rules(self, suite, *ids):
+        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst)})
+        return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), "rules", str(suite), *ids],
+                              capture_output=True, text=True, env=env, timeout=300, cwd=ROOT)
+
+    def test_a_skipped_test_is_a_skip_with_its_reason_and_no_test_is_a_failure(self):
+        suite = self.tmp / "suite.py"
+        suite.write_text("import unittest\nclass A(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+                         "    @unittest.skip(\"until the owner's answer\")\n    def test_skipped(self):\n        pass\n"
+                         "class Empty(unittest.TestCase):\n    pass\n"
+                         "unittest.main()\n")
+        cases = (("A.test_ok", 0, "1 test"), ("A", 3, "1 of 2 skipped: until the owner's answer"), ("Empty", 1, ""))
+        for ids, rc, said in cases:
+            with self.subTest(ids):
+                r = self.rules(suite, ids)
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertIn(said, r.stdout)
+
+    def test_an_image_without_a_repository_is_not_bumped_and_passes_the_pin_rule(self):
+        reg = instance.registry_file(self.inst)
+        v = yaml.safe_load(reg.read_text())
+        entry = next(e for e in v["edge_tenants"] if e["name"] == "ok-mcp")
+        del entry["source"]
+        for image in entry["images"].values():
+            del image["repository"]
+        reg.write_text(yaml.safe_dump(v, sort_keys=False))
+        r = self.rules("tenant-manifest-test.py", "InstanceRules.test_each_tenant_pin_is_in_the_form_the_bump_script_rewrites")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_pin_rule_fails_a_docs_row_it_cannot_rewrite(self):
+        docs = instance.tenant_versions_doc(self.inst)
+        docs.write_text(re.sub(r"`(ghcr\.io/example/ok-mcp)@sha256:[0-9a-f]{8}…`", r"`\1`", docs.read_text()))
+        r = self.rules("tenant-manifest-test.py", "InstanceRules.test_each_tenant_pin_is_in_the_form_the_bump_script_rewrites")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ok_mcp_image", r.stdout)
 
 
 class Inventory(RealModel):

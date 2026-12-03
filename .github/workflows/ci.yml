@@ -140,7 +140,7 @@ jobs:
             --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
             -t edge-caddy:ci roles/stack/files/caddy
       - name: check-instance on the owner's instance (secret values skipped without a key; tenant images started)
-        run: scripts/check-instance.sh instance --caddy-image edge-caddy:ci --start-images --require-docker
+        run: scripts/check-instance.sh instance --caddy-image edge-caddy:ci --start-images --require-docker --require-rules
 
   caddy:
     runs-on: ubuntu-24.04

@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import jinja2
@@ -1028,6 +1029,66 @@ class Stack(unittest.TestCase):
         cmd, env = as_root(["cat", str(record)], {})
         self.assertEqual(run(*cmd, env=env, check=True).stdout.strip(),
                          hashlib.sha256((self.fixture_values["ok_files_smtp_tls_server_crt"] + key).encode()).hexdigest())
+
+
+# ---------- scripts/check-instance.sh --start-images (scripts/check_instance.py) ----------
+check_instance = _load("check_instance", "scripts/check_instance.py")
+
+
+class StartImagesFiles(unittest.TestCase):
+    """A tenant's secret files get their uid and mode through `install` from an owner-only staged copy: under sudo -n when
+    not root (a CI runner), directly as root."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "bin").mkdir()
+        self.log = self.tmp / "argv"
+        for name in ("sudo", "install"):  # record the call and the staged copy's mode; the copy itself is not made
+            fake = self.tmp / "bin" / name
+            fake.write_text(f'#!/bin/sh\necho "{name} $* staged=$(stat -c %a "$(eval echo \\${{$(($#-1))}})")" >> {self.log}\n')
+            fake.chmod(0o755)
+
+    def install(self, euid):
+        dst = self.tmp / "files/api/server.key"
+        dst.parent.mkdir(parents=True)
+        env = child_env({"PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin"})
+        with unittest.mock.patch.object(check_instance.os, "geteuid", return_value=euid), \
+                unittest.mock.patch.object(check_instance, "child_env", return_value=env):
+            check_instance.install_secret_file(dst, "-----BEGIN X-----\n", 10001, "0400")
+        self.assertEqual(sorted(p.name for p in dst.parent.iterdir()), [], "the staged copy is removed")
+        return self.log.read_text().split("\n")[0], str(dst)
+
+    def test_not_root_goes_through_sudo_n(self):
+        line, dst = self.install(1001)
+        self.assertRegex(line, rf"^sudo -n install -o 10001 -g 10001 -m 0400 \S+ {re.escape(dst)} staged=600$")
+
+    def test_root_installs_directly(self):
+        line, dst = self.install(0)
+        self.assertRegex(line, rf"^install -o 10001 -g 10001 -m 0400 \S+ {re.escape(dst)} staged=600$")
+
+
+@unittest.skipUnless(REQUIRE or docker_ready(), "a Docker daemon is required")
+class StartImages(unittest.TestCase):
+    """A tenant counts as started only when every service runs with no restart after the settle period: a service with
+    no healthcheck that exits and restarts fails, whatever `up --wait` returned."""
+
+    def project(self, name, entrypoint):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "compose.yml").write_text(yaml.safe_dump({"services": {"svc": {
+            "image": STANDIN, "entrypoint": entrypoint, "restart": "unless-stopped", "healthcheck": {"disable": True}}}}))
+        compose = ["docker", "compose", "-p", f"start-images-test-{name}-{os.getpid()}", "-f", str(d / "compose.yml")]
+        self.addCleanup(run, *compose, "down", "-v", "--remove-orphans")
+        return compose
+
+    def test_a_crash_loop_without_a_healthcheck_fails(self):
+        problems = check_instance.start(self.project("crash", ["sh", "-c", "sleep 1; exit 1"]))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"^svc: (restarting|exited|running), [1-9]\d* restarts?$")
+
+    def test_a_steady_service_passes(self):
+        self.assertEqual(check_instance.start(self.project("steady", ["sleep", "86400"])), [])
 
 
 if __name__ == "__main__":
