@@ -7,7 +7,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -770,10 +769,12 @@ class Tenant(unittest.TestCase):
             ran = run_bump(tenant, prs=open_pr, ci_runs=[{"headSha": HEAD_SHA}])
             self.assertEqual(ran["rc"], 0, ran["out"])
             self.assertIn(message, ran["out"])
+            self.assertEqual(ran["summary"], message.replace(API_NEW, f"`{API_NEW}`") + "\n")
             self.assert_nothing_written(ran)
             self.assertEqual(dispatches(ran["calls"]), [])
             missing = run_bump(tenant, prs=open_pr, ci_runs=[{"headSha": "0" * 40}])
             self.assert_nothing_written(missing)
+            self.assertEqual(missing["summary"], ran["summary"])
             self.assertIn(f"No ci run for its head {HEAD_SHA}; starting one.", missing["out"])
             self.assertEqual(dispatches(missing["calls"]), [["workflow", "run", "ci.yml", "--ref", f"bump/{tenant}"]])
 
@@ -787,7 +788,7 @@ class Tenant(unittest.TestCase):
         edits = writes_by_gh_api(run["calls"])
         self.assertEqual([e["argv"][:4] for e in edits], [["api", "-X", "PATCH", "repos/owner/repo/pulls/7"]])
         self.assertIn(f"title={title}", edits[0]["argv"])
-        self.assertIn("Updated https://github.com/owner/repo/pull/7", run["summary"])
+        self.assertEqual(run["summary"], "Updated https://github.com/owner/repo/pull/7\n")
         self.assertIn("https://github.com/owner/repo/pull/7 is 2 commit(s) behind main; rebuilding its branch.\n", run["out"])
 
     def test_a_new_pr_is_one_bot_commit_on_main_with_the_whole_body(self):
@@ -825,6 +826,7 @@ class Tenant(unittest.TestCase):
             run = run_bump(tenant, prs=[pr_json("CLOSED", 9, title_for(matrix()[tenant], NEWS))])
             self.assertEqual(run["rc"], 0, run["out"])
             self.assertIn("::warning::" + message, run["out"])
+            self.assertEqual(run["summary"], message.replace(API_NEW, f"`{API_NEW}`") + "\n")
             self.assert_nothing_written(run)
             self.assertEqual(dispatches(run["calls"]), [])
 
