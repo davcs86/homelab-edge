@@ -678,8 +678,12 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
         if raw:
             env["DIGESTS"] = raw
         r = subprocess.run(["bash", str(ROOT / "scripts/bump-tenant.sh")], cwd=d, env=env, capture_output=True, text=True, check=False)
+        calls = [json.loads(l.replace(d, "<tmp>")) for l in log.read_text().splitlines()] if log.exists() else []
+        for c in calls:  # every git command names the instance's repository; the argv the tests read starts after it
+            if c["cmd"] == "git":
+                c["in"], c["argv"] = (c["argv"][1], c["argv"][2:]) if c["argv"][:1] == ["-C"] else (None, c["argv"])
         return {"rc": r.returncode, "out": r.stdout + r.stderr, "summary": summary.read_text() if summary.exists() else "",
-                "calls": [json.loads(l.replace(d, "<tmp>")) for l in log.read_text().splitlines()] if log.exists() else [],
+                "calls": calls,
                 "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists()}
 
 
@@ -712,6 +716,7 @@ class Tenant(unittest.TestCase):
     def assert_rebuilt(self, run, tenant):
         branch = f"bump/{tenant}"
         self.assertEqual(calls_of(run, "git", "checkout")[0]["argv"], ["checkout", "-B", branch])
+        self.assertEqual({c["in"] for c in calls_of(run, "git")}, {f"<tmp>/{INST}"})  # never the directory the script runs in
         self.assertEqual([c["argv"] for c in calls_of(run, "git", "push")],
                          [["push", "--force", f"https://x-access-token:{SECRET}@github.com/owner/repo.git", f"HEAD:refs/heads/{branch}"]])
         self.assertEqual(dispatches(run["calls"]), [["workflow", "run", "ci.yml", "--ref", branch]])

@@ -22,6 +22,7 @@ tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # workflow file -> job
+PUSH = 'git -C "$EDGE_INSTANCE_DIR" push '  # in the instance's repository, wherever the step runs
 
 
 def load(name):
@@ -37,7 +38,7 @@ def step_by_id(name, sid):
 
 
 def push_step(name):
-    return next(s for s in steps(name) if "git push" in s.get("run", ""))
+    return next(s for s in steps(name) if PUSH in s.get("run", ""))
 
 
 class Wiring(unittest.TestCase):
@@ -45,7 +46,8 @@ class Wiring(unittest.TestCase):
         for name in PUSHERS:
             text = (WF / f"{name}.yml").read_text()
             self.assertNotIn("git push origin", text, name)
-            self.assertEqual(len(re.findall(r"git push ", text)), 1, name)
+            self.assertEqual(len(re.findall(r"\bgit\b[^\n]*\bpush ", text)), 1, name)
+            self.assertEqual(text.count(PUSH), 1, name)
             p = push_step(name)
             self.assertEqual(p["env"], {"PUSH_TOKEN": "${{ secrets.PUSH_TOKEN }}"}, name)
             self.assertIn("steps.stage.outputs.changed == 'true'", p["if"], name)
@@ -87,7 +89,7 @@ class PushStep(unittest.TestCase):
             fake.chmod(0o755)
             log = Path(d, "log")
             env = child_env({"PATH": f"{d}:{caller_path()}", "FAKE_GIT_LOG": str(log), "PUSH_TOKEN": token,
-                             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main"})
+                             "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main", "EDGE_INSTANCE_DIR": "/the/instance"})
             r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
             return r, (log.read_text().split() if log.exists() else None)
 
@@ -95,7 +97,7 @@ class PushStep(unittest.TestCase):
         for name in PUSHERS:
             r, argv = self.run_push(name, "TOKEN123")
             self.assertEqual(r.returncode, 0, (name, r.stderr))
-            self.assertEqual(argv, ["push", "https://x-access-token:TOKEN123@github.com/owner/repo.git", "HEAD:main"], name)
+            self.assertEqual(argv, ["-C", "/the/instance", "push", "https://x-access-token:TOKEN123@github.com/owner/repo.git", "HEAD:main"], name)
             self.assertNotIn("TOKEN123", r.stdout + r.stderr)
 
     def test_an_empty_token_is_an_explicit_error_and_nothing_is_pushed(self):
@@ -108,15 +110,22 @@ class PushStep(unittest.TestCase):
 
 class StageStep(unittest.TestCase):
     """Runs each staging script in a throwaway repo, with the resolver and an instance in it: no change -> changed=false and
-    exit 0; a change -> one commit and changed=true. files are the instance's paths, as functions of its directory."""
+    exit 0; a change -> one commit and changed=true. files are the instance's paths, as functions of its directory.
+    nested: the script runs in a second repository inside the first (the platform's tree), which must stay untouched."""
 
-    def run_stage(self, name, files, env=None, change=True):
+    def run_stage(self, name, files, env=None, change=True, nested=False):
         script = re.sub(r"\$\{\{[^}]*\}\}", "X", step_by_id(name, "stage")["run"])
         with tempfile.TemporaryDirectory() as d:
-            sh = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
+            sh = lambda *a, cwd=d: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
             sh("git", "init", "-q", "-b", "main")
-            Path(d, "scripts").mkdir()
-            shutil.copy(ROOT / "scripts/instance.sh", Path(d, "scripts/instance.sh"))
+            root = Path(d, "platform") if nested else Path(d)
+            Path(root, "scripts").mkdir(parents=True)
+            shutil.copy(ROOT / "scripts/instance.sh", Path(root, "scripts/instance.sh"))
+            if nested:
+                Path(d, ".gitignore").write_text("/platform/\n")
+                sh("git", "init", "-q", "-b", "main", cwd=root)
+                sh("git", "add", "-A", cwd=root)
+                sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "platform", cwd=root)
             inst = Path(d, "inst")
             inst.mkdir()
             paths = [f(inst) for f in files]
@@ -129,10 +138,13 @@ class StageStep(unittest.TestCase):
                 paths[0].write_text("new\n")
             out = Path(d, "out")
             out.touch()
-            r = subprocess.run(["bash", "-e", "-c", script], cwd=d,
+            r = subprocess.run(["bash", "-e", "-c", script], cwd=root,
                                env=child_env({"GITHUB_OUTPUT": str(out), "EDGE_INSTANCE_DIR": str(inst), **(env or {})}),
                                capture_output=True, text=True, check=False)
             commits = sh("git", "rev-list", "--count", "HEAD").stdout.strip()
+            if nested:
+                self.assertEqual(sh("git", "status", "--porcelain", cwd=root).stdout, "", name)
+                self.assertEqual(sh("git", "rev-list", "--count", "HEAD", cwd=root).stdout.strip(), "1", name)
             return r, out.read_text().strip(), commits
 
     def test_each_workflow_commits_only_when_its_file_changed(self):
@@ -141,10 +153,11 @@ class StageStep(unittest.TestCase):
                  "deploy": [lambda i: instance.vars_dir(i) / "generated.yml", lambda i: instance.inventory_dir(i) / "known_hosts",
                             lambda i: instance.secrets_dir(i) / "deploy-authkey.sops.yaml"]}
         for name, files in cases.items():
-            r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=True)
-            self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), (name, r.stderr))
-            r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=False)
-            self.assertEqual((r.returncode, out, commits), (0, "changed=false", "1"), (name, r.stderr))
+            for nested in (False, True):
+                r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=True, nested=nested)
+                self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), (name, nested, r.stderr))
+                r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=False, nested=nested)
+                self.assertEqual((r.returncode, out, commits), (0, "changed=false", "1"), (name, nested, r.stderr))
 
     def test_deploy_ignores_state_files_that_do_not_exist(self):
         r, out, _ = self.run_stage("deploy", [lambda i: instance.vars_dir(i) / "generated.yml"], change=False)
