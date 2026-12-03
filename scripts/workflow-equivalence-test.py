@@ -27,7 +27,7 @@ STATE = ("deploy", "init-secrets", "node-admin")  # the ones that commit state
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 PLATFORM_CHECKOUT = {"uses": CHECKOUT, "with": {"repository": "${{ inputs.platform_repository || github.repository }}",
                                                  "ref": "${{ inputs.platform_ref }}", "path": "platform", "persist-credentials": False}}
-PREFLIGHT = "The named state token is set"
+PREFLIGHT = "The state token is set"
 GUARD = "The platform's tree is unchanged"
 WHERE = "Where this workflow file lives (informational; nothing reads it)"
 IN_INSTANCE = 'git -C "$EDGE_INSTANCE_DIR" '
@@ -37,15 +37,15 @@ OLD_PUSH_BODY = """if [ -z "$PUSH_TOKEN" ]; then
 fi
 git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 """
-NEW_PUSH_BODY = """if [ -n "$STATE_TOKEN_SECRET" ] && [ -z "$STATE_TOKEN" ]; then
-  echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+NEW_PUSH_BODY = """if [ "$STATE_TOKEN_REQUIRED" = true ] && [ -z "$STATE_TOKEN" ]; then
+  echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
   exit 1
 fi
 token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
 git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 """
-NEW_PUSH_ENV = {"STATE_TOKEN": "${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}",
-                "STATE_TOKEN_SECRET": "${{ inputs.state_token_secret }}", "WORKFLOW_TOKEN": "${{ github.token }}"}
+NEW_PUSH_ENV = {"STATE_TOKEN": "${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}",
+                "STATE_TOKEN_REQUIRED": "${{ inputs.state_token_required }}", "WORKFLOW_TOKEN": "${{ github.token }}"}
 
 
 def git(*args):
@@ -125,7 +125,7 @@ def state_in_the_instance(job, new):
 
 
 def token_by_name(job, new):
-    """The push token is the secret the caller names, else the workflow token; the named one must still be set."""
+    """The push token is PUSH_TOKEN when the caller requires it, else the workflow token; a required one must still be set."""
     (s,) = run_steps_with(job, "git push ")
     assert s["env"] == {"PUSH_TOKEN": "${{ secrets.PUSH_TOKEN }}"} and s["run"] == OLD_PUSH_BODY, s
     s["env"], s["run"] = copy.deepcopy(NEW_PUSH_ENV), NEW_PUSH_BODY
@@ -178,7 +178,7 @@ CHANGED_INPUTS = {"deploy": {"mode": (
     {"options": ["tailnet", "provision", "bootstrap"]}, {"options": ["tailnet", "plan", "provision", "bootstrap"]},
     "the plan mode is one more option, and one more sentence of the description")}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
-COMMON = {"platform_ref", "platform_repository", "instance_path", "environment", "state_token_secret"}
+COMMON = {"platform_ref", "platform_repository", "instance_path", "environment", "state_token_required"}
 
 
 class Equivalence(unittest.TestCase):

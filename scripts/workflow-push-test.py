@@ -24,11 +24,11 @@ tenant_test_vars.require_example()
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # caller workflow -> the called workflow's job
 PUSH = 'git -C "$EDGE_INSTANCE_DIR" push '  # in the instance's repository, wherever the step runs
-PREFLIGHT = "The named state token is set"
-TOKEN = "${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}"
+PREFLIGHT = "The state token is set"
+TOKEN = "${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}"
 # What may run before the pre-flight: the two checkouts, which change nothing.
-CONDITIONS = {"deploy": "inputs.state_token_secret != ''", "init-secrets": "inputs.state_token_secret != ''",
-              "node-admin": "inputs.state_token_secret != '' && inputs.action == 'mint-ci-key'"}
+CONDITIONS = {"deploy": "inputs.state_token_required", "init-secrets": "inputs.state_token_required",
+              "node-admin": "inputs.state_token_required && inputs.action == 'mint-ci-key'"}
 
 
 def path(name):
@@ -69,19 +69,14 @@ class Wiring(unittest.TestCase):
             self.assertEqual(len(re.findall(r"\bgit\b[^\n]*\bpush ", text)), 1, name)
             self.assertEqual(text.count(PUSH), 1, name)
             p = push_step(name)
-            self.assertEqual(p["env"], {"STATE_TOKEN": TOKEN, "STATE_TOKEN_SECRET": "${{ inputs.state_token_secret }}",
+            self.assertEqual(p["env"], {"STATE_TOKEN": TOKEN, "STATE_TOKEN_REQUIRED": "${{ inputs.state_token_required }}",
                                         "WORKFLOW_TOKEN": "${{ github.token }}"}, name)
             self.assertIn("steps.stage.outputs.changed == 'true'", p["if"], name)
             self.assertIn("github-push-token.md", p["run"], name)
 
-    def test_a_secret_is_looked_up_by_name_only_for_the_state_token(self):
+    def test_no_secret_is_looked_up_by_a_computed_name(self):
         for f in WF.glob("*.yml"):
-            holders = [s.get("name") for job in yaml.safe_load(f.read_text())["jobs"].values() for s in job.get("steps", [])
-                       if "secrets[" in yaml.dump(s)]
-            name = f.stem.removeprefix("edge-")
-            want = [PREFLIGHT, push_step(name)["name"]] if f.stem.startswith("edge-") and name in PUSHERS else []
-            self.assertEqual(holders, want, f.name)
-            self.assertEqual(f.read_text().count("secrets["), len(want), f.name)
+            self.assertNotIn("secrets[", f.read_text(), f.name)
 
     def test_the_named_token_is_checked_before_anything_changes(self):
         """Only the two checkouts precede it; an empty named secret is today's explicit error, before a play or a commit."""
@@ -94,11 +89,10 @@ class Wiring(unittest.TestCase):
                 self.assertTrue(before["uses"].startswith("actions/checkout@"), name)
             pre = preflight(name)
             self.assertEqual(pre["if"], CONDITIONS[name], name)
-            self.assertEqual(pre["env"], {"STATE_TOKEN": "${{ secrets[inputs.state_token_secret] }}",
-                                          "STATE_TOKEN_SECRET": "${{ inputs.state_token_secret }}"}, name)
+            self.assertEqual(pre["env"], {"STATE_TOKEN": "${{ secrets.PUSH_TOKEN }}"}, name)
             for token, rc in (("", 1), ("TOKEN123", 0)):
                 r = subprocess.run(["bash", "-e", "-c", pre["run"]], capture_output=True, text=True, check=False,
-                                   env=child_env({"STATE_TOKEN": token, "STATE_TOKEN_SECRET": "PUSH_TOKEN"}))
+                                   env=child_env({"STATE_TOKEN": token}))
                 self.assertEqual(r.returncode, rc, name)
                 self.assertEqual("::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)" in r.stdout,
                                  rc == 1, name)
@@ -120,19 +114,14 @@ class Wiring(unittest.TestCase):
             self.assertNotIn("create-github-app-token", f.read_text(), f.name)
             self.assertNotIn("PUSH_APP", f.read_text(), f.name)
 
-    def test_the_pat_is_named_only_by_the_callers_that_commit_state_and_only_for_production(self):
-        holders = []
-        for f in WF.glob("*.yml"):
-            text = f.read_text()
-            if "PUSH_TOKEN" not in text:
-                continue
-            holders.append(f.stem)
-            self.assertEqual(text.count("PUSH_TOKEN"), 1, f.name)
-            job = caller(f.stem)
-            self.assertEqual(job["with"]["state_token_secret"], "PUSH_TOKEN", f.name)
-            self.assertEqual(job["with"]["environment"], "production", f.name)
-            self.assertEqual(job["secrets"], "inherit", f.name)
-        self.assertEqual(sorted(holders), sorted(PUSHERS))
+    def test_the_pat_is_read_only_by_the_workflows_that_commit_state_and_required_only_for_production(self):
+        named = sorted(f.stem for f in WF.glob("*.yml") if "PUSH_TOKEN" in f.read_text())
+        self.assertEqual(named, sorted(f"edge-{n}" for n in PUSHERS))
+        for name in PUSHERS:
+            job = caller(name)
+            self.assertIs(job["with"]["state_token_required"], True, name)
+            self.assertEqual(job["with"]["environment"], "production", name)
+            self.assertEqual(job["secrets"], "inherit", name)
         for name in PUSHERS:  # the job that reads the token runs in the environment the caller names
             self.assertEqual(load(name)["jobs"][PUSHERS[name]]["environment"], "${{ inputs.environment }}", name)
 
@@ -165,14 +154,14 @@ class Wiring(unittest.TestCase):
 class PushStep(unittest.TestCase):
     """Runs the push script with a fake git first in PATH, to see exactly what it would push and where."""
 
-    def run_push(self, name, token, secret="PUSH_TOKEN"):
+    def run_push(self, name, token, required="true"):
         script = push_step(name)["run"]
         with tempfile.TemporaryDirectory() as d:
             fake = Path(d, "git")
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_GIT_LOG"\n')
             fake.chmod(0o755)
             log = Path(d, "log")
-            env = child_env({"PATH": f"{d}:{caller_path()}", "FAKE_GIT_LOG": str(log), "STATE_TOKEN": token, "STATE_TOKEN_SECRET": secret,
+            env = child_env({"PATH": f"{d}:{caller_path()}", "FAKE_GIT_LOG": str(log), "STATE_TOKEN": token, "STATE_TOKEN_REQUIRED": required,
                              "WORKFLOW_TOKEN": "WORKFLOW456", "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main",
                              "EDGE_INSTANCE_DIR": "/the/instance"})
             r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
@@ -195,7 +184,7 @@ class PushStep(unittest.TestCase):
 
     def test_without_a_named_token_the_workflow_token_pushes(self):
         for name in PUSHERS:
-            r, argv = self.run_push(name, "", secret="")
+            r, argv = self.run_push(name, "", required="false")
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertEqual(argv, ["-C", "/the/instance", "push", "https://x-access-token:WORKFLOW456@github.com/owner/repo.git", "HEAD:main"], name)
             self.assertNotIn("WORKFLOW456", r.stdout + r.stderr)

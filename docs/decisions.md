@@ -173,10 +173,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `github.sha`). `scripts/workflow-equivalence-test.py` holds each called job equal to the old job at `2a34c39` plus a
   list of differences, each with its reason; it reads the old files from git, so CI's `lint` job fetches full history,
   and in a clone without that commit it fails naming it. Decided with it:
-  - **The state token is named, not spelled.** The caller passes `state_token_secret: PUSH_TOKEN` and `secrets: inherit`;
-    the called workflow reads `secrets[inputs.state_token_secret]` and uses the workflow token when no name is given. A
-    named secret that is empty fails in a pre-flight step, before anything changes. The cost: the called workflows can
-    read every secret the caller's job can, as the old jobs could.
+  - **The state token is the `production` environment secret `PUSH_TOKEN`, read by a fixed name.** The caller passes
+    `state_token_required: true` and `secrets: inherit`; with it false the workflow token pushes. A required token that is
+    empty fails in a pre-flight step, before anything changes. Not chosen: a lookup by a name held in an input
+    (`secrets[inputs.x]`; CodeQL flags it, because GitHub then sends every secret to the runner), and an explicit
+    `secrets:` map in the callers (a caller job has no environment, so the `production` secrets would arrive empty,
+    or have to become repository secrets and lose the reviewer gate).
   - **`deploy` asks for the edge host's name** (`confirm`), checked in a first job that has no environment and reads no
     secret; every other job needs it. The name comes from the instance's inventory, never from the workflow.
   - **Mode `plan` is its own job, not a flag on the deploy job** (stage 4, task 2). It runs `site.yml --check --diff`
@@ -184,8 +186,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     deploy job is skipped in that mode. A flag on the deploy job would have left the DigitalOcean token, the state token
     and the staging steps one condition away from a plan (`docs/runbooks/recovery.md` § Plan a deploy).
   - **Assumed from GitHub's documentation, provable only by a run on GitHub:** A1, a secret can be looked up by a name
-    held in an input (`secrets[inputs.x]`); the first run that commits state proves it, and the fallback is an explicit
-    `secrets:` map in the three callers plus a declared `workflow_call` secret. A2, the `production` environment's
+    held in an input (`secrets[inputs.x]`), is no longer assumed: the fixed name `PUSH_TOKEN` replaced it. A2, the `production` environment's
     branch rule and required reviewer apply to a called job that names the environment through an input. A3, an empty
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
     before any setup step.

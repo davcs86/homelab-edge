@@ -23,9 +23,9 @@ One more workflow, `bump-tenants`, does not commit to `main`: for each tenant it
 ## What the workflows do
 
 The steps live in the reusable workflows `edge-deploy`, `edge-init-secrets` and `edge-node-admin`; the three callers of the
-same names without `edge-` pass them `state_token_secret: PUSH_TOKEN`, `environment: production` and `secrets: inherit`. The
-called workflow never spells the secret's name: it reads the secret the caller names (`secrets[inputs.state_token_secret]`),
-and pushes with the workflow token when the caller names none (a repository whose branch accepts that token).
+same names without `edge-` pass them `state_token_required: true`, `environment: production` and `secrets: inherit`. The
+called workflow reads the environment secret `PUSH_TOKEN` by that fixed name, and pushes with the workflow token when
+`state_token_required` is false (a repository whose branch accepts that token).
 
 Each stages its files in the instance's repository (`git -C "$EDGE_INSTANCE_DIR"`); only if something changed does it `git push`
 to the branch it runs on, with the named token in the URL. The default `GITHUB_TOKEN` is read-only and the checkout does not
@@ -45,5 +45,5 @@ that `PUSH_TOKEN` is named only by the three callers and only together with the 
 - `GH013` again: your role is not on the bypass list, or you edited a different ruleset than the one that targets `main`.
 - `403` / `Permission denied`: the token lacks Contents write on this repository, or has expired.
 - The job waits forever: the run needs approval on `production` (it always does).
-- `set the PUSH_TOKEN secret` although the secret exists in `production`: the secret did not reach the called workflow. The
-  lookup by name is the one thing no test here can prove (`docs/decisions.md`, reusable workflows, A1); the fallback is written there.
+- `set the PUSH_TOKEN secret` although the secret exists in `production`: the secret did not reach the called workflow. Check
+  that the caller passes `secrets: inherit` and `environment: production`, and that the run was approved.

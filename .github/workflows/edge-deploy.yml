@@ -21,10 +21,10 @@ on:
         description: The caller's environment that holds the secrets; empty for repository secrets
         type: string
         default: ""
-      state_token_secret:
-        description: Name of the secret that pushes state commits; empty pushes with the workflow token
-        type: string
-        default: ""
+      state_token_required:
+        description: Push state commits with the PUSH_TOKEN secret, failing before anything changes when it is empty; false pushes with the workflow token
+        type: boolean
+        default: false
       mode:
         description: tailnet, plan, provision or bootstrap
         type: string
@@ -103,14 +103,13 @@ jobs:
           ref: ${{ inputs.platform_ref }}
           path: platform
           persist-credentials: false
-      - name: The named state token is set
-        if: inputs.state_token_secret != ''
+      - name: The state token is set
+        if: inputs.state_token_required
         env:
-          STATE_TOKEN: ${{ secrets[inputs.state_token_secret] }}
-          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+          STATE_TOKEN: ${{ secrets.PUSH_TOKEN }}
         run: |
           if [ -z "$STATE_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
             exit 1
           fi
 
@@ -214,12 +213,12 @@ jobs:
       - name: Push to ${{ github.ref_name }}
         if: always() && steps.stage.outputs.changed == 'true'
         env:
-          STATE_TOKEN: ${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}
-          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+          STATE_TOKEN: ${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}
+          STATE_TOKEN_REQUIRED: ${{ inputs.state_token_required }}
           WORKFLOW_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$STATE_TOKEN_SECRET" ] && [ -z "$STATE_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+          if [ "$STATE_TOKEN_REQUIRED" = true ] && [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
             exit 1
           fi
           token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
