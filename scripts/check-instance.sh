@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: check-instance.sh [<instance dir>] [--key FILE] [--start-images] [--caddy-image IMAGE] [--require-docker|-key|-rules]
+# Usage: check-instance.sh [<dir>] [--key F] [--start-images [--start-skip T=REASON]...] [--caddy-image I] [--require-docker|-key|-rules]
 # Compares the instance with itself, the code or the policy's tests, never with a literal. Exit 1 a check failed, 2 usage.
 set -uo pipefail
 
@@ -8,11 +8,14 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$repo_root/scripts/child_env.sh"
 # The instance and the key travel as arguments, never through the caller's environment.
 EDGE_INSTANCE_DIR="" ANSIBLE_INVENTORY="" child_env_reexec "$0" "$@"; shift
-inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0 require_rules=0
+inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0 require_rules=0 start_skip=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --key) key="${2:?--key needs a file}"; shift 2 ;;
     --start-images) start_images=1; shift ;;
+    --start-skip)
+      [[ "${2:-}" == ?*=?* ]] || { echo "--start-skip needs <tenant>=<reason>, both non-empty" >&2; exit 2; }
+      start_skip+=("$2"); shift 2 ;;
     --caddy-image) caddy_image="${2:?--caddy-image needs an image}"; shift 2 ;;
     --require-docker) require_docker=1; shift ;;
     --require-key) require_key=1; shift ;;
@@ -26,6 +29,12 @@ cd "$repo_root" || exit 2
 export EDGE_INSTANCE_DIR="${inst:-instance}"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh" || exit 2
+if [ ${#start_skip[@]} -gt 0 ]; then
+  tenants="$(python3 scripts/check_instance.py tenants)" || exit 2
+  for s in "${start_skip[@]}"; do
+    grep -qxF -- "${s%%=*}" <<<"$tenants" || { echo "--start-skip: no tenant ${s%%=*} in this instance" >&2; exit 2; }
+  done
+fi
 work="$(mktemp -d)"
 # shellcheck disable=SC2317,SC2329  # invoked via trap
 cleanup() { rm -rf "$work"; }
@@ -150,11 +159,16 @@ fi
 if [ "$start_images" = 1 ]; then
   if docker_ok; then
     cp "$work/fake-secrets.json" "$work/render/"
-    if python3 scripts/check_instance.py start-images "$work/render" >"$work/out" 2>&1; then status=0; else status=1; fi
+    skip_args=()
+    for s in "${start_skip[@]}"; do skip_args+=(--skip "${s%%=*}"); done
+    if python3 scripts/check_instance.py start-images "$work/render" "${skip_args[@]}" >"$work/out" 2>&1; then status=0; else status=1; fi
     grep -E '^(PASS|FAIL|SKIP): ' "$work/out" | sed 's/^/  /'
+    # Asked for by the caller, so never made a failure by --require-*; never counted as passed.
+    for s in "${start_skip[@]}"; do skipped "start images: ${s%%=*}" "${s#*=} (--start-skip)" 0; done
     n="$(grep -c '^SKIP: ' "$work/out")"
     if [ "$n" -gt 0 ]; then skipped "start images" "$n tenant(s) without usable fake secrets" "$require_docker"; fi
-    if [ "$status" = 0 ]; then ok "each started tenant's pinned images are healthy"; else bad "a tenant's pinned images did not start healthy"; sed 's/^/  /' "$work/out" | grep -vE '^  (PASS|SKIP): ' | tail -40; fi
+    if [ "$status" != 0 ]; then bad "a tenant's pinned images did not start healthy"; sed 's/^/  /' "$work/out" | grep -vE '^  (PASS|SKIP): ' | tail -40
+    elif grep -q '^PASS: ' "$work/out"; then ok "each started tenant's pinned images are healthy"; fi
   else
     skipped "start images" "no Docker daemon" "$require_docker"
   fi

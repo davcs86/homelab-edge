@@ -9,7 +9,9 @@ itself or with the code, never with a literal value, and prints key names and co
   check_instance.py secrets <key>          decrypts the instance's edge.sops.yaml in memory with the age or ssh key file
                                            given and checks every tenant's secrets against its manifest; exit 1 naming
                                            keys and problems
-  check_instance.py start-images <dir>     starts each tenant's pinned images on its rendered compose file with fake
+  check_instance.py tenants                the instance's tenant names, one per line
+  check_instance.py start-images <dir> [--skip <tenant>]...
+                                           starts each tenant's pinned images on its rendered compose file with fake
                                            secrets, waits for health and SETTLE_SECONDS more, fails a service that is not
                                            running or has restarted, then removes the project; exit 1 naming the tenant"""
 import json
@@ -145,7 +147,11 @@ def start(compose):
     return problems
 
 
-def start_images(render_dir):
+def tenants():
+    print("\n".join(t["name"] for t in model()[1]["tenants"]))
+
+
+def start_images(render_dir, *args):
     """Each tenant's compose file as the deploy renders it, its env and secret files from fake values, started alone."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("tenant_snapshot", ROOT / "scripts/tenant-snapshot.py")
@@ -153,8 +159,11 @@ def start_images(render_dir):
     spec.loader.exec_module(snapshot)
     v, m = model()
     fake = json.loads(Path(render_dir, "fake-secrets.json").read_text())["edge_secrets"]
+    skip = set(args[1::2])
+    if list(args[::2]) != ["--skip"] * len(skip) or len(args) != 2 * len(skip):
+        sys.exit("start-images <dir> [--skip <tenant>]...")
     failed = []
-    for t in m["tenants"]:
+    for t in (t for t in m["tenants"] if t["name"] not in skip):  # the caller reports what it skipped
         problems = tenant_model.secret_problems(t, fake, v)
         if problems:
             print(f"SKIP: {t['name']}: no usable fake for {', '.join(problems)}")
@@ -204,5 +213,6 @@ def start_images(render_dir):
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
-    {"fakes": lambda: fakes(*args), "secrets": lambda: secrets(*args), "rules": lambda: rules(*args), "start-images": lambda: start_images(*args)}.get(
+    {"fakes": lambda: fakes(*args), "secrets": lambda: secrets(*args), "rules": lambda: rules(*args), "start-images": lambda: start_images(*args),
+     "tenants": tenants}.get(
         cmd, lambda: sys.exit(__doc__))()

@@ -1093,5 +1093,39 @@ class StartImages(unittest.TestCase):
         self.assertEqual(check_instance.start(self.project("steady", ["sleep", "86400"])), [])
 
 
+class StartSkip(unittest.TestCase):
+    """`--start-skip <tenant>=<reason>`: the caller exempts a tenant from --start-images; it is reported as SKIP with the
+    reason, never counted as passed, and an unknown tenant or an empty reason is a usage error."""
+
+    def check(self, *args):
+        return run("bash", str(ROOT / "scripts/check-instance.sh"), str(tenant_test_vars.EXAMPLE), *args, timeout=900)
+
+    def test_an_unknown_tenant_or_an_empty_reason_is_a_usage_error(self):
+        for arg, said in (("no-such-tenant=a reason", "no tenant no-such-tenant"), ("ok=", "<tenant>=<reason>"),
+                          ("=a reason", "<tenant>=<reason>"), ("ok", "<tenant>=<reason>")):
+            with self.subTest(arg):
+                r = self.check("--start-images", "--start-skip", arg)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(said, r.stderr)
+                self.assertNotIn("PASS", r.stdout)
+
+    @unittest.skipUnless(REQUIRE or docker_ready(), "a Docker daemon is required")
+    def test_a_skipped_tenant_is_a_skip_with_its_reason_and_never_a_pass(self):
+        names = [t["name"] for t in tenant_model.build(*_example_model())["tenants"]]
+        skips = [a for n in names for a in ("--start-skip", f"{n}=it needs a step before its first start")]
+        r = self.check("--start-images", "--require-docker", "--require-rules", *skips)
+        for n in names:
+            self.assertIn(f"SKIP: start images: {n}: it needs a step before its first start (--start-skip)\n", r.stdout)
+        self.assertNotIn("pinned images are healthy", r.stdout)  # no tenant started: nothing passed
+        self.assertNotRegex(r.stdout, r"(?m)^  PASS: ")
+        self.assertNotIn("did not start", r.stdout)  # --require-rules does not turn an asked-for skip into a failure
+        self.assertNotRegex(r.stdout, r"(?m)^FAIL: start images")
+
+
+def _example_model():
+    inst = tenant_test_vars.EXAMPLE
+    return tenant_model.load_vars(*instance.edge_vars_files(inst)), inst
+
+
 if __name__ == "__main__":
     unittest.main()
