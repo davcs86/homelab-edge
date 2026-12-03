@@ -66,7 +66,12 @@ def tracked_files():
     return [p for p in out.decode().split("\0") if p]
 
 
+# The one path into an instance a platform file may spell: the plaintext-secrets check's allowed test key.
+TEST_KEY = "examples/instance/secrets/test-age-key.txt"
+
+
 def forbidden(text):
+    text = text.replace(TEST_KEY, "")
     return [f"{name}: {m.group(0)}" for name, pattern in FORBIDDEN.items() for m in re.finditer(pattern, text)]
 
 
@@ -105,8 +110,8 @@ def commands(markdown):
 
 
 def stale(cmd):
-    """A command as the repo root runs it: a path under instance/ is the new layout and fine."""
-    return re.sub(r"(?<![\w./-])instance/\S*", "", cmd)
+    """A command as the repo root runs it: a path under an instance (instance/, examples/instance/) is the new layout."""
+    return re.sub(r"(?<![\w./-])(?:examples/)?instance/\S*", "", cmd)
 
 
 def python_paths(env):
@@ -333,6 +338,8 @@ def unclean_children(text):
         if not _spawns(call):
             continue
         env = next((k.value for k in call.keywords if k.arg == "env"), None)
+        if env is None and ast.unparse(call.func) in ("os.execve", "os.execvpe") and len(call.args) == 3:
+            env = call.args[2]
         if env is None or not _clean(env, scope, call, frozenset()):
             out.append(f"{call.lineno}: {ast.unparse(call.func)}")
     out += [f"{n.lineno}: {ast.unparse(n)}" for n in ast.walk(tree)
@@ -344,7 +351,7 @@ def unclean_children(text):
 def child_suites():
     """Every Python test suite and the helpers that start children for them."""
     found = sorted({*ROOT.glob("scripts/*-test.py"), *ROOT.glob("tools/test_*.py"), ROOT / "scripts/scratch_checkout.py",
-                    ROOT / "scripts/tenant_test_vars.py"})
+                    ROOT / "scripts/tenant_test_vars.py", ROOT / "scripts/example-secrets.py"})
     return [str(p.relative_to(ROOT)) for p in found]
 
 
@@ -409,6 +416,7 @@ class ChildEnvironment(unittest.TestCase):
                "import subprocess, os\nsubprocess.Popen(['x'], env=dict(os.environ))\n",
                "import subprocess, os\ne = os.environ.copy()\nsubprocess.check_output(['x'], env=e)\n",
                "import os\nos.system('x')\n",
+               "import os\nos.execve('x', ['x'], os.environ)\n",
                "import subprocess, os\ndef r(env):\n    subprocess.run(['x'], env=env)\nr({'A': os.environ['A']})\n",
                "import subprocess\ndef r(**kw):\n    subprocess.run(['x'], **kw)\nr(env=child_env())\n")
         for text in bad:
