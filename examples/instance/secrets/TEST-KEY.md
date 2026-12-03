@@ -19,4 +19,5 @@ diff <(git show HEAD~1:$f | SOPS_AGE_KEY_FILE=$k sops decrypt --input-type yaml 
 ```
 
 Only the keys the change meant to add, remove or rotate may differ. `scripts/example-secrets.py` keeps every existing
-value unless asked to rotate it (`--rotate KEY`).
+value unless asked to rotate it (`--rotate KEY`). It prints only `<file>: unchanged` or `<file>: rewritten`; `git diff`
+of a SOPS file shows which key names changed, since they are plaintext.

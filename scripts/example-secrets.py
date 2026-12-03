@@ -5,7 +5,8 @@
 
 The edge file holds exactly the keys the example needs (what the roles and its tenant model read), generated with
 scripts/init_secrets.py's own generators so each has the shape a deploy reads. A value already in the file is kept unless
-named with --rotate; keys no longer needed are dropped. Prints key names and counts, never a value. Runs under
+named with --rotate; keys no longer needed are dropped. Prints each file's outcome (unchanged or rewritten), never a key
+name or value: `git diff` of a SOPS file shows which key names changed (they are plaintext). Runs under
 scripts/child_env.py's allow-list: sops sees the test key and no other."""
 import secrets
 import shutil
@@ -99,7 +100,7 @@ def generate(keys: set[str], wanted: set[str], v: dict) -> dict:
             out[k] = secrets.token_urlsafe(32)
     missing = keys - out.keys()
     if missing:
-        sys.exit(f"no fake generator for {', '.join(sorted(missing))}")
+        sys.exit("no fake generator for a wanted key: add one to generate()")
     return {k: out[k] for k in keys}
 
 
@@ -112,22 +113,20 @@ def wanted_keys(model: dict) -> set[str]:
     return keys.union(*sets(keys))  # a set is kept whole, its CA key included
 
 
-def write(name: str, wanted: set[str], fresh, rotate: set[str]) -> None:
-    path = instance.secrets_dir(EXAMPLE) / name
-    # Printed names come from `wanted` and the file's plaintext key names, never from the decrypted values' mapping.
-    before = {k for k in (yaml.safe_load(path.read_text()) or {}) if k != "sops"} if path.exists() else set()
+def write(label: str, wanted: set[str], fresh, rotate: set[str]) -> None:
+    # label is a literal file name; prints carry it and a fixed word only.
+    path = instance.secrets_dir(EXAMPLE) / label
     current = yaml.safe_load(init_secrets.run("sops", "decrypt", "--output-type", "yaml", str(path))) if path.exists() else {}
     kept = {k: v for k, v in (current or {}).items() if k in wanted and k not in rotate}
     new = fresh(wanted - kept.keys()) if wanted - kept.keys() else {}
     doc = {**kept, **new}
     if doc.keys() != wanted:
-        sys.exit(f"{name}: the generated keys are not the wanted ones")
+        sys.exit(f"{label}: the generated keys are not the wanted ones")
     if doc == current:
-        print(f"{name}: unchanged ({len(wanted)} keys)")
+        print(f"{label}: unchanged")
         return
     init_secrets.encrypt_to(doc, str(path))
-    print(f"{name}: {len(wanted)} keys; added {sorted(wanted - before)}; dropped {sorted(before - wanted)}; "
-          f"rotated {sorted(rotate & wanted)}")
+    print(f"{label}: rewritten")
 
 
 def main(argv: list[str]) -> None:
@@ -137,8 +136,9 @@ def main(argv: list[str]) -> None:
     v = tenant_model.load_vars(*instance.edge_vars_files())
     wanted = wanted_keys(tenant_model.build(v, instance.instance_dir()))
     write("edge.sops.yaml", wanted, lambda missing: generate(set(missing), wanted, v), rotate)
-    for name, doc in AUTHKEYS.items():
-        write(name, set(doc), lambda missing, doc=doc: doc, rotate)
+    for label in ("ci-authkey.sops.yaml", "deploy-authkey.sops.yaml"):
+        doc = AUTHKEYS[label]
+        write(label, set(doc), lambda missing, doc=doc: doc, rotate)
 
 
 if __name__ == "__main__":

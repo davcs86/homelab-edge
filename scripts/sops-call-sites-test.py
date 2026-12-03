@@ -112,7 +112,7 @@ class CallSites(unittest.TestCase):
 @unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
 class ExampleSecrets(unittest.TestCase):
     """example-secrets.py decrypts and re-encrypts the example's files with the test key: an unchanged run writes nothing,
-    a rotation changes that key only, and its output names keys and counts, never a value."""
+    a rotation changes that key only, and its output is one fixed outcome word per file, never a key name or value."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -136,15 +136,15 @@ class ExampleSecrets(unittest.TestCase):
         files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
         r = self.run_it()
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertRegex(r.stdout, r"(?m)^edge\.sops\.yaml: unchanged \(\d+ keys\)$")
+        self.assertEqual(r.stdout, "edge.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
         self.assertEqual({p.name: p.read_bytes() for p in self.secrets.iterdir()}, files)
         before = self.decrypt("edge.sops.yaml")
         r = self.run_it("--rotate", "ok_internal_api_token")
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertIn("added []; dropped []; rotated ['ok_internal_api_token']", r.stdout)
+        self.assertEqual(r.stdout, "edge.sops.yaml: rewritten\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
         after = self.decrypt("edge.sops.yaml")
         self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
-        for value in (*before.values(), *after.values()):
+        for value in (*before.values(), *after.values(), "ok_internal_api_token"):
             self.assertNotIn(str(value), r.stdout + r.stderr)
 
 
