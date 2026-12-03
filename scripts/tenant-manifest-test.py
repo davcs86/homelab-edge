@@ -1415,20 +1415,6 @@ class CheckInstanceRules(unittest.TestCase):
     def key(self):
         return instance.secrets_dir(self.inst) / "test-age-key.txt"
 
-    def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
-        path = instance.secrets_dir(self.inst) / "edge.sops.yaml"
-        env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
-        doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
-                                            check=True, env=env).stdout)
-        doc["ok_admin_login"] = self.CANARY
-        path.write_bytes(subprocess.run(["sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override",
-                                         str(path), "/dev/stdin"], input=yaml.safe_dump(doc).encode(), capture_output=True,
-                                        check=True, env=env, cwd=path.parent).stdout)
-        r = self.py("secrets", str(self.key))
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("ok: a problem with ok_admin_login\n", r.stdout)
-        self.assertNotIn(self.CANARY, r.stdout + r.stderr)
-
     def test_a_tenant_without_a_usable_fake_is_skipped_naming_the_key_only(self):
         render = self.tmp / "render"
         render.mkdir()

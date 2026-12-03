@@ -2,7 +2,8 @@
 """The SOPS call sites outside init_secrets.py, run with real sops and ansible against a throwaway checkout whose instance
 sits at the default place or outside it (scripts/scratch_checkout.py; throwaway key only): the community.sops encrypt of
 roles/deploy_key and playbooks/node-admin.yml, the load_vars decrypt of the plays, and scripts/runner-tailnet.sh; and
-scripts/example-secrets.py on a copy of the platform and the example."""
+scripts/example-secrets.py on a copy of the platform and the example; and check_instance.py's secret checks on a copy of the
+example."""
 import json
 import shutil
 import subprocess
@@ -132,7 +133,7 @@ class ExampleSecrets(unittest.TestCase):
         return yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(self.secrets / name)], check=True,
                                              capture_output=True, env=child_env({"SOPS_AGE_KEY_FILE": str(self.key)})).stdout)
 
-    def test_an_unchanged_run_writes_nothing_and_a_rotation_names_its_key_only(self):
+    def test_an_unchanged_run_writes_nothing_and_a_rotation_rewrites_that_key_only(self):
         files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
         r = self.run_it()
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
@@ -146,6 +147,39 @@ class ExampleSecrets(unittest.TestCase):
         self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
         for value in (*before.values(), *after.values(), "ok_internal_api_token"):
             self.assertNotIn(str(value), r.stdout + r.stderr)
+
+
+@unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
+class CheckInstanceSecrets(unittest.TestCase):
+    """check_instance.py secrets on a copy of the example: a bad value is named by its key, never printed."""
+
+    CANARY = "CANARY-Not-A-Login"  # fails ok's admin_username pattern
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.inst = tmp / "instance"
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.inst)
+        self.key = instance.secrets_dir(self.inst) / "test-age-key.txt"
+
+    def py(self, *args):
+        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
+        return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), *args], capture_output=True, text=True,
+                              env=env, timeout=300, cwd=ROOT)
+
+    def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
+        path = instance.secrets_dir(self.inst) / "edge.sops.yaml"
+        env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
+        doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
+                                            check=True, env=env).stdout)
+        doc["ok_admin_login"] = self.CANARY
+        path.write_bytes(subprocess.run(["sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override",
+                                         str(path), "/dev/stdin"], input=yaml.safe_dump(doc).encode(), capture_output=True,
+                                        check=True, env=env, cwd=path.parent).stdout)
+        r = self.py("secrets", str(self.key))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ok: a problem with ok_admin_login\n", r.stdout)
+        self.assertNotIn(self.CANARY, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
