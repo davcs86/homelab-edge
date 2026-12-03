@@ -1,27 +1,54 @@
 ---
-name: verify
+name: edge-verify
 
-# Acceptance checks from outside (an internet vantage point) and from inside the tailnet.
+# Called by an instance's verify workflow: checks from outside (an internet vantage point) and from inside the tailnet.
 on:
-  workflow_dispatch:
-  schedule:
-    - cron: "41 14 * * *"   # daily external check
+  workflow_call:
+    inputs:
+      platform_ref:
+        description: The platform commit to check out; the commit the caller pins this workflow at
+        type: string
+        required: true
+      platform_repository:
+        description: The platform's repository; empty means the caller's own
+        type: string
+        default: ""
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment that holds the secrets; empty for repository secrets
+        type: string
+        default: ""
 
 permissions:
   contents: read
-
-concurrency:
-  group: deploy-edge          # never overlaps a deploy
-  cancel-in-progress: false
 
 jobs:
   # No environment gate, so the daily schedule runs unattended: its only secret is a firewall:read-scoped token.
   external:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
     env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
       DIGITALOCEAN_READ_TOKEN: ${{ secrets.DIGITALOCEAN_READ_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: Where this workflow file lives (informational; nothing reads it)
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PLATFORM_REF: ${{ inputs.platform_ref }}
+        run: echo "workflow file ${WORKFLOW_REPOSITORY:-unknown}@${WORKFLOW_SHA:-unknown}; platform_ref ${PLATFORM_REF}"
       - name: Targets
         id: t
         run: |
@@ -146,13 +173,24 @@ jobs:
 
   tailnet:
     runs-on: ubuntu-24.04
-    environment: production
+    environment: ${{ inputs.environment }}
     needs: external
     # Independent of the external checks; still run so their failures don't hide tailnet results.
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: ./.github/actions/setup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
         with:
           tailscale: "true"
       - name: Credentials

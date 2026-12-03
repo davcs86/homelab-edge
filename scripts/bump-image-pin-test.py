@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks scripts/bump_image_pin.py (offline, injected registry), scripts/bump-tenant.sh and the bump-tenants workflow that runs them."""
+"""Checks scripts/bump_image_pin.py (offline, injected registry), scripts/bump-tenant.sh, the reusable bump workflow that runs
+them and the bump-tenants workflow that calls it."""
 import contextlib
 import functools
 import http.client
@@ -29,6 +30,7 @@ isolate()  # in-process production code starts its children under the allow-list
 tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows/edge-bump-tenants.yml"
+CALLER = ROOT / ".github/workflows/bump-tenants.yml"
 VAR = "ok_mcp_image"
 IMAGE = "ghcr.io/example/ok-mcp"
 OLD = "sha256:" + "09e1e5f2" + "0" * 56
@@ -362,14 +364,27 @@ def script_step():
 
 class Workflow(unittest.TestCase):
     def test_triggers_are_schedule_and_dispatch_only(self):
-        on = load_wf()[True]  # PyYAML reads the key `on` as True
+        caller = yaml.safe_load(CALLER.read_text())
+        on = caller[True]  # PyYAML reads the key `on` as True
         self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
         self.assertEqual(on["schedule"], [{"cron": "23 15 * * *"}])
-        inputs = on["workflow_dispatch"]["inputs"]
-        self.assertEqual(list(inputs), ["tenant", "digests"])
-        for name, i in inputs.items():
-            self.assertIs(i.get("required", False), False, name)
-            self.assertEqual(i.get("default", ""), "", name)
+        called = load_wf()[True]
+        self.assertEqual(list(called), ["workflow_call"])
+        for inputs in (on["workflow_dispatch"]["inputs"], {k: v for k, v in called["workflow_call"]["inputs"].items()
+                                                           if not k.startswith(("platform_", "instance_"))}):
+            self.assertEqual(list(inputs), ["tenant", "digests"])
+            for name, i in inputs.items():
+                self.assertIs(i.get("required", False), False, name)
+                self.assertEqual(i.get("default", ""), "", name)
+        (job,) = caller["jobs"].values()
+        self.assertEqual(job["uses"], f"./.github/workflows/{WF.name}")
+        self.assertEqual({k: job["with"][k] for k in ("tenant", "digests")}, {"tenant": "${{ inputs.tenant }}", "digests": "${{ inputs.digests }}"})
+
+    def test_the_caller_grants_exactly_what_the_bump_job_asks_for_and_passes_no_secret(self):
+        (job,) = yaml.safe_load(CALLER.read_text())["jobs"].values()
+        self.assertEqual(job["permissions"], bump_job()["permissions"])
+        self.assertNotIn("secrets", job)  # the workflow token reaches a called workflow by itself
+        self.assertNotIn("secrets.", CALLER.read_text())
 
     def test_permissions_are_read_by_default_and_write_only_in_bump(self):
         wf = load_wf()
@@ -410,9 +425,9 @@ class Workflow(unittest.TestCase):
 
     def test_checkout_comes_first_and_keeps_no_credentials(self):
         for name, job in jobs().items():
-            checkout = job["steps"][0]
-            self.assertTrue(str(checkout.get("uses", "")).startswith("actions/checkout@"), name)
-            self.assertIs(checkout["with"]["persist-credentials"], False, name)
+            for checkout in job["steps"][:2]:  # the caller's tree, then the platform's
+                self.assertTrue(str(checkout.get("uses", "")).startswith("actions/checkout@"), name)
+                self.assertIs(checkout["with"]["persist-credentials"], False, name)
 
     def test_every_action_is_pinned_to_a_full_sha_with_its_version_as_in_ci(self):
         uses = re.findall(r"uses:\s*(\S+)\s+#\s*(\S+)", WF.read_text())
@@ -432,18 +447,19 @@ class Workflow(unittest.TestCase):
         self.assertEqual(matrix_step()["env"], {"TENANT": "${{ inputs.tenant }}", "DIGESTS": "${{ inputs.digests }}"})
         self.assertEqual(script_step()["run"], "scripts/bump-tenant.sh")
         self.assertEqual(script_step()["env"], {"TENANT_JSON": "${{ toJSON(matrix) }}", "DIGESTS": "${{ inputs.digests }}",
-                                                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
-        self.assertEqual([s.get("uses", s.get("run")) for s in bump_job()["steps"]][1:], ["./.github/actions/instance", "scripts/bump-tenant.sh"])
-        self.assertIn("./.github/actions/instance", [s.get("uses") for s in jobs()["matrix"]["steps"]])  # the instance, resolved once
+                                                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}", "GH_REPO": "${{ github.repository }}"})
+        ran = [s.get("name", s.get("uses", s.get("run"))) for s in bump_job()["steps"]][2:]
+        self.assertEqual(ran, ["./platform/.github/actions/instance", script_step()["name"], "The platform's tree is unchanged"])
+        self.assertIn("./platform/.github/actions/instance", [s.get("uses") for s in jobs()["matrix"]["steps"]])  # the instance, resolved once
 
     def test_every_run_step_sets_shell_bash_so_pipefail_holds(self):
         steps = [s for job in jobs().values() for s in job["steps"] if "run" in s]
-        self.assertEqual(len(steps), 3)
+        self.assertEqual(len(steps), 4)
         for s in steps:
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["edge-bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["bump-tenants.yml", "edge-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):

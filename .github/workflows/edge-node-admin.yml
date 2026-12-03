@@ -1,48 +1,82 @@
 ---
-name: node-admin
-run-name: "node-admin: ${{ inputs.action }} ${{ inputs.device }}"
+name: edge-node-admin
 
-# Manage tailnet devices from GitHub (works from the mobile app). The result and a device table appear
-# on the run's Summary page.
+# Called by an instance's node-admin workflow: manages tailnet devices. The result and a device table appear on the
+# run's Summary page.
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
+      platform_ref:
+        description: The platform commit to check out; the commit the caller pins this workflow at
+        type: string
+        required: true
+      platform_repository:
+        description: The platform's repository; empty means the caller's own
+        type: string
+        default: ""
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment that holds the secrets; empty for repository secrets
+        type: string
+        default: ""
+      state_token_secret:
+        description: Name of the secret that pushes state commits; empty pushes with the workflow token
+        type: string
+        default: ""
       action:
-        description: What to do
-        type: choice
-        options: [list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key, diagnose-boot]
-        default: list-devices
+        description: list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key or diagnose-boot
+        type: string
+        required: true
       registration:
-        description: "approve-device: paste the login URL (or the hskey-authreq-… ID) shown on the new device"
-        required: false
+        description: "approve-device: the login URL (or the hskey-authreq-… ID) shown on the new device"
+        type: string
+        default: ""
       user:
-        description: "approve-device: who owns it (david = phone/laptop, edge only; david_admin = full access)"
-        type: choice
-        options: [david, david_admin]
-        default: david
+        description: "approve-device: the headscale user who owns it"
+        type: string
+        default: ""
       device:
         description: "set-tags / force-reauth / remove-device: device name or ID (see list-devices)"
-        required: false
+        type: string
+        default: ""
       tags:
-        description: "set-tags, or optional on approve-device for servers: e.g. xstockstrat or db,backup (tag: prefix optional)"
-        required: false
-
-permissions:
-  contents: read
-
-concurrency:
-  group: deploy-edge
-  cancel-in-progress: false
+        description: "set-tags, or optional on approve-device for servers (tag: prefix optional)"
+        type: string
+        default: ""
 
 jobs:
   run:
     runs-on: ubuntu-24.04
-    environment: production
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          persist-credentials: false   # the push below uses PUSH_TOKEN, not GITHUB_TOKEN
-      - uses: ./.github/actions/setup
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The named state token is set
+        if: inputs.state_token_secret != '' && inputs.action == 'mint-ci-key'
+        env:
+          STATE_TOKEN: ${{ secrets[inputs.state_token_secret] }}
+          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+        run: |
+          if [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+            exit 1
+          fi
+      - uses: ./platform/.github/actions/setup
         with:
           tailscale: "true"
       - name: Credentials
@@ -94,10 +128,18 @@ jobs:
       - name: Push to ${{ github.ref_name }}
         if: inputs.action == 'mint-ci-key' && steps.stage.outputs.changed == 'true'
         env:
-          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+          STATE_TOKEN: ${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}
+          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+          WORKFLOW_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$PUSH_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+          if [ -n "$STATE_TOKEN_SECRET" ] && [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
             exit 1
           fi
-          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
+          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+      - name: The platform's tree is unchanged
+        if: always()
+        run: |
+          changed="$(git status --porcelain)"
+          [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }

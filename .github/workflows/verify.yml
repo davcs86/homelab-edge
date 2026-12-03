@@ -1,0 +1,23 @@
+---
+name: verify
+
+# Acceptance checks from outside (an internet vantage point) and from inside the tailnet.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 14 * * *"   # daily external check
+
+concurrency:
+  group: deploy-edge          # never overlaps a deploy
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-verify.yml
+    with:
+      platform_ref: ${{ github.sha }}
+      instance_path: instance
+      environment: production
+    secrets: inherit

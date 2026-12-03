@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Checks that each called workflow does what the workflow of the same name did at BASE: triggers, permissions, concurrency,
+environment and every step of every job are equal once the differences listed here, each with its reason, are applied.
+An unlisted difference fails, and so does a listed one that no longer applies.
+
+The old files are read from git at BASE, so the suite needs that commit: in a clone without it (a shallow one) it fails
+and names the commit."""
+import copy
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from child_env import child_env, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+BASE = "2a34c3932826c7409e2f63248078d2ccba510603"  # the last commit whose five workflows held their own steps
+WF = ROOT / ".github/workflows"
+NAMES = ("deploy", "verify", "init-secrets", "node-admin", "bump-tenants")
+STATE = ("deploy", "init-secrets", "node-admin")  # the ones that commit state
+
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+PLATFORM_CHECKOUT = {"uses": CHECKOUT, "with": {"repository": "${{ inputs.platform_repository || github.repository }}",
+                                                 "ref": "${{ inputs.platform_ref }}", "path": "platform", "persist-credentials": False}}
+PREFLIGHT = "The named state token is set"
+GUARD = "The platform's tree is unchanged"
+WHERE = "Where this workflow file lives (informational; nothing reads it)"
+IN_INSTANCE = 'git -C "$EDGE_INSTANCE_DIR" '
+OLD_PUSH_BODY = """if [ -z "$PUSH_TOKEN" ]; then
+  echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+  exit 1
+fi
+git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+"""
+NEW_PUSH_BODY = """if [ -n "$STATE_TOKEN_SECRET" ] && [ -z "$STATE_TOKEN" ]; then
+  echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+  exit 1
+fi
+token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
+git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+"""
+NEW_PUSH_ENV = {"STATE_TOKEN": "${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}",
+                "STATE_TOKEN_SECRET": "${{ inputs.state_token_secret }}", "WORKFLOW_TOKEN": "${{ github.token }}"}
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], env=child_env(), capture_output=True, text=True, check=False)
+
+
+def old(name):
+    r = git("show", f"{BASE}:.github/workflows/{name}.yml")
+    if r.returncode != 0:
+        raise AssertionError(f"commit {BASE} is not in this clone: fetch the full history (git fetch --unshallow) and run again")
+    return yaml.safe_load(r.stdout)
+
+
+def called(name):
+    return yaml.safe_load((WF / f"edge-{name}.yml").read_text())
+
+
+def caller(name):
+    return yaml.safe_load((WF / f"{name}.yml").read_text())
+
+
+def triggers(doc):
+    return doc[True]  # PyYAML reads the key `on` as a boolean
+
+
+def step(job, key):
+    """The one step of job whose name, or else whose uses, is key."""
+    (found,) = [s for s in job["steps"] if s.get("name", s.get("uses")) == key]
+    return found
+
+
+def run_steps_with(job, text):
+    return [s for s in job["steps"] if text in s.get("run", "")]
+
+
+# ---- the differences; each takes the old job and the new one, and changes the old one in place ----
+
+def two_trees(job, new):
+    """The caller's tree is at the workspace root and the platform beneath it: every run step starts in platform/."""
+    job["steps"].insert(1, copy.deepcopy(PLATFORM_CHECKOUT))
+    job["defaults"] = {"run": {"working-directory": "platform"}}
+    job["env"] = {"EDGE_INSTANCE_DIR": "../${{ inputs.instance_path }}", **job.get("env", {})}
+
+
+def platform_actions(job, new):
+    """A local action is loaded from the workspace root, where the caller's tree is; the platform's are in platform/."""
+    for s in job["steps"]:
+        if str(s.get("uses", "")).startswith("./.github/actions/"):
+            s["uses"] = "./platform" + s["uses"][1:]
+
+
+def environment_by_input(job, new):
+    """The environment is the caller's to name; the callers here pass the one the old job named (checked in the test)."""
+    job["environment"] = "${{ inputs.environment }}"
+
+
+def preflight(job, new):
+    """Pre-flight, before anything changes: a named state token that is empty fails here with the push step's error."""
+    job["steps"].insert(2, copy.deepcopy(step(new, PREFLIGHT)))
+
+
+def state_in_the_instance(job, new):
+    """The state files are the caller's: git runs in the instance's repository, not in platform/ where the step starts."""
+    for s in job["steps"]:
+        if s.get("id") != "stage":
+            continue
+        for was in ("git add ", "git diff --cached ", "git -c user.name="):
+            assert was in s["run"], was
+            s["run"] = s["run"].replace(was, IN_INSTANCE + was[len("git "):])
+
+
+def token_by_name(job, new):
+    """The push token is the secret the caller names, else the workflow token; the named one must still be set."""
+    (s,) = run_steps_with(job, "git push ")
+    assert s["env"] == {"PUSH_TOKEN": "${{ secrets.PUSH_TOKEN }}"} and s["run"] == OLD_PUSH_BODY, s
+    s["env"], s["run"] = copy.deepcopy(NEW_PUSH_ENV), NEW_PUSH_BODY
+
+
+def guard(job, new):
+    """Last step, always: the run fails if it wrote into the platform's tree, printing path names only."""
+    job["steps"].append(copy.deepcopy(step(new, GUARD)))
+
+
+def after_confirm(job, new):
+    """No job that reads a secret starts before the confirmation job has passed."""
+    job["needs"] = "confirm"
+
+
+def where_the_workflow_lives(job, new):
+    """One informational echo of job.workflow_repository and job.workflow_sha; nothing reads it."""
+    job["steps"].insert(2, copy.deepcopy(step(new, WHERE)))
+
+
+def gh_names_the_caller(job, new):
+    """gh would infer the repository from platform/, the platform's checkout; the PRs belong to the caller's."""
+    s = step(job, "Pin the newest digests and open the pull request")
+    s["env"] = {**s["env"], "GH_REPO": "${{ github.repository }}"}
+
+
+STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
+DELTAS = {
+    "deploy": {"deploy": [*STATE_JOB, after_confirm]},
+    "init-secrets": {"init": STATE_JOB},
+    "node-admin": {"run": STATE_JOB},
+    "verify": {"external": [two_trees, where_the_workflow_lives],
+               "tailnet": [two_trees, platform_actions, environment_by_input]},
+    "bump-tenants": {"matrix": [two_trees, platform_actions],
+                     "bump": [two_trees, platform_actions, gh_names_the_caller, guard]},
+}
+# Jobs the old workflow did not have.
+NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no environment and no secret (scripts/callers-test.py)"}}
+# Dispatch inputs the old workflow did not have, and inputs whose form changed.
+NEW_INPUTS = {"deploy": {"confirm": "the edge host's name, typed; anything else stops the run before a secret is read"}}
+# What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
+COMMON = {"platform_ref", "platform_repository", "instance_path", "environment", "state_token_secret"}
+
+
+class Equivalence(unittest.TestCase):
+    maxDiff = None
+
+    def test_every_job_equals_the_old_one_plus_the_listed_differences(self):
+        for name in NAMES:
+            before, after = old(name), called(name)
+            self.assertEqual(set(after["jobs"]) - set(before["jobs"]), set(NEW_JOBS.get(name, {})), name)
+            self.assertEqual(set(before["jobs"]) - set(after["jobs"]), set(), name)
+            self.assertEqual(set(DELTAS[name]), set(before["jobs"]), name)
+            for job_name, deltas in DELTAS[name].items():
+                job, new = copy.deepcopy(before["jobs"][job_name]), after["jobs"][job_name]
+                for delta in deltas:
+                    was = copy.deepcopy(job)
+                    delta(job, new)
+                    self.assertNotEqual(job, was, f"{name}.{job_name}: the listed difference {delta.__name__} changes nothing")
+                    self.assertTrue(delta.__doc__, delta.__name__)
+                with self.subTest(workflow=name, job=job_name):
+                    self.assertEqual([s.get("name", s.get("uses", s.get("run"))) for s in new["steps"]],
+                                     [s.get("name", s.get("uses", s.get("run"))) for s in job["steps"]])
+                    for want, got in zip(job["steps"], new["steps"]):
+                        self.assertEqual(got, want, f"{name}.{job_name}: step {want.get('name', want.get('uses'))!r}")
+                    self.assertEqual(new, job)
+
+    def test_the_environment_the_callers_pass_is_the_old_one(self):
+        for name in NAMES:
+            (job,) = caller(name)["jobs"].values()
+            named = {j.get("environment") for j in old(name)["jobs"].values()} - {None}
+            with self.subTest(workflow=name):
+                self.assertEqual({job["with"].get("environment")} - {None}, named)
+                self.assertLessEqual(named, {"production"})
+
+    def test_permissions_are_the_old_ones(self):
+        """A called workflow can only narrow what its caller grants: the caller grants the most any old job held."""
+        for name in NAMES:
+            before, after = old(name), called(name)
+            (job,) = caller(name)["jobs"].values()
+            union = {}
+            for j in before["jobs"].values():
+                for scope, level in j.get("permissions", before["permissions"]).items():
+                    union[scope] = "write" if "write" in (level, union.get(scope)) else level
+            with self.subTest(workflow=name):
+                self.assertNotIn("permissions", caller(name))
+                self.assertEqual(job["permissions"], union)
+                # Job-level permissions are compared with the job; the workflow-level default stays or goes to the caller alone.
+                self.assertIn(after.get("permissions"), (None, before["permissions"]))
+                if "permissions" not in after:
+                    self.assertEqual(union, before["permissions"])
+
+    def test_concurrency_and_run_name_stay_with_the_caller(self):
+        """A caller's concurrency group covers the whole run, as the old workflow-level group did; a job's own stays on the job."""
+        for name in NAMES:
+            before, after, now = old(name), called(name), caller(name)
+            with self.subTest(workflow=name):
+                for key in ("concurrency", "run-name"):
+                    self.assertEqual(now.get(key), before.get(key), key)
+                    self.assertNotIn(key, after)
+
+    def test_triggers_are_the_old_ones(self):
+        for name in NAMES:
+            before, now, after = triggers(old(name)), triggers(caller(name)), triggers(called(name))
+            added = NEW_INPUTS.get(name, {})
+            with self.subTest(workflow=name):
+                self.assertEqual(set(after), {"workflow_call"})
+                self.assertEqual(set(now), set(before))
+                self.assertEqual(now.get("schedule"), before.get("schedule"))
+                was = (before["workflow_dispatch"] or {}).get("inputs", {})
+                got = dict((now["workflow_dispatch"] or {}).get("inputs", {}))
+                for extra in added:
+                    self.assertNotIn(extra, was)
+                    self.assertTrue(got.pop(extra)["required"], extra)
+                self.assertEqual(got, was)
+                # Every dispatch input reaches the called workflow under its own name, and nothing else does but the common ones.
+                (job,) = caller(name)["jobs"].values()
+                passed = set(job.get("with", {}))
+                self.assertEqual(passed - COMMON, set(was) | set(added))
+                for key in set(was) | set(added):
+                    self.assertEqual(job["with"][key], "${{ inputs.%s }}" % key)
+                self.assertEqual(set(after["workflow_call"]["inputs"]) - COMMON, set(was) | set(added))
+                self.assertNotIn("secrets", after["workflow_call"])
+
+    def test_inputs_the_called_workflow_declares_keep_their_type(self):
+        """A choice becomes a string (workflow_call has no choice); a boolean stays one; the default stays in the caller."""
+        for name in NAMES:
+            was = (triggers(old(name))["workflow_dispatch"] or {}).get("inputs", {})
+            declared = triggers(called(name))["workflow_call"]["inputs"]
+            for key, spec in was.items():
+                with self.subTest(workflow=name, input=key):
+                    kind = spec.get("type", "string")
+                    self.assertEqual(declared[key]["type"], "string" if kind == "choice" else kind)
+
+
+if __name__ == "__main__":
+    unittest.main()

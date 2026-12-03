@@ -1,44 +1,119 @@
 ---
-name: deploy
+name: edge-deploy
 
-# Every run waits for approval on the `production` environment (required reviewer).
+# Called by an instance's deploy workflow. No job that reads a secret starts before `confirm` has passed.
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
+      platform_ref:
+        description: The platform commit to check out; the commit the caller pins this workflow at
+        type: string
+        required: true
+      platform_repository:
+        description: The platform's repository; empty means the caller's own
+        type: string
+        default: ""
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment that holds the secrets; empty for repository secrets
+        type: string
+        default: ""
+      state_token_secret:
+        description: Name of the secret that pushes state commits; empty pushes with the workflow token
+        type: string
+        default: ""
       mode:
-        description: >-
-          provision = DO resources only (no SSH).
-          bootstrap = first configuration over public SSH, opened to this runner's IP only and closed at the end.
-          tailnet = normal runs, over the tailnet as an ephemeral tag:deploy node.
-        type: choice
-        options: [tailnet, provision, bootstrap]
-        default: tailnet
+        description: tailnet, plan, provision or bootstrap
+        type: string
+        required: true
       rotate_deploy_key:
         description: Mint a new tag:deploy pre-auth key even if the current one is still valid
         type: boolean
         default: false
-
-permissions:
-  contents: read
-
-concurrency:
-  group: deploy-edge
-  cancel-in-progress: false
+      confirm:
+        description: The edge host's name as the instance's inventory spells it
+        type: string
+        required: true
 
 jobs:
-  deploy:
+  # No environment and no secret: a wrong confirmation ends the run before an approval is asked or a secret is read.
+  confirm:
     runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 60
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
     env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The confirmation is the edge host's name
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            tailnet | provision | bootstrap) ;;
+            *) echo "::error::mode is not tailnet, provision or bootstrap; nothing ran."; exit 1 ;;
+          esac
+          . scripts/instance.sh
+          want="$(python3 -c '
+          import sys, yaml
+          hosts = list(yaml.safe_load(open(sys.argv[1]))["all"]["children"]["edge"]["hosts"])
+          assert len(hosts) == 1, "the inventory names more than one edge host"
+          print(hosts[0])' "$ANSIBLE_INVENTORY")"
+          if [ -z "$want" ] || [ "$CONFIRM" != "$want" ]; then
+            echo "::error::confirm is not the edge host's name in the inventory; nothing ran."
+            exit 1
+          fi
+
+  deploy:
+    needs: confirm
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
       DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
       ANSIBLE_FORCE_COLOR: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          persist-credentials: false   # the push below uses PUSH_TOKEN, not GITHUB_TOKEN
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+      - name: The named state token is set
+        if: inputs.state_token_secret != ''
+        env:
+          STATE_TOKEN: ${{ secrets[inputs.state_token_secret] }}
+          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+        run: |
+          if [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
+            exit 1
+          fi
 
-      - uses: ./.github/actions/setup
+      - uses: ./platform/.github/actions/setup
         with:
           tailscale: ${{ inputs.mode == 'tailnet' }}
 
@@ -138,10 +213,18 @@ jobs:
       - name: Push to ${{ github.ref_name }}
         if: always() && steps.stage.outputs.changed == 'true'
         env:
-          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
+          STATE_TOKEN: ${{ inputs.state_token_secret != '' && secrets[inputs.state_token_secret] || '' }}
+          STATE_TOKEN_SECRET: ${{ inputs.state_token_secret }}
+          WORKFLOW_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$PUSH_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+          if [ -n "$STATE_TOKEN_SECRET" ] && [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the ${STATE_TOKEN_SECRET} secret (docs/runbooks/github-push-token.md)"
             exit 1
           fi
-          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
+          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+      - name: The platform's tree is unchanged
+        if: always()
+        run: |
+          changed="$(git status --porcelain)"
+          [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }

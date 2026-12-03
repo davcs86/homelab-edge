@@ -69,7 +69,7 @@ this file adds the patterns *between* them.
 | Candidate | Why suspected | What would confirm it |
 |---|---|---|
 | `pgbackrest_package_version` (edge) and `db_pgbackrest_package_version` must share an upstream version | `versions.yml` comment says "must equal"; no assert or test compares them | An assert, or the owner |
-| `init-secrets` should join the `deploy-edge` concurrency group | It commits to `main` with `PUSH_TOKEN` like deploy, but has no group **⟳ Refreshed 2026-12-02:** the asymmetry is grounded (`deploy.yml` and `node-admin.yml` use `deploy-edge`; `init-secrets.yml` has no `concurrency:` key) but intent is unknown — a race gives a non-fast-forward push failure, not corruption, and onboarding runs it on a PR branch. | Reading `init-secrets.yml`/`db-host.yml` for a push race |
+| `init-secrets` should join the `deploy-edge` concurrency group | It commits to `main` with `PUSH_TOKEN` like deploy, but has no group **⟳ Refreshed 2026-12-02:** the asymmetry is grounded (the callers `deploy.yml` and `node-admin.yml` use `deploy-edge`; `init-secrets.yml` has no `concurrency:` key) but intent is unknown — a race gives a non-fast-forward push failure, not corruption, and onboarding runs it on a PR branch. | Reading `init-secrets.yml`/`db-host.yml` for a push race |
 | The external verify should cover the public `webhooks-mcp.public.<domain>` (the tenant's `mcp` route) host | verify hardcodes `hs.`, `xstockstrat.`, `xstockstrat-staging.` (plus an `other.` negative probe) only **⟳ Refreshed 2026-12-02:** the target list is no longer just three hosts — `.github/workflows/verify.yml` ("Targets") now sets `hs`, the two `.public` app names, `auth.public`, `lldap.private`, `commsgun.*` and `happybaby.*`; `webhooks-mcp.public.<domain>` is still the only public tenant host with no external check. | Owner intent |
 | `scripts/init_secrets.py#_KEY_SETS` builds the real model at import | a registry or manifest error blocks `init-secrets --fill-missing`, the very step onboarding uses to create a new tenant's secrets | owner: intended fail-closed, or a bootstrap trap? |
 
@@ -79,11 +79,11 @@ this file adds the patterns *between* them.
 |---|---|
 | Never assume; public surface 80/443/3478; no secrets / `no_log`; pin everything + `docs/versions.md`; Ansible only; success shown; ≤2-line comments | `CLAUDE.md#Rules` |
 | Design decisions and Known traps (ACME, STUN, DNS, Caddy reload inode, staging isolation, body caps, commsgun env quoting, `{{ }}` in `when:`) | `docs/decisions.md` |
-| Firewall exactly 80/443/3478 | `.github/workflows/verify.yml` ("Declared firewall = exactly 80/tcp, 443/tcp, 3478/udp") |
+| Firewall exactly 80/443/3478 | `.github/workflows/edge-verify.yml` ("Declared firewall = exactly 80/tcp, 443/tcp, 3478/udp") |
 | `tailnet_only`/`deny_staging_vm` first handle; routing tests | `scripts/caddy-routing-test.sh` |
 | Every secret key exists in SOPS | `scripts/check-instance.sh` (`secrets-keys-test.py`), CI's `instance` job |
 | Lint gates; `CI Gate` is the only required check | `.github/workflows/ci.yml` (`lint`), `.ansible-lint` |
-| `generated.yml`/`known_hosts` are bot-written | `instance/inventory/group_vars/all/generated.yml`, `.github/workflows/deploy.yml` ("Commit generated state") |
+| `generated.yml`/`known_hosts` are bot-written | `instance/inventory/group_vars/all/generated.yml`, `.github/workflows/edge-deploy.yml` ("Commit generated state") |
 | Body caps equal the listener caps; webhooks-mcp contracts C1–C9 | `docs/decisions.md`; webhooks-mcp `docs/contracts.md` |
 | The platform's tests run on `examples/instance`, whose tenants are the fixtures; the extra fixture `ok-ldap` (`scripts/tenant-fixtures/`) is built beside its registry (a subnet or host port must be free in both); manifest values are `${…}` references, never Jinja; retire semantics (directory name = project, never `-v`) | `examples/instance/README.md`; `docs/runbooks/onboard-service.md` § Edge tenants |
 | pgBackRest edge and DB-host package versions move together (documented, not asserted — see findings) | `docs/runbooks/db-host.md`; `roles/pgbackrest_repo/tasks/main.yml` ("Install pinned pgBackRest (must match the database host)") |

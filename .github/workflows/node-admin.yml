@@ -1,0 +1,49 @@
+---
+name: node-admin
+run-name: "node-admin: ${{ inputs.action }} ${{ inputs.device }}"
+
+# Manage tailnet devices from GitHub (works from the mobile app). The result and a device table appear
+# on the run's Summary page.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key, diagnose-boot]
+        default: list-devices
+      registration:
+        description: "approve-device: paste the login URL (or the hskey-authreq-… ID) shown on the new device"
+        required: false
+      user:
+        description: "approve-device: who owns it (david = phone/laptop, edge only; david_admin = full access)"
+        type: choice
+        options: [david, david_admin]
+        default: david
+      device:
+        description: "set-tags / force-reauth / remove-device: device name or ID (see list-devices)"
+        required: false
+      tags:
+        description: "set-tags, or optional on approve-device for servers: e.g. xstockstrat or db,backup (tag: prefix optional)"
+        required: false
+
+concurrency:
+  group: deploy-edge
+  cancel-in-progress: false
+
+jobs:
+  node-admin:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-node-admin.yml
+    with:
+      platform_ref: ${{ github.sha }}
+      instance_path: instance
+      environment: production
+      state_token_secret: PUSH_TOKEN
+      action: ${{ inputs.action }}
+      registration: ${{ inputs.registration }}
+      user: ${{ inputs.user }}
+      device: ${{ inputs.device }}
+      tags: ${{ inputs.tags }}
+    secrets: inherit

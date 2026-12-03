@@ -159,6 +159,32 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
   Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+- **The workflows are reusable; an instance's repository holds callers only** (stage 4, task 1). `edge-deploy`,
+  `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants` and `edge-check-instance` hold every step and
+  take `workflow_call` only; the workflows of the old names are callers: triggers, the dispatch form, `concurrency`,
+  `run-name`, `permissions` and one `uses:` (`scripts/callers-test.py`). Each called job checks out two trees, the
+  caller's at the workspace root and the platform at `platform/` at the input `platform_ref`, starts every run step in
+  `platform/`, and reads the instance through `EDGE_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
+  `./platform/.github/actions/…`, because a local `uses:` resolves from the workspace root, which is the caller's tree.
+  State is committed with `git -C "$EDGE_INSTANCE_DIR"`, and a last step fails the run if anything was written into the
+  platform's tree. `platform_ref` exists because a called workflow cannot learn its own commit from a context it may rely
+  on: the caller passes the commit its `uses:` names, and `scripts/check-instance.sh` fails an instance whose callers name
+  more than one commit, a branch or a tag, or pass a different `platform_ref` (here the call is local, so the commit is
+  `github.sha`). `scripts/workflow-equivalence-test.py` holds each called job equal to the old job at `2a34c39` plus a
+  list of differences, each with its reason; it reads the old files from git, so CI's `lint` job fetches full history,
+  and in a clone without that commit it fails naming it. Decided with it:
+  - **The state token is named, not spelled.** The caller passes `state_token_secret: PUSH_TOKEN` and `secrets: inherit`;
+    the called workflow reads `secrets[inputs.state_token_secret]` and uses the workflow token when no name is given. A
+    named secret that is empty fails in a pre-flight step, before anything changes. The cost: the called workflows can
+    read every secret the caller's job can, as the old jobs could.
+  - **`deploy` asks for the edge host's name** (`confirm`), checked in a first job that has no environment and reads no
+    secret; every other job needs it. The name comes from the instance's inventory, never from the workflow.
+  - **Assumed from GitHub's documentation, provable only by a run on GitHub:** A1, a secret can be looked up by a name
+    held in an input (`secrets[inputs.x]`); the first run that commits state proves it, and the fallback is an explicit
+    `secrets:` map in the three callers plus a declared `workflow_call` secret. A2, the `production` environment's
+    branch rule and required reviewer apply to a called job that names the environment through an input. A3, an empty
+    `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
+    before any setup step.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's

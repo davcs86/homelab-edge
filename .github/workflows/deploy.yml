@@ -1,0 +1,42 @@
+---
+name: deploy
+
+# Every run waits for approval on the `production` environment (required reviewer).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: >-
+          provision = DO resources only (no SSH).
+          bootstrap = first configuration over public SSH, opened to this runner's IP only and closed at the end.
+          tailnet = normal runs, over the tailnet as an ephemeral tag:deploy node.
+        type: choice
+        options: [tailnet, provision, bootstrap]
+        default: tailnet
+      rotate_deploy_key:
+        description: Mint a new tag:deploy pre-auth key even if the current one is still valid
+        type: boolean
+        default: false
+      confirm:
+        description: Type the edge host's name as the inventory spells it; anything else stops the run before it starts
+        type: string
+        required: true
+
+concurrency:
+  group: deploy-edge
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-deploy.yml
+    with:
+      platform_ref: ${{ github.sha }}
+      instance_path: instance
+      environment: production
+      state_token_secret: PUSH_TOKEN
+      mode: ${{ inputs.mode }}
+      rotate_deploy_key: ${{ inputs.rotate_deploy_key }}
+      confirm: ${{ inputs.confirm }}
+    secrets: inherit
