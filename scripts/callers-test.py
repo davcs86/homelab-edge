@@ -31,8 +31,10 @@ PLATFORM = {"repository": "${{ inputs.platform_repository || github.repository }
             "path": "platform", "persist-credentials": False}
 CONFIRM = "The confirmation is the edge host's name"
 SHA_A, SHA_B = "a" * 40, "b" * 40
-MODES = ("tailnet", "provision", "bootstrap")
-MODE_WORDS = "tailnet, provision or bootstrap"
+MODES = ("tailnet", "plan", "provision", "bootstrap")
+MODE_WORDS = "tailnet, plan, provision or bootstrap"
+PLAN = "Plan - site.yml in check mode; the report names tasks, never values"
+PLAN_GUARD = "A plan leaves the platform's tree and the instance unchanged"
 
 
 def workflow(name):
@@ -257,6 +259,85 @@ class Confirm(unittest.TestCase):
             self.assertNotEqual(self.confirm(copy, "").returncode, 0)
             inventory.unlink()
             self.assertNotEqual(self.confirm(copy, edge).returncode, 0)
+
+
+class Plan(unittest.TestCase):
+    """Mode plan cannot change the droplet or a repository: check mode only, no token that could, nothing committed."""
+
+    def setUp(self):
+        self.jobs = workflow("edge-deploy.yml")["jobs"]
+        self.job = self.jobs["plan"]
+
+    def test_plan_changes_nothing_by_construction(self):
+        job = self.job
+        self.assertEqual((job["needs"], job["if"]), ("confirm", "inputs.mode == 'plan'"))
+        self.assertEqual(self.jobs["deploy"]["if"], "inputs.mode != 'plan'")
+        self.assertEqual(set(self.jobs), {"confirm", "deploy", "plan"})
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(job["environment"], "${{ inputs.environment }}")
+        self.assertEqual(job["env"], {"EDGE_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
+        names = [s.get("name", s.get("uses")) for s in job["steps"]]
+        self.assertEqual(names, [CHECKOUT, CHECKOUT, "./platform/.github/actions/setup", "Credentials (files only, never echoed)",
+                                 "Join tailnet as ephemeral tag:deploy", PLAN, "Leave tailnet", PLAN_GUARD])
+        self.assertTrue(all(s["with"]["persist-credentials"] is False for s in job["steps"][:2]))
+        body = yaml.safe_dump(job)
+        # The two secrets a check run needs: the SSH key to reach the edge, the SOPS key to read its variables and the tailnet key.
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", body)), {"DEPLOY_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
+        for banned in ("secrets[", "github.token", "GITHUB_TOKEN", "DIGITALOCEAN", "state_token", "x-access-token", "upload-artifact",
+                       "GITHUB_OUTPUT\n", "provision.yml", "bootstrap-users.yml", "edge_connect"):
+            self.assertNotIn(banned, body)
+        runs = "\n".join(s.get("run", "") for s in job["steps"])
+        self.assertNotRegex(runs, r"\bgit\b(?![^\n]*\bstatus --porcelain\b)")
+        self.assertNotRegex(runs, r"\b(add|commit|push|curl|scp)\b")
+        credentials = next(s for s in self.jobs["deploy"]["steps"] if s.get("name") == names[3])
+        self.assertEqual(job["steps"][3], credentials)
+        self.assertEqual(job["steps"][4], {"name": names[4], "id": "ts", "run": "scripts/runner-tailnet.sh up"})
+        self.assertEqual(job["steps"][6], {"name": "Leave tailnet", "if": "always()", "run": "scripts/runner-tailnet.sh down"})
+
+    def test_the_only_play_is_site_in_check_mode_and_its_output_goes_to_the_report(self):
+        step = self.job["steps"][5]
+        self.assertEqual(step["shell"], "bash")  # pipefail: a failed play fails the step whatever the report says
+        self.assertNotIn("if", step)
+        self.assertEqual(step["env"], {"ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "EDGE_IP": "${{ steps.ts.outputs.edge_ip }}",
+                                       "ROTATE": "${{ inputs.rotate_deploy_key }}"})
+        self.assertEqual(step["run"], 'ansible-playbook playbooks/site.yml --check --diff -e "edge_tailnet_address=$EDGE_IP" '
+                                      '-e "rotate_deploy_key=$ROTATE" \\\n'
+                                      '  | python3 scripts/plan-report.py --allow plan-allow.txt | tee -a "$GITHUB_STEP_SUMMARY"\n')
+        plays = [s for s in self.job["steps"] if "ansible-playbook" in s.get("run", "")]
+        self.assertEqual(plays, [step])
+        self.assertTrue((ROOT / "plan-allow.txt").is_file())
+        check = (ROOT / "scripts/check-instance.sh").read_text()
+        self.assertIn("check-mode-test.py Classification.test_site_is_check_safe", check)
+
+    def guard(self, d, instance_path, write=None):
+        """The guard's script in a caller's repository with the platform's beneath it; write is a path a step left behind."""
+        ws = Path(d, "ws")
+        for repo, tracked in ((ws, f"{instance.DEFAULT}/a.yml"), (ws / "platform", "scripts/x.sh")):
+            (repo / tracked).parent.mkdir(parents=True)
+            (repo / tracked).write_text("x\n")
+            for args in (["init", "-q"], ["add", "-A", "--", tracked], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"]):
+                subprocess.run(["git", "-C", str(repo), *args], env=child_env(), check=True, capture_output=True)
+        if write:
+            (ws / write).parent.mkdir(parents=True, exist_ok=True)
+            (ws / write).write_text("left behind\n")
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.job["steps"][7]["run"]], cwd=ws / "platform",
+                              env=child_env({"EDGE_INSTANCE_DIR": f"../{instance_path}"}), capture_output=True, text=True, check=False)
+
+    def test_the_guard_fails_on_a_write_into_either_tree_and_names_only_the_path(self):
+        self.assertEqual(self.job["steps"][7]["if"], "always()")
+        for instance_path in (instance.DEFAULT, "."):
+            with tempfile.TemporaryDirectory() as d:
+                r = self.guard(d, instance_path)
+                self.assertEqual((r.returncode, r.stdout), (0, ""), (instance_path, r.stderr))
+            for write, shown in ((f"{instance.DEFAULT}/a.yml", f" M {instance.DEFAULT}/a.yml"),
+                                 (f"{instance.DEFAULT}/new.retry", "?? "), ("platform/scripts/x.sh", " M scripts/x.sh"),
+                                 ("platform/plan.json", "?? plan.json")):
+                with self.subTest(instance_path=instance_path, write=write), tempfile.TemporaryDirectory() as d:
+                    r = self.guard(d, instance_path, write)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("::error::the plan wrote into a checkout; the paths follow\n", r.stdout)
+                    self.assertIn(shown, r.stdout)
+                    self.assertNotIn("left behind", r.stdout + r.stderr)
 
 
 class Pins(unittest.TestCase):

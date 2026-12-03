@@ -179,6 +179,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     read every secret the caller's job can, as the old jobs could.
   - **`deploy` asks for the edge host's name** (`confirm`), checked in a first job that has no environment and reads no
     secret; every other job needs it. The name comes from the instance's inventory, never from the workflow.
+  - **Mode `plan` is its own job, not a flag on the deploy job** (stage 4, task 2). It runs `site.yml --check --diff`
+    and nothing else, references only the SSH key and the SOPS key, has `contents: read` and no step that commits; the
+    deploy job is skipped in that mode. A flag on the deploy job would have left the DigitalOcean token, the state token
+    and the staging steps one condition away from a plan (`docs/runbooks/recovery.md` § Plan a deploy).
   - **Assumed from GitHub's documentation, provable only by a run on GitHub:** A1, a secret can be looked up by a name
     held in an input (`secrets[inputs.x]`); the first run that commits state proves it, and the fallback is an explicit
     `secrets:` map in the three callers plus a declared `workflow_call` secret. A2, the `production` environment's

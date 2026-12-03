@@ -66,8 +66,8 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           case "$MODE" in
-            tailnet | provision | bootstrap) ;;
-            *) echo "::error::mode is not tailnet, provision or bootstrap; nothing ran."; exit 1 ;;
+            tailnet | plan | provision | bootstrap) ;;
+            *) echo "::error::mode is not tailnet, plan, provision or bootstrap; nothing ran."; exit 1 ;;
           esac
           . scripts/instance.sh
           want="$(python3 -c '
@@ -82,6 +82,7 @@ jobs:
 
   deploy:
     needs: confirm
+    if: inputs.mode != 'plan'
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
     timeout-minutes: 60
@@ -228,3 +229,67 @@ jobs:
         run: |
           changed="$(git status --porcelain)"
           [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }
+
+  # Check mode only: it holds no DigitalOcean token and no state token, and no step commits or pushes.
+  plan:
+    needs: confirm
+    if: inputs.mode == 'plan'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.platform_repository || github.repository }}
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          persist-credentials: false
+
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+
+      - name: Credentials (files only, never echoed)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+
+      - name: Join tailnet as ephemeral tag:deploy
+        id: ts
+        run: scripts/runner-tailnet.sh up
+
+      # The callback's output holds every diff: it goes to the report through the pipe, never to the log or a file.
+      - name: Plan - site.yml in check mode; the report names tasks, never values
+        shell: bash
+        env:
+          ANSIBLE_STDOUT_CALLBACK: ansible.posix.json
+          EDGE_IP: ${{ steps.ts.outputs.edge_ip }}
+          ROTATE: ${{ inputs.rotate_deploy_key }}
+        run: |
+          ansible-playbook playbooks/site.yml --check --diff -e "edge_tailnet_address=$EDGE_IP" -e "rotate_deploy_key=$ROTATE" \
+            | python3 scripts/plan-report.py --allow plan-allow.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down
+
+      - name: A plan leaves the platform's tree and the instance unchanged
+        if: always()
+        run: |
+          changed="$(git status --porcelain; git -C "$EDGE_INSTANCE_DIR" status --porcelain -- . ':(top,exclude)platform')"
+          [ -z "$changed" ] || { echo "::error::the plan wrote into a checkout; the paths follow"; echo "$changed"; exit 1; }

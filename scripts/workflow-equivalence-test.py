@@ -145,9 +145,14 @@ def gh_names_the_caller(job, new):
     s["env"] = {**s["env"], "GH_REPO": "${{ github.repository }}"}
 
 
+def not_in_plan_mode(job, new):
+    """Mode plan runs the plan job instead, which holds no token that could change anything outside the droplet's check run."""
+    job["if"] = "inputs.mode != 'plan'"
+
+
 STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
 DELTAS = {
-    "deploy": {"deploy": [*STATE_JOB, after_confirm]},
+    "deploy": {"deploy": [*STATE_JOB, after_confirm, not_in_plan_mode]},
     "init-secrets": {"init": STATE_JOB},
     "node-admin": {"run": STATE_JOB},
     "verify": {"external": [two_trees, where_the_workflow_lives],
@@ -156,9 +161,15 @@ DELTAS = {
                      "bump": [two_trees, platform_actions, gh_names_the_caller, guard]},
 }
 # Jobs the old workflow did not have.
-NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no environment and no secret (scripts/callers-test.py)"}}
+NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no environment and no secret (scripts/callers-test.py)",
+                       "plan": "mode plan: site.yml in check mode, reported by task name (scripts/callers-test.py, scripts/plan-report-test.py)"}}
 # Dispatch inputs the old workflow did not have, and inputs whose form changed.
 NEW_INPUTS = {"deploy": {"confirm": "the edge host's name, typed; anything else stops the run before a secret is read"}}
+# Dispatch inputs that changed: (what the old one held, what the caller's holds now, why).
+PLAN_LINE = " plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing."
+CHANGED_INPUTS = {"deploy": {"mode": (
+    {"options": ["tailnet", "provision", "bootstrap"]}, {"options": ["tailnet", "plan", "provision", "bootstrap"]},
+    "the plan mode is one more option, and one more sentence of the description")}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
 COMMON = {"platform_ref", "platform_repository", "instance_path", "environment", "state_token_secret"}
 
@@ -233,6 +244,12 @@ class Equivalence(unittest.TestCase):
                 for extra in added:
                     self.assertNotIn(extra, was)
                     self.assertTrue(got.pop(extra)["required"], extra)
+                for key, (before_, now_, reason) in CHANGED_INPUTS.get(name, {}).items():
+                    self.assertTrue(reason)
+                    self.assertEqual({k: was[key][k] for k in before_}, before_)
+                    self.assertEqual({k: got[key][k] for k in now_}, now_)
+                    self.assertEqual(got[key]["description"], was[key]["description"] + PLAN_LINE)
+                    got[key] = {**got[key], **before_, "description": was[key]["description"]}
                 self.assertEqual(got, was)
                 # Every dispatch input reaches the called workflow under its own name, and nothing else does but the common ones.
                 (job,) = caller(name)["jobs"].values()

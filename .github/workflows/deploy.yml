@@ -10,8 +10,9 @@ on:
           provision = DO resources only (no SSH).
           bootstrap = first configuration over public SSH, opened to this runner's IP only and closed at the end.
           tailnet = normal runs, over the tailnet as an ephemeral tag:deploy node.
+          plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing.
         type: choice
-        options: [tailnet, provision, bootstrap]
+        options: [tailnet, plan, provision, bootstrap]
         default: tailnet
       rotate_deploy_key:
         description: Mint a new tag:deploy pre-auth key even if the current one is still valid
