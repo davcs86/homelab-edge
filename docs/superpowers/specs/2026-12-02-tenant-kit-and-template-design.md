@@ -54,7 +54,8 @@ Non-goals
 - OpenTelemetry export. The kit logs structured JSON and propagates a trace id; a collector is a later addition.
 - The home-VM app kind (stage 5, phase 2 of the template). When it arrives it mirrors the edge names: a tenant's manifest for the
   home side is `home-tenant.yml` and the registry is `home_tenants`, beside the edge's `edge-tenant.yml` and
-  `edge_tenants` (owner's decision).
+  `edge_tenants` (owner's decision). Its design takes `2026-11-25-hermes-agent-local-llm-design.md` § 7.1 as an input:
+  Hermes is the first third-party home tenant (owner, 2026-12-02).
 
 Anti-goals
 
