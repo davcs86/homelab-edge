@@ -20,7 +20,6 @@ excluded=(
   roles/db_host roles/app_host playbooks/db.yml playbooks/app.yml tools templates/app-deploy
   .github/workflows/db-host.yml .github/workflows/app-host.yml
   scripts/app-deploy-template-test.py scripts/app-deploy-test.sh
-  docs/superpowers/plans docs/superpowers/handoffs
   docs/runbooks/db-host.md docs/runbooks/home-side.md docs/runbooks/deploy-compose-app.md docs/runbooks/proxmox-setup.md
 )
 pathspec=(.)
