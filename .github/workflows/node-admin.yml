@@ -27,77 +27,22 @@ on:
         description: "set-tags, or optional on approve-device for servers: e.g. xstockstrat or db,backup (tag: prefix optional)"
         required: false
 
-permissions:
-  contents: read
-
 concurrency:
   group: deploy-edge
   cancel-in-progress: false
 
 jobs:
-  run:
-    runs-on: ubuntu-24.04
-    environment: production
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false   # the push below uses PUSH_TOKEN, not GITHUB_TOKEN
-      - uses: ./.github/actions/setup
-        with:
-          tailscale: "true"
-      - name: Credentials
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
-        run: |
-          install -d -m 0700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
-          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
-      - id: ts
-        run: scripts/runner-tailnet.sh up
-      - name: Run
-        env:
-          IN_ACTION: ${{ inputs.action }}
-          IN_REGISTRATION: ${{ inputs.registration }}
-          IN_USER: ${{ inputs.user }}
-          IN_DEVICE: ${{ inputs.device }}
-          IN_TAGS: ${{ inputs.tags }}
-        run: |
-          if [ "$IN_ACTION" = diagnose-boot ]; then
-            exec ansible-playbook playbooks/diag-boot.yml \
-              -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }} -e "summary_file=$RUNNER_TEMP/summary.md"
-          fi
-          jq -n --arg action "$IN_ACTION" --arg registration "$IN_REGISTRATION" --arg user "$IN_USER" \
-                --arg device "$IN_DEVICE" --arg tags "$IN_TAGS" --arg edge "${{ steps.ts.outputs.edge_ip }}" \
-                --arg summary "$RUNNER_TEMP/summary.md" \
-                '{action:$action, registration:$registration, user:$user, device:$device, tags:$tags,
-                  edge_tailnet_address:$edge, summary_file:$summary}' > "$RUNNER_TEMP/vars.json"
-          ansible-playbook playbooks/node-admin.yml -e "@$RUNNER_TEMP/vars.json"
-      - name: Summary
-        if: always()
-        run: |
-          if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          else echo "### ${{ inputs.action }} failed - open the **Run** step for the reason" >> "$GITHUB_STEP_SUMMARY"; fi
-      - if: always()
-        run: scripts/runner-tailnet.sh down
-      - name: Commit CI key
-        id: stage
-        if: inputs.action == 'mint-ci-key'
-        run: |
-          . scripts/instance.sh
-          git add "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml"
-          if git diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(tailnet): rotate tag:ci key [run ${{ github.run_id }}]"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-      - name: Push to ${{ github.ref_name }}
-        if: inputs.action == 'mint-ci-key' && steps.stage.outputs.changed == 'true'
-        env:
-          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
-        run: |
-          if [ -z "$PUSH_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
-            exit 1
-          fi
-          git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+  node-admin:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-node-admin.yml
+    with:
+      instance_path: instance
+      environment: production
+      state_token_required: true
+      action: ${{ inputs.action }}
+      registration: ${{ inputs.registration }}
+      user: ${{ inputs.user }}
+      device: ${{ inputs.device }}
+      tags: ${{ inputs.tags }}
+    secrets: inherit

@@ -202,6 +202,81 @@ class RealCallback(unittest.TestCase):
         self.assertNotIn(SECRET, r.stdout + r.stderr)
 
 
+class PlanStep(unittest.TestCase):
+    """The deploy workflow's plan step on a task that is not check-safe: it is reported as would run, and nothing runs."""
+
+    FAKE = """#!/usr/bin/env bash
+# Stands in for ansible-playbook in the workflow's step: refuses anything but site.yml under --check --diff.
+printf '%s\\n' "$@" > "$FAKE_ARGV"
+case " $* " in *" --check "*) ;; *) exit 97 ;; esac
+case " $* " in *" --diff "*) ;; *) exit 97 ;; esac
+[ "$1" = playbooks/site.yml ] || exit 97
+[ "$ANSIBLE_STDOUT_CALLBACK" = ansible.posix.json ] || exit 97
+cat "$FAKE_OUTPUT"; exit "${FAKE_RC:-0}"
+"""
+
+    def step(self):
+        doc = yaml.safe_load((ROOT / ".github/workflows/edge-deploy.yml").read_text())
+        (found,) = [s for s in doc["jobs"]["plan"]["steps"] if "ansible-playbook" in s.get("run", "")]
+        return found
+
+    def run_step(self, d, output, rc=0):
+        d = Path(d)
+        (d / "bin").mkdir(exist_ok=True)
+        (d / "bin/ansible-playbook").write_text(self.FAKE)
+        (d / "bin/ansible-playbook").chmod(0o755)
+        (d / "callback.json").write_text(output)
+        (d / "summary").write_text("")
+        step = self.step()
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["shell"], "bash")
+        env = child_env({"ANSIBLE_STDOUT_CALLBACK": step["env"]["ANSIBLE_STDOUT_CALLBACK"], "EDGE_IP": "100.64.0.1", "ROTATE": "false",
+                         "FAKE_ARGV": str(d / "argv"), "FAKE_OUTPUT": str(d / "callback.json"), "FAKE_RC": str(rc),
+                         "GITHUB_STEP_SUMMARY": str(d / "summary")})
+        env["PATH"] = f"{d / 'bin'}:{Path(sys.executable).parent}:{env['PATH']}"
+        # GitHub's `shell: bash` is `bash --noprofile --norc -eo pipefail {0}`.
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=ROOT, env=env,
+                           capture_output=True, text=True, timeout=300, check=False)
+        return r, (d / "summary").read_text(), (d / "argv").read_text().split("\n")
+
+    @unittest.skipUnless(ansible_playbook(), "ansible-playbook is required")
+    def test_a_task_that_is_not_check_safe_is_reported_as_would_run_and_nothing_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            marker = d / "ran"
+            (d / "roles/demo/tasks").mkdir(parents=True)
+            (d / "roles/demo/tasks/main.yml").write_text(yaml.safe_dump([  # the shape scripts/check-mode-test.py requires of a role
+                {"name": "Restart the thing", "ansible.builtin.command": {"argv": ["touch", str(marker)]}, "when": "not ansible_check_mode"},
+                {"name": "Would run: Restart the thing", "ansible.builtin.debug": {"msg": f"would run: touch {SECRET}"},
+                 "when": "ansible_check_mode", "changed_when": True}]))
+            (d / "play.yml").write_text(yaml.safe_dump([{"name": "Demo", "hosts": "localhost", "gather_facts": False, "roles": ["demo"]}]))
+            play = child([ansible_playbook(), "-i", "localhost,", "-c", "local", "-e", f"ansible_python_interpreter={sys.executable}",
+                          "--check", "--diff", str(d / "play.yml")],
+                         extra={**ANSIBLE_ENV, "ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "ANSIBLE_ROLES_PATH": str(d / "roles")}, cwd=d)
+            self.assertEqual(play.returncode, 0, play.stderr)
+            self.assertFalse(marker.exists())  # check mode ran the play and the command did not run
+            r, summary, argv = self.run_step(d, play.stdout)
+            self.assertFalse(marker.exists())
+        self.assertEqual(argv[:3], ["playbooks/site.yml", "--check", "--diff"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # a task not on the allow-list would change: the step is red
+        line = re.sub(r":\d+$", "", next(s for s in r.stdout.splitlines() if s.startswith("CHANGED ")))
+        self.assertEqual(line, "CHANGED localhost | Demo | demo : Would run: Restart the thing | roles/demo/tasks/main.yml")
+        self.assertEqual(summary, r.stdout)
+        self.assertNotIn(SECRET, r.stdout + r.stderr + summary)
+        self.assertNotIn("Restart the thing |", r.stdout.replace("Would run: Restart the thing |", ""))  # only as would run
+
+    def test_a_play_that_fails_fails_the_step_whatever_the_report_says(self):
+        clean = json.dumps(callback([UNCHANGED]))
+        with tempfile.TemporaryDirectory() as d:
+            r, summary, _ = self.run_step(d, clean)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(summary, r.stdout)
+            r, _, _ = self.run_step(d, clean, rc=4)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            r, _, _ = self.run_step(d, "not json", rc=0)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
 CANARY = "canary-" + "c4n4ry" * 6
 
 

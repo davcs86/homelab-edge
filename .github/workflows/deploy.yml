@@ -10,16 +10,18 @@ on:
           provision = DO resources only (no SSH).
           bootstrap = first configuration over public SSH, opened to this runner's IP only and closed at the end.
           tailnet = normal runs, over the tailnet as an ephemeral tag:deploy node.
+          plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing.
         type: choice
-        options: [tailnet, provision, bootstrap]
+        options: [tailnet, plan, provision, bootstrap]
         default: tailnet
       rotate_deploy_key:
         description: Mint a new tag:deploy pre-auth key even if the current one is still valid
         type: boolean
         default: false
-
-permissions:
-  contents: read
+      confirm:
+        description: Type the edge host's name as the inventory spells it; anything else stops the run before it starts
+        type: string
+        required: true
 
 concurrency:
   group: deploy-edge
@@ -27,121 +29,14 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 60
-    env:
-      DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
-      ANSIBLE_FORCE_COLOR: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false   # the push below uses PUSH_TOKEN, not GITHUB_TOKEN
-
-      - uses: ./.github/actions/setup
-        with:
-          tailscale: ${{ inputs.mode == 'tailnet' }}
-
-      - name: Credentials (files only, never echoed)
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
-        run: |
-          install -d -m 0700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
-          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
-
-      # ---------- provision ----------
-      - name: Provision DigitalOcean resources
-        if: inputs.mode == 'provision'
-        run: ansible-playbook playbooks/provision.yml
-
-      # ---------- bootstrap ----------
-      - name: Runner egress IP
-        id: ip
-        if: inputs.mode == 'bootstrap'
-        run: |
-          a="$(curl -fsS https://api.ipify.org)"; b="$(curl -fsS https://checkip.amazonaws.com | tr -d '\n')"
-          [ "$a" = "$b" ] || { echo "egress IP sources disagree: $a vs $b"; exit 1; }
-          echo "cidr=$a/32" >> "$GITHUB_OUTPUT"
-
-      - name: Open 22/tcp to this runner only
-        if: inputs.mode == 'bootstrap'
-        run: >-
-          ansible-playbook playbooks/provision.yml
-          -e '{"ssh_public_allow_cidrs": ["${{ steps.ip.outputs.cidr }}"]}'
-
-      - name: Pin the fresh droplet's host key (trust on first use, recorded in git)
-        if: inputs.mode == 'bootstrap'
-        run: |
-          . scripts/instance.sh
-          ip="$(awk -F'"' '/^do_reserved_ipv4:/{print $2}' "$EDGE_VARS_DIR/generated.yml")"
-          for _ in $(seq 1 30); do nc -z -w 3 "$ip" 22 && break; sleep 10; done
-          ssh-keyscan -t ed25519 "$ip" 2>/dev/null | sed "s/^[^ ]*/edge-sfo3-01/" > "$RUNNER_TEMP/hostkey"
-          test -s "$RUNNER_TEMP/hostkey"
-          { grep -v '^edge-sfo3-01 ' "$EDGE_INVENTORY_DIR/known_hosts" || true; cat "$RUNNER_TEMP/hostkey"; } > "$RUNNER_TEMP/kh"
-          mv "$RUNNER_TEMP/kh" "$EDGE_INVENTORY_DIR/known_hosts"
-
-      - name: Bootstrap users, then full configuration over public SSH
-        if: inputs.mode == 'bootstrap'
-        run: >-
-          ansible-playbook playbooks/provision.yml playbooks/bootstrap-users.yml playbooks/site.yml
-          -e edge_connect=public
-          -e '{"ssh_public_allow_cidrs": ["${{ steps.ip.outputs.cidr }}"]}'
-          -e rotate_deploy_key=true
-
-      - name: Close 22/tcp (always, even on failure)
-        if: always() && inputs.mode == 'bootstrap'
-        run: ansible-playbook playbooks/provision.yml
-
-      - name: Prove 22/tcp is closed from this runner
-        if: always() && inputs.mode == 'bootstrap'
-        run: |
-          . scripts/instance.sh
-          ip="$(awk -F'"' '/^do_reserved_ipv4:/{print $2}' "$EDGE_VARS_DIR/generated.yml")"
-          sleep 20
-          if nc -z -w 5 "$ip" 22; then echo "::error::22/tcp still reachable on $ip"; exit 1; fi
-          echo "22/tcp closed on $ip"
-
-      # ---------- tailnet ----------
-      - name: Join tailnet as ephemeral tag:deploy
-        id: ts
-        if: inputs.mode == 'tailnet'
-        run: scripts/runner-tailnet.sh up
-
-      - name: Converge DO resources and the edge over the tailnet
-        if: inputs.mode == 'tailnet'
-        run: >-
-          ansible-playbook playbooks/provision.yml playbooks/bootstrap-users.yml playbooks/site.yml
-          -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
-          -e rotate_deploy_key=${{ inputs.rotate_deploy_key }}
-
-      - name: Leave tailnet
-        if: always() && inputs.mode == 'tailnet'
-        run: scripts/runner-tailnet.sh down
-
-      # ---------- record state ----------
-      - name: Commit generated state
-        id: stage
-        if: always()
-        run: |
-          # Add only paths that exist: one missing pathspec makes `git add` stage nothing at all.
-          . scripts/instance.sh
-          for f in "$EDGE_VARS_DIR/generated.yml" "$EDGE_INVENTORY_DIR/known_hosts" "$EDGE_SECRETS_DIR/deploy-authkey.sops.yaml"; do
-            if [ -e "$f" ]; then git add "$f"; fi
-          done
-          if git diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(deploy): record ${{ inputs.mode }} state [run ${{ github.run_id }}]"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-      - name: Push to ${{ github.ref_name }}
-        if: always() && steps.stage.outputs.changed == 'true'
-        env:
-          PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
-        run: |
-          if [ -z "$PUSH_TOKEN" ]; then
-            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
-            exit 1
-          fi
-          git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-deploy.yml
+    with:
+      instance_path: instance
+      environment: production
+      state_token_required: true
+      mode: ${{ inputs.mode }}
+      rotate_deploy_key: ${{ inputs.rotate_deploy_key }}
+      confirm: ${{ inputs.confirm }}
+    secrets: inherit

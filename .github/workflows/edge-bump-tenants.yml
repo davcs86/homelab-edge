@@ -1,0 +1,129 @@
+---
+name: edge-bump-tenants
+
+# Called by an instance's bump-tenants workflow: one PR per tenant of the registry that pins its newest image digests;
+# merging deploys nothing. The digest lookup supports ghcr.io only; scripts/bump-tenant.sh refuses any other registry.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      tenant:
+        description: Bump only this tenant (its exact registry name); empty bumps every tenant
+        type: string
+        default: ""
+      digests:
+        description: Pin these digests instead of the newest, as <image>=sha256:...,<image>=sha256:... (needs tenant)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/instance
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+        shell: bash
+      - name: List the tenants to bump
+        id: matrix
+        env:
+          TENANT: ${{ inputs.tenant }}
+          DIGESTS: ${{ inputs.digests }}
+        shell: bash
+        run: |
+          matrix="$(python3 scripts/tenant_model.py bump-matrix)"
+          if [ -n "$DIGESTS" ] && [ -z "$TENANT" ]; then
+            echo "::error::digests names the images of one tenant: set tenant too; nothing proposed."
+            exit 1
+          fi
+          if [ -n "$TENANT" ]; then
+            if ! [[ "$TENANT" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]]; then
+              echo "::error::tenant is not a tenant name; nothing proposed."
+              exit 1
+            fi
+            known="$(jq -r '[.[].tenant] | join(", ")' <<<"$matrix")"
+            matrix="$(jq -c --arg t "$TENANT" '[.[] | select(.tenant == $t)]' <<<"$matrix")"
+            if [ "$matrix" = "[]" ]; then
+              echo "::error::no tenant named ${TENANT} in the bump matrix (${known}); nothing proposed."
+              exit 1
+            fi
+          elif [ "$matrix" = "[]" ]; then
+            echo "::error::no tenant in the registry names a source and image repositories; nothing proposed."
+            exit 1
+          fi
+          echo "include=${matrix}" >> "$GITHUB_OUTPUT"
+
+  # No environment gate, so the schedule runs unattended; only the workflow token is used.
+  bump:
+    name: bump ${{ matrix.tenant }}
+    needs: matrix
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    concurrency:
+      group: bump-${{ matrix.tenant }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.include) }}
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # bump-tenant.sh puts GH_TOKEN in the push URL only
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/instance
+      - name: Pin the newest digests and open the pull request
+        env:
+          TENANT_JSON: ${{ toJSON(matrix) }}
+          DIGESTS: ${{ inputs.digests }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}   # gh must not infer the repository from the platform's tree
+        shell: bash
+        run: scripts/bump-tenant.sh
+      - name: The platform's tree is unchanged
+        if: always()
+        shell: bash
+        run: |
+          changed="$(git status --porcelain)"
+          [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }

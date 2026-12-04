@@ -128,11 +128,21 @@ A missing secret key is the most common cause: **init-secrets → `fill_missing`
 A plan runs `site.yml` in check mode and lists the tasks that would change something, without changing the edge: run it
 right after a normal deploy to prove a refactor changes nothing. Only `site.yml` is supported. For the other playbooks
 nothing reviews a `check_mode: false` added to their roles, and their command tasks are not guarded, so later tasks there
-read the empty results check mode leaves: their `--check` output proves nothing. Until the `deploy` workflow has a `plan`
-mode, run it by hand from the repository root on a machine that can deploy (requirements installed, the SOPS age key, SSH
-to the edge over the tailnet as the deploy user). Source `scripts/instance.sh` first: it resolves `EDGE_INSTANCE_DIR`
-(default `instance`) and exports `ANSIBLE_INVENTORY`, and `instance-check.yml`, which `site.yml` imports first, stops the
-plan when the inventory is not the instance's.
+read the empty results check mode leaves: their `--check` output proves nothing.
+
+Run **Actions → deploy**, mode `plan`, with the edge host's name in `confirm`; it waits for approval on `production` like a
+deploy. The `plan` job of `edge-deploy` joins the tailnet as an ephemeral `tag:deploy` node (as a deploy does), runs
+`site.yml --check --diff`, and writes the report to the run's Summary. It reads two secrets, `DEPLOY_SSH_KEY` (SSH to the
+edge) and `SOPS_AGE_SSH_PRIVATE_KEY` (the instance's variables and the tailnet key); it holds no DigitalOcean token and
+no token that can push, runs no other playbook, and has no step that commits. The callback's output goes through a pipe
+to the report and is never logged, stored or uploaded. A last step fails the run if anything was written into either
+checkout. The job is green on exit 0 and red otherwise (the exits are listed below). It cannot rotate the deploy key: if
+the committed key has expired the join fails, and a normal deploy with `rotate_deploy_key` is the fix.
+
+By hand, from the platform's root on a machine that can deploy (requirements installed, the SOPS age key, SSH to the edge
+over the tailnet as the deploy user): source `scripts/instance.sh` first. It resolves `EDGE_INSTANCE_DIR` (default
+`instance`) and exports `ANSIBLE_INVENTORY`, and `instance-check.yml`, which `site.yml` imports first, stops the plan
+when the inventory is not the instance's.
 
 ```sh
 source scripts/instance.sh

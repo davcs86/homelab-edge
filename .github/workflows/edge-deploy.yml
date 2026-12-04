@@ -1,0 +1,286 @@
+---
+name: edge-deploy
+
+# Called by an instance's deploy workflow. No job that reads a secret starts before `confirm` has passed.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment that holds the secrets; empty for repository secrets
+        type: string
+        default: ""
+      state_token_required:
+        description: Push state commits with the PUSH_TOKEN secret, failing before anything changes when it is empty; false pushes with the workflow token
+        type: boolean
+        default: false
+      mode:
+        description: tailnet, plan, provision or bootstrap
+        type: string
+        required: true
+      rotate_deploy_key:
+        description: Mint a new tag:deploy pre-auth key even if the current one is still valid
+        type: boolean
+        default: false
+      confirm:
+        description: The edge host's name as the instance's inventory spells it
+        type: string
+        required: true
+
+jobs:
+  # No environment and no secret: a wrong confirmation ends the run before an approval is asked or a secret is read.
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - name: The confirmation is the edge host's name
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            tailnet | plan | provision | bootstrap) ;;
+            *) echo "::error::mode is not tailnet, plan, provision or bootstrap; nothing ran."; exit 1 ;;
+          esac
+          . scripts/instance.sh
+          want="$(python3 -c '
+          import sys, yaml
+          hosts = list(yaml.safe_load(open(sys.argv[1]))["all"]["children"]["edge"]["hosts"])
+          assert len(hosts) == 1, "the inventory names more than one edge host"
+          print(hosts[0])' "$ANSIBLE_INVENTORY")"
+          if [ -z "$want" ] || [ "$CONFIRM" != "$want" ]; then
+            echo "::error::confirm is not the edge host's name in the inventory; nothing ran."
+            exit 1
+          fi
+
+  deploy:
+    needs: confirm
+    if: inputs.mode != 'plan'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+      ANSIBLE_FORCE_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - name: The state token is set
+        if: inputs.state_token_required
+        env:
+          STATE_TOKEN: ${{ secrets.PUSH_TOKEN }}
+        run: |
+          if [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+            exit 1
+          fi
+
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: ${{ inputs.mode == 'tailnet' }}
+
+      - name: Credentials (files only, never echoed)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+
+      # ---------- provision ----------
+      - name: Provision DigitalOcean resources
+        if: inputs.mode == 'provision'
+        run: ansible-playbook playbooks/provision.yml
+
+      # ---------- bootstrap ----------
+      - name: Runner egress IP
+        id: ip
+        if: inputs.mode == 'bootstrap'
+        run: |
+          a="$(curl -fsS https://api.ipify.org)"; b="$(curl -fsS https://checkip.amazonaws.com | tr -d '\n')"
+          [ "$a" = "$b" ] || { echo "egress IP sources disagree: $a vs $b"; exit 1; }
+          echo "cidr=$a/32" >> "$GITHUB_OUTPUT"
+
+      - name: Open 22/tcp to this runner only
+        if: inputs.mode == 'bootstrap'
+        run: >-
+          ansible-playbook playbooks/provision.yml
+          -e '{"ssh_public_allow_cidrs": ["${{ steps.ip.outputs.cidr }}"]}'
+
+      - name: Pin the fresh droplet's host key (trust on first use, recorded in git)
+        if: inputs.mode == 'bootstrap'
+        run: |
+          . scripts/instance.sh
+          ip="$(awk -F'"' '/^do_reserved_ipv4:/{print $2}' "$EDGE_VARS_DIR/generated.yml")"
+          for _ in $(seq 1 30); do nc -z -w 3 "$ip" 22 && break; sleep 10; done
+          ssh-keyscan -t ed25519 "$ip" 2>/dev/null | sed "s/^[^ ]*/edge-sfo3-01/" > "$RUNNER_TEMP/hostkey"
+          test -s "$RUNNER_TEMP/hostkey"
+          { grep -v '^edge-sfo3-01 ' "$EDGE_INVENTORY_DIR/known_hosts" || true; cat "$RUNNER_TEMP/hostkey"; } > "$RUNNER_TEMP/kh"
+          mv "$RUNNER_TEMP/kh" "$EDGE_INVENTORY_DIR/known_hosts"
+
+      - name: Bootstrap users, then full configuration over public SSH
+        if: inputs.mode == 'bootstrap'
+        run: >-
+          ansible-playbook playbooks/provision.yml playbooks/bootstrap-users.yml playbooks/site.yml
+          -e edge_connect=public
+          -e '{"ssh_public_allow_cidrs": ["${{ steps.ip.outputs.cidr }}"]}'
+          -e rotate_deploy_key=true
+
+      - name: Close 22/tcp (always, even on failure)
+        if: always() && inputs.mode == 'bootstrap'
+        run: ansible-playbook playbooks/provision.yml
+
+      - name: Prove 22/tcp is closed from this runner
+        if: always() && inputs.mode == 'bootstrap'
+        run: |
+          . scripts/instance.sh
+          ip="$(awk -F'"' '/^do_reserved_ipv4:/{print $2}' "$EDGE_VARS_DIR/generated.yml")"
+          sleep 20
+          if nc -z -w 5 "$ip" 22; then echo "::error::22/tcp still reachable on $ip"; exit 1; fi
+          echo "22/tcp closed on $ip"
+
+      # ---------- tailnet ----------
+      - name: Join tailnet as ephemeral tag:deploy
+        id: ts
+        if: inputs.mode == 'tailnet'
+        run: scripts/runner-tailnet.sh up
+
+      - name: Converge DO resources and the edge over the tailnet
+        if: inputs.mode == 'tailnet'
+        run: >-
+          ansible-playbook playbooks/provision.yml playbooks/bootstrap-users.yml playbooks/site.yml
+          -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
+          -e rotate_deploy_key=${{ inputs.rotate_deploy_key }}
+
+      - name: Leave tailnet
+        if: always() && inputs.mode == 'tailnet'
+        run: scripts/runner-tailnet.sh down
+
+      # ---------- record state ----------
+      - name: Commit generated state
+        id: stage
+        if: always()
+        run: |
+          # Add only paths that exist: one missing pathspec makes `git add` stage nothing at all.
+          . scripts/instance.sh
+          for f in "$EDGE_VARS_DIR/generated.yml" "$EDGE_INVENTORY_DIR/known_hosts" "$EDGE_SECRETS_DIR/deploy-authkey.sops.yaml"; do
+            if [ -e "$f" ]; then git -C "$EDGE_INSTANCE_DIR" add "$f"; fi
+          done
+          if git -C "$EDGE_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore(deploy): record ${{ inputs.mode }} state [run ${{ github.run_id }}]"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Push to ${{ github.ref_name }}
+        if: always() && steps.stage.outputs.changed == 'true'
+        env:
+          STATE_TOKEN: ${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}
+          STATE_TOKEN_REQUIRED: ${{ inputs.state_token_required }}
+          WORKFLOW_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$STATE_TOKEN_REQUIRED" = true ] && [ -z "$STATE_TOKEN" ]; then
+            echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+            exit 1
+          fi
+          token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
+          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+      - name: The platform's tree is unchanged
+        if: always()
+        run: |
+          changed="$(git status --porcelain)"
+          [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }
+
+  # Check mode only: it holds no DigitalOcean token and no state token, and no step commits or pushes.
+  plan:
+    needs: confirm
+    if: inputs.mode == 'plan'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+
+      - name: Credentials (files only, never echoed)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+
+      - name: Join tailnet as ephemeral tag:deploy
+        id: ts
+        run: scripts/runner-tailnet.sh up
+
+      # The callback's output holds every diff: it goes to the report through the pipe, never to the log or a file.
+      - name: Plan - site.yml in check mode; the report names tasks, never values
+        shell: bash
+        env:
+          ANSIBLE_STDOUT_CALLBACK: ansible.posix.json
+          EDGE_IP: ${{ steps.ts.outputs.edge_ip }}
+          ROTATE: ${{ inputs.rotate_deploy_key }}
+        run: |
+          ansible-playbook playbooks/site.yml --check --diff -e "edge_tailnet_address=$EDGE_IP" -e "rotate_deploy_key=$ROTATE" \
+            | python3 scripts/plan-report.py --allow plan-allow.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Leave tailnet
+        if: always()
+        run: scripts/runner-tailnet.sh down
+
+      - name: A plan leaves the platform's tree and the instance unchanged
+        if: always()
+        run: |
+          changed="$(git status --porcelain; git -C "$EDGE_INSTANCE_DIR" status --porcelain -- . ':(top,exclude)platform')"
+          [ -z "$changed" ] || { echo "::error::the plan wrote into a checkout; the paths follow"; echo "$changed"; exit 1; }

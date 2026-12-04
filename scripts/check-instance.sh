@@ -93,6 +93,12 @@ rules "Gatus endpoint keys are unique; the probed app ports are ones the policy 
   Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints Gatus.test_probed_ports_are_ones_the_edge_may_reach_on_both_tags
 rules "the backup host's SSH key is pinned for its tailnet name" edge-backup-test.py Structure.test_known_hosts_is_pinned
 rules "plan mode: site.yml and the instance's files are check-safe" check-mode-test.py Classification.test_site_is_check_safe
+python3 scripts/check_instance.py callers >"$work/out" 2>&1; callers_rc=$?
+case "$callers_rc" in
+  0) ok "callers: every workflow that calls the platform names one commit ($(tail -1 "$work/out"))" ;;
+  3) skipped "callers" "$(tail -1 "$work/out")" 0 ;;
+  *) bad "callers: every workflow that calls the platform names one commit"; sed 's/^/  /' "$work/out" | tail -40 ;;
+esac
 
 if docker_ok; then
   run "the policy parses and its tests block passes against a scratch headscale" scripts/policy-test.sh

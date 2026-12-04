@@ -111,12 +111,13 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`, `deploy`, `verify`, `init-secrets`, `node-admin`, `app-host`, `db-host`, `bump-tenants` |
+| `.github/workflows/` | `ci`, `app-host`, `db-host`; the reusable `edge-deploy`, `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants`, `edge-check-instance`, which hold every step; and this instance's callers `deploy`, `verify`, `init-secrets`, `node-admin`, `bump-tenants`, `check-instance`, which hold only triggers and one call (`docs/decisions.md`) |
 
 ## Rebuild from scratch
 
 Everything below except steps 1, 4 and the device logins is a button in GitHub Actions; every workflow touching
-the VPS waits for approval on the `production` environment.
+the VPS waits for approval on the `production` environment. **deploy** also asks for `confirm`: type the edge host's name as
+`instance/inventory/hosts.yml` spells it; anything else stops the run before the approval is asked or a secret is read.
 
 1. **Keys** (once): five ed25519 keys — `sops_admin`, `backup`, `sops_deploy`, `id_ed25519_admin`, `id_ed25519_deploy`.
    Public halves go into `instance/.sops.yaml` (`sops_admin`, `sops_deploy`), `instance/inventory/group_vars/all/main.yml`

@@ -14,7 +14,10 @@ itself or with the code, never with a literal value, and prints key names and co
                                            starts each tenant's pinned images on its rendered compose file with fake
                                            secrets, waits for health (WAIT_SECONDS) and SETTLE_SECONDS more, fails a
                                            service that is not running or has restarted, then removes the project; exit 1
-                                           naming the tenant"""
+                                           naming the tenant
+  check_instance.py callers [<dir>]        the caller workflows in <dir> (default: the instance's .github/workflows) all
+                                           name one platform commit; exit 1 naming the files
+                                           and the commits, 3 when the directory holds no caller"""
 import json
 import os
 import re
@@ -231,8 +234,58 @@ def start_images(render_dir, *args):
     sys.exit(1 if failed else 0)
 
 
+REMOTE_CALL = re.compile(r"^([\w.-]+/[\w.-]+)/\.github/workflows/[\w.-]+@(.+)$")
+OWN_COMMIT = "${{ github.sha }}"  # what a local call passes: the called workflow runs at the caller's commit
+
+
+def caller_pins(directory):
+    """(problems, summary) for the jobs in directory that call a reusable workflow; summary is None when there is none."""
+    calls = []  # (file, repository or None for a local call, ref, with)
+    problems = []
+    for f in sorted(p for p in Path(directory).glob("*.y*ml") if p.is_file()):
+        doc = yaml.safe_load(f.read_text())
+        for job in ((doc or {}).get("jobs") or {}).values():
+            uses = job.get("uses") if isinstance(job, dict) else None
+            if not isinstance(uses, str):
+                continue
+            remote = REMOTE_CALL.match(uses)
+            if remote:
+                calls.append((f.name, remote[1], remote[2], job.get("with") or {}))
+            elif uses.startswith("./.github/workflows/"):
+                calls.append((f.name, None, OWN_COMMIT, job.get("with") or {}))
+            else:
+                problems.append(f"{f.name}: uses {uses!r} is neither <owner>/<repo>/.github/workflows/<file>@<commit> nor a local workflow")
+    if not calls and not problems:
+        return [], None
+    for name, repo, ref, given in calls:
+        if repo and not re.fullmatch(r"[0-9a-f]{40}", ref):
+            problems.append(f"{name}: pins {repo}@{ref}, which is not a full commit SHA")
+        for gone in ("platform_ref", "platform_repository"):
+            if gone in given:
+                problems.append(f"{name}: {gone} is not an input of the called workflow; it runs at the commit its uses: names")
+    pins = {}
+    for name, repo, ref, _ in calls:
+        pins.setdefault((repo or "this repository", ref), []).append(name)
+    if len(pins) > 1:
+        problems.append("the callers name more than one platform commit: "
+                        + "; ".join(f"{repo}@{ref} ({', '.join(sorted(set(names)))})" for (repo, ref), names in sorted(pins.items())))
+    (repo, ref), _ = next(iter(sorted(pins.items()))) if pins else ((None, None), None)
+    return problems, f"{len(calls)} caller(s) at {repo}@{ref}"
+
+
+def callers(directory=None):
+    directory = Path(directory) if directory else instance.instance_dir() / ".github" / "workflows"
+    problems, summary = caller_pins(directory) if directory.is_dir() else ([], None)
+    if problems:
+        sys.exit("\n".join(problems))
+    if summary is None:
+        print("no caller workflows in this instance")
+        sys.exit(3)
+    print(summary)
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
     {"fakes": lambda: fakes(*args), "secrets": lambda: secrets(*args), "rules": lambda: rules(*args), "start-images": lambda: start_images(*args),
-     "tenants": tenants}.get(
+     "tenants": tenants, "callers": lambda: callers(*args)}.get(
         cmd, lambda: sys.exit(__doc__))()

@@ -22,10 +22,17 @@ One more workflow, `bump-tenants`, does not commit to `main`: for each tenant it
 
 ## What the workflows do
 
-Each stages its files; only if something changed does it `git push` to the branch it runs on, with `PUSH_TOKEN` in the URL. The
-default `GITHUB_TOKEN` is read-only and the checkout does not keep it. A run with nothing to commit never uses the token. If
-the secret is empty the run fails with a message pointing here. `scripts/workflow-push-test.py` checks all of this in CI, including
-that `PUSH_TOKEN` is referenced only by jobs in the `production` environment.
+The steps live in the reusable workflows `edge-deploy`, `edge-init-secrets` and `edge-node-admin`; the three callers of the
+same names without `edge-` pass them `state_token_required: true`, `environment: production` and `secrets: inherit`. The
+called workflow reads the environment secret `PUSH_TOKEN` by that fixed name, and pushes with the workflow token when
+`state_token_required` is false (a repository whose branch accepts that token).
+
+Each stages its files in the instance's repository (`git -C "$EDGE_INSTANCE_DIR"`); only if something changed does it `git push`
+to the branch it runs on, with the named token in the URL. The default `GITHUB_TOKEN` is read-only and the checkout does not
+keep it. A run with nothing to commit never pushes. If a token is named and the secret is empty, the run fails in its first step
+after the checkouts, before anything changes on the droplet or in a repository (`node-admin`: only for `mint-ci-key`), with a
+message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
+that `PUSH_TOKEN` is named only by `edge-deploy`, `edge-init-secrets` and `edge-node-admin`, and the callers pass it only with the `production` environment.
 
 ## Rotating or revoking
 
@@ -38,3 +45,5 @@ that `PUSH_TOKEN` is referenced only by jobs in the `production` environment.
 - `GH013` again: your role is not on the bypass list, or you edited a different ruleset than the one that targets `main`.
 - `403` / `Permission denied`: the token lacks Contents write on this repository, or has expired.
 - The job waits forever: the run needs approval on `production` (it always does).
+- `set the PUSH_TOKEN secret` although the secret exists in `production`: the secret did not reach the called workflow. Check
+  that the caller passes `secrets: inherit` and `environment: production`, and that the run was approved.

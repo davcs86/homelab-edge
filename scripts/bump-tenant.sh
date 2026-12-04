@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the repository root by the bump-tenants workflow, once per `scripts/tenant_model.py bump-matrix` item.
+# Run from the platform's root by the bump-tenants workflow, once per `scripts/tenant_model.py bump-matrix` item.
 # TENANT_JSON and DIGESTS are data: parsed and checked, never evaluated. The digest lookup supports ghcr.io only.
 set -euo pipefail
 
@@ -208,12 +208,13 @@ if [ -n "$rejected" ] && [ "$behind" = 0 ]; then
   echo "${rejected_md} rejected (PR closed without merging: ${rejected}); not proposed again." >>"$GITHUB_STEP_SUMMARY"
   exit 0
 fi
-git checkout -B "$branch"
-git add "$versions" "$docs"
-git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+# The instance may sit outside the directory this runs in: git works in the repository that holds it.
+git -C "$EDGE_INSTANCE_DIR" checkout -B "$branch"
+git -C "$EDGE_INSTANCE_DIR" add "$versions" "$docs"
+git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
   commit -m "$title"
 # One branch, rebuilt from main each time: the force push is what lets the open PR be reused.
-git push --force "$remote" "HEAD:refs/heads/${branch}"
+git -C "$EDGE_INSTANCE_DIR" push --force "$remote" "HEAD:refs/heads/${branch}"
 if [ "$REVISION" = unknown ]; then
   source="Source commit: unknown (this image has no org.opencontainers.image.revision label)."
 else

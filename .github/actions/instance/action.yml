@@ -7,5 +7,5 @@ runs:
     - name: Instance directory for the later steps (scripts/instance.sh)
       shell: bash
       run: |
-        . "$GITHUB_WORKSPACE/scripts/instance.sh"
+        . "$GITHUB_ACTION_PATH/../../../scripts/instance.sh"
         { echo "EDGE_INSTANCE_DIR=$EDGE_INSTANCE_DIR"; echo "ANSIBLE_INVENTORY=$ANSIBLE_INVENTORY"; } >> "$GITHUB_ENV"

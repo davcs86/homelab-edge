@@ -1,0 +1,16 @@
+---
+name: check-instance
+
+# The owner's instance, validated by hand; every pull request runs the same check as CI's `instance` job.
+on:
+  workflow_dispatch:
+
+jobs:
+  check-instance:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge-check-instance.yml
+    with:
+      instance_path: instance
+      # happybabytracker leaves with the instance in stage 4; its first start is tested in scripts/owner-instance-test.py
+      start_skip: happybabytracker=needs its first administrator created before its first start

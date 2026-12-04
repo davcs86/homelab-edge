@@ -55,7 +55,8 @@ The database host's pins (`roles/db_host/versions.yml`), each at least two weeks
 
 ## Tenant image bumps
 
-`.github/workflows/bump-tenants.yml` runs daily (15:23 UTC) and from **Actions → bump-tenants → Run workflow**. Its first
+`.github/workflows/bump-tenants.yml` runs daily (15:23 UTC) and from **Actions → bump-tenants → Run workflow**; it calls
+`edge-bump-tenants.yml`, which holds the jobs. The first
 job lists the tenants to bump with `python3 scripts/tenant_model.py bump-matrix`: every registry entry that names a
 `source` and its images' `repository`. Then one job per tenant runs `scripts/bump-tenant.sh` on that tenant's branch
 `bump/<tenant>`; the jobs run side by side, a tenant whose job fails or proposes nothing does not stop the others, and a
