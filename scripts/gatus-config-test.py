@@ -83,12 +83,19 @@ class Gatus(unittest.TestCase):
                 self.assertEqual(ENDPOINTS[name], {"name": name, **endpoint})
 
     def test_no_monitors_renders_no_app_or_home_probe(self):
-        moved = {m["name"] for m in V["edge_monitors"]}
+        moved = {m["name"] for m in V["edge_monitors"] if m.get("kind", "probe") == "probe"}
         self.assertEqual(len(moved), 11)
         names = {e["name"] for e in NO_MONITORS["endpoints"]}
         self.assertEqual(names & moved, set())
         self.assertLessEqual({"headscale", "authelia-public", "lldap-private", "public-default-404"}, names)
         self.assertEqual({e["name"] for e in CONFIG["endpoints"]}, names | moved)
+
+    def test_a_home_heartbeat_renders_from_its_entry_and_none_without_one(self):
+        self.assertEqual({m["name"] for m in V["edge_monitors"] if m.get("kind") == "heartbeat"}, {"proxmox-heartbeat", "db-heartbeat"})
+        self.assertEqual(EXTERNAL["proxmox-heartbeat"]["token"], "${HEARTBEAT_PVE_TOKEN}")
+        self.assertEqual(EXTERNAL["db-heartbeat"]["token"], "${HEARTBEAT_DB_TOKEN}")
+        self.assertEqual(EXTERNAL["proxmox-heartbeat"]["heartbeat"], {"interval": V["heartbeat_pve_interval"]})
+        self.assertEqual({e["name"] for e in NO_MONITORS["external-endpoints"]}, {"nightly-backup"})
 
     def test_a_tenant_probe_is_expanded_in_full_with_no_anchor_across_the_loop(self):
         empty = render({**V, "edge_tenant_model": {**V["edge_tenant_model"], "probes": []}})

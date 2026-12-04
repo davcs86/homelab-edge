@@ -69,3 +69,15 @@ edge_monitors:
     interval: 1m
     client: tailnet
     conditions: ["[CONNECTED] == true"]
+  - name: proxmox-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_pve_token
+    env: HEARTBEAT_PVE_TOKEN
+    interval: "{{ heartbeat_pve_interval }}"
+  - name: db-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_db_token
+    env: HEARTBEAT_DB_TOKEN
+    interval: "{{ heartbeat_db_interval }}"

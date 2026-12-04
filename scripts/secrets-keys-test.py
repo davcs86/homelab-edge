@@ -60,6 +60,15 @@ class Extraction(unittest.TestCase):
         })
         self.assertEqual(secret_keys.used_keys(d, d), {"reg_key_a", "reg_key_b"})
 
+    def test_a_heartbeat_key_is_read_when_the_inventory_lists_it_and_the_pgbackrest_one_only_while_the_switch_is_on(self):
+        stack = "roles/stack/tasks/main.yml"
+        loop = "{% for m in edge_monitors if m.kind | default('') == 'heartbeat' %}{{ edge_secrets[m.key] }}{% endfor %}"
+        base = "edge_monitors:\n  - {name: p, kind: heartbeat, key: hb_p, env: P, interval: 3m}\n"
+        for on, want in ((True, {"hb_p", "gatus_heartbeat_pgbackrest_token"}), (False, {"hb_p"})):
+            d = tree({f"{VARS}/main.yml": base + f"pgbackrest_repo_enabled: {str(on).lower()}\n",
+                      stack: loop + " {{ edge_secrets.gatus_heartbeat_pgbackrest_token }}"})
+            self.assertEqual(secret_keys.used_keys(d, d), want)
+
     def test_same_named_registries_in_several_inventory_files_are_united(self):
         d = tree({
             f"{VARS}/main.yml": "reg:\n  - {id: a, key: reg_key_a}\n",
@@ -115,7 +124,7 @@ class Extraction(unittest.TestCase):
 class Repository(unittest.TestCase):
     def test_the_extractor_still_sees_every_form_in_the_real_roles(self):
         used = secret_keys.used_keys()
-        self.assertIn("gatus_heartbeat_db_token", used)   # dotted
+        self.assertIn("gatus_heartbeat_backup_token", used)   # dotted
         self.assertTrue({"pgbackrest_tls_ca_crt", "pgbackrest_tls_server_crt", "pgbackrest_tls_server_key"} <= used)  # edge_secrets[item.key]
         self.assertIn("db_role_app_production_password", used)  # password_key in group_vars
         self.assertIn("app_gate_app_staging_public_key", used)  # gate_sops_key in hosts.yml
@@ -131,10 +140,10 @@ class Repository(unittest.TestCase):
                          f"edge.sops.yaml lacks {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
-    def test_a_file_without_the_db_token_is_reported(self):
-        """The failure this check exists for: the file from before PR #20."""
-        old = tree({"edge.sops.yaml": "".join(f"{k}: ENC[x]\n" for k in sorted(secret_keys.file_keys() - {"gatus_heartbeat_db_token"})) + "sops: {}\n"})
-        self.assertIn("gatus_heartbeat_db_token", secret_keys.used_keys() - secret_keys.file_keys(old / "edge.sops.yaml"))
+    def test_a_file_without_a_token_the_roles_read_is_reported(self):
+        """The failure this check exists for: a file from before a key was added."""
+        old = tree({"edge.sops.yaml": "".join(f"{k}: ENC[x]\n" for k in sorted(secret_keys.file_keys() - {"gatus_heartbeat_backup_token"})) + "sops: {}\n"})
+        self.assertIn("gatus_heartbeat_backup_token", secret_keys.used_keys() - secret_keys.file_keys(old / "edge.sops.yaml"))
 
 
 if __name__ == "__main__":

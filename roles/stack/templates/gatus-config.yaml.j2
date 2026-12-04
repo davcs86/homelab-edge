@@ -93,7 +93,7 @@ endpoints:
       - "[STATUS] == 404"
     alerts: [{type: ntfy}]
 
-{% for m in edge_monitors %}
+{% for m in edge_monitors if m.kind | default('probe') == 'probe' %}
 
   - name: {{ m.name }}
     group: {{ m.group }}
@@ -144,26 +144,18 @@ endpoints:
 
 # Pushed, not polled. Silence longer than the interval is itself the alert (dead-man switch).
 external-endpoints:
-  - name: proxmox-heartbeat
-    group: home
-    token: ${HEARTBEAT_PVE_TOKEN}
+{% for m in edge_monitors if m.kind | default('') == 'heartbeat' %}
+  - name: {{ m.name }}
+    group: {{ m.group }}
+    token: ${{ '{' ~ m.env ~ '}' }}
     heartbeat:
-      interval: {{ heartbeat_pve_interval }}
+      interval: {{ m.interval }}
     alerts:
       - type: ntfy
         failure-threshold: 1
         send-on-resolved: true
 
-  - name: db-heartbeat
-    group: home
-    token: ${HEARTBEAT_DB_TOKEN}
-    heartbeat:
-      interval: {{ heartbeat_db_interval }}
-    alerts:
-      - type: ntfy
-        failure-threshold: 1
-        send-on-resolved: true
-
+{% endfor %}
   - name: nightly-backup
     group: edge
     token: ${HEARTBEAT_BACKUP_TOKEN}

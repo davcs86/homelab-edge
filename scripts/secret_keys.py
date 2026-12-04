@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 
+import core_secret_keys
 import instance
 import tenant_model
 
@@ -49,7 +50,10 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
         for var, registry in REGISTRY_LOOP.findall(text):
             if re.search(rf"edge_secrets\[\s*{var}\.key\s*\]", text):
                 used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
-    return used | tenant_model.secret_keys(inst, tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file())))
+    v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
+    used |= tenant_model.secret_keys(inst, v)
+    # Read only inside a role or template the switch skips: not used while it is off.
+    return used if v.get("pgbackrest_repo_enabled") else used - set(core_secret_keys.PGBACKREST_REPO_KEYS)
 
 
 def file_keys(path: Path | None = None) -> set[str]:

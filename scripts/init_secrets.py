@@ -3,7 +3,8 @@
 
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_ADMIN_PASSWORD
-Everything else (ntfy publisher credentials, Gatus heartbeat tokens, database role passwords, pgBackRest mTLS PKI,
+Everything else (ntfy publisher credentials, Gatus heartbeat tokens (the home ones only for the edge_monitors that name one,
+the pgBackRest one only while pgbackrest_repo_enabled), database role passwords, pgBackRest mTLS PKI,
 the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
 hashes, the OIDC JWKS key, and what the tenant manifests declare as generated, with their OIDC client pairs) is generated here.
 Usage: init_secrets.py <edge-tls-hostname> <output.sops.yaml>   (needs: sops, openssl, python bcrypt)
@@ -26,7 +27,7 @@ import yaml
 import instance
 import tenant_model
 from core_secret_keys import (LEGACY_KEYS, CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
-                              PGBACKREST_DB_KEYS, PKI_KEYS)
+                              PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_ADMIN_PASSWORD"]
 
@@ -72,10 +73,7 @@ def rsa_private_key_pem() -> str:
 CORE_GENERATED = {
     "ntfy_alerts_password_bcrypt": lambda: bcrypt_hash(secrets.token_urlsafe(32)),
     "ntfy_alerts_token": ntfy_token,
-    "gatus_heartbeat_pve_token": lambda: secrets.token_urlsafe(32),
     "gatus_heartbeat_backup_token": lambda: secrets.token_urlsafe(32),
-    "gatus_heartbeat_db_token": lambda: secrets.token_urlsafe(32),
-    "gatus_heartbeat_pgbackrest_token": lambda: secrets.token_urlsafe(32),
     "db_role_admin_password": lambda: secrets.token_urlsafe(32),
     "db_role_superadmin_password": lambda: secrets.token_urlsafe(32),
     "db_role_xstockstrat_production_password": lambda: secrets.token_urlsafe(32),
@@ -91,9 +89,12 @@ def token(length: int) -> str:
     return secrets.token_urlsafe(-(-3 * length // 4))[:length]
 
 
-def key_sets(model: dict) -> dict:
-    """GENERATED, OIDC_CLIENT_KEYS and HAND_KEYS: the core's plus the tenant model's; TENANT_TLS_SETS: base key -> server name."""
+def key_sets(model: dict, vars: dict) -> dict:
+    """GENERATED, OIDC_CLIENT_KEYS and HAND_KEYS: the core's, the enabled features' and the tenant model's; TENANT_TLS_SETS: base key -> server name."""
     generated, tls_sets = dict(CORE_GENERATED), {}
+    generated |= {m["key"]: lambda: secrets.token_urlsafe(32) for m in vars["edge_monitors"] if m.get("kind") == "heartbeat"}
+    if vars["pgbackrest_repo_enabled"]:  # the one key only the edge's Gatus reads
+        generated |= {k: lambda: secrets.token_urlsafe(32) for k in PGBACKREST_REPO_KEYS}
     for g in model["generated_secrets"]:
         if g["kind"] == "tls_set":
             tls_sets[g["key"]] = g["params"]["server_name"]
@@ -107,7 +108,8 @@ def key_sets(model: dict) -> dict:
             "HAND_KEYS": CORE_HAND_KEYS + model["owner_secrets"], "TENANT_TLS_SETS": tls_sets}
 
 
-_KEY_SETS = key_sets(tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir()))
+VARS = tenant_model.load_vars(*instance.edge_vars_files())
+_KEY_SETS = key_sets(tenant_model.build(VARS, instance.instance_dir()), VARS)
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 

@@ -815,7 +815,7 @@ class CoreNames(unittest.TestCase):
     def test_the_parsed_gatus_names_cover_every_core_endpoint(self):
         text = (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()
         names = re.findall(r"^\s*- name: (.+)$", text, re.M)
-        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ m.name }}", "{{ p.name }}"])
+        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ m.name }}", "{{ p.name }}", "{{ m.name }}"])
 
     def test_site_passes_every_core_input_and_the_real_registry_builds_from_them(self):
         site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)

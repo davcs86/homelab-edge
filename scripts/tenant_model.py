@@ -790,7 +790,8 @@ def _core(vars: dict) -> dict:
     zones |= {f"{s['name']}{x}": f"the core (edge site {s['name']})" for s in sites for x in CORE_CADDY["site_zone_suffixes"]}
     return {
         "ports": {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}, "hostnames": hostnames, "zones": zones,
-        "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()},
+        "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()}
+        | {m["key"]: f"the core (heartbeat {m['name']}, edge_monitors)" for m in vars["edge_monitors"] if m.get("kind") == "heartbeat"},
         "derived": {
             "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
             "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS}

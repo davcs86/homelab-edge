@@ -290,10 +290,22 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(OIDC_PAIR_KEYS) & (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)), set())
         self.assertIn("**oidc_client_pairs()", src)
 
+    def test_a_heartbeat_token_is_generated_only_for_a_heartbeat_the_inventory_lists(self):
+        beat = {"name": "x-heartbeat", "group": "home", "kind": "heartbeat", "key": "gatus_heartbeat_x_token", "env": "X", "interval": "3m"}
+        probe = {"name": "x-probe", "group": "machines", "url": "tcp://x:1", "interval": "1m", "client": "tailnet", "conditions": []}
+        for monitors, expect in (([beat, probe], {"gatus_heartbeat_x_token"}), ([probe], set()), ([], set())):
+            got = init_secrets.key_sets(FIXTURE_MODEL, {**init_secrets.VARS, "edge_monitors": monitors, "pgbackrest_repo_enabled": False})["GENERATED"]
+            self.assertEqual({k for k in got if k.startswith("gatus_heartbeat_") and k != "gatus_heartbeat_backup_token"}, expect)
+
+    def test_the_pgbackrest_heartbeat_token_follows_the_repository_switch(self):
+        for enabled in (True, False):
+            got = init_secrets.key_sets(FIXTURE_MODEL, {**init_secrets.VARS, "edge_monitors": [], "pgbackrest_repo_enabled": enabled})["GENERATED"]
+            self.assertEqual("gatus_heartbeat_pgbackrest_token" in got, enabled)
+
     def test_the_core_keys_the_tenant_model_refuses_are_the_ones_init_secrets_owns(self):
         self.assertEqual(set(init_secrets.CORE_GENERATED), set(core_secret_keys.CORE_GENERATED_KEYS))
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
-                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS
+                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS + init_secrets.PGBACKREST_REPO_KEYS
                                                        + init_secrets.LDAPS_KEYS)
                 | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")} | set(core_secret_keys.LEGACY_KEYS.values()))
         self.assertEqual(set(core_secret_keys.core_keys()), core)
@@ -523,11 +535,11 @@ class TenantSecrets(unittest.TestCase):
         return {**OLD, **{k: "fake" for k in [*init_secrets.CORE_GENERATED, *core_pairs]}}
 
     def fill(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)):
             return fill_in_memory(held)
 
     def refused(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)), \
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)), \
                 mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(held).encode()), \
                 mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
             init_secrets.fill_missing("unused.sops.yaml")
@@ -546,7 +558,7 @@ class TenantSecrets(unittest.TestCase):
                                              dklen=64), adapted_b64decode(m[2]))
         owner = {"ok_admin_login", "ok_files_senders"}
         self.assertTrue(owner.isdisjoint(written))
-        self.assertLessEqual(owner, set(init_secrets.key_sets(FIXTURE_MODEL)["HAND_KEYS"]))
+        self.assertLessEqual(owner, set(init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)["HAND_KEYS"]))
         old = {"ok_internal_api_token": "tok-OLD"}
         again = self.fill({**held, **old})
         self.assertEqual(again["ok_internal_api_token"], "tok-OLD")  # never replaced
@@ -586,7 +598,7 @@ class DirectorySecrets(unittest.TestCase):
 
     def test_fill_missing_adds_the_bind_password_and_the_ldaps_set(self):
         held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(_ldap_model())):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(_ldap_model(), init_secrets.VARS)):
             written = fill_in_memory(held)
         self.assertEqual(set(written) - set(held), {"ok_ldap_internal_api_token", "lldap_bind_password_ok_ldap", *init_secrets.LDAPS_KEYS})
         self.assertRegex(written["lldap_bind_password_ok_ldap"], r"^[A-Za-z0-9_-]{48}$")

@@ -88,10 +88,13 @@
     dest: "{{ edge_root }}/gatus/gatus.env"
     content: |
       NTFY_TOKEN={{ edge_secrets.ntfy_alerts_token }}
-      HEARTBEAT_PVE_TOKEN={{ edge_secrets.gatus_heartbeat_pve_token }}
       HEARTBEAT_BACKUP_TOKEN={{ edge_secrets.gatus_heartbeat_backup_token }}
-      HEARTBEAT_DB_TOKEN={{ edge_secrets.gatus_heartbeat_db_token }}
+      {% if pgbackrest_repo_enabled %}
       HEARTBEAT_PGBACKREST_TOKEN={{ edge_secrets.gatus_heartbeat_pgbackrest_token }}
+      {% endif %}
+      {% for m in edge_monitors if m.kind | default('') == 'heartbeat' %}
+      {{ m.env }}={{ edge_secrets[m.key] }}
+      {% endfor %}
     mode: "0600"
   no_log: true
   notify: Restart gatus
