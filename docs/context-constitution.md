@@ -3,8 +3,8 @@
 Derived by `/context-constitution` (context-forge) on 2026-11-15; last refreshed 2026-12-02 from branch
 `ccr-0ad176f2-oqusnc` at commit `77aefe1` — the repo state this analysis reflects; a later
 `refresh` reruns against a newer commit. This file captures the **non-obvious**: patterns the roles, templates and
-workflows follow but never wrote down, the places that break them, and the contracts with `davcs86/webhooks-mcp`,
-`davcs86/commsgun` and home-side pushers. It does **not** restate `CLAUDE.md`, `docs/decisions.md` (design and
+workflows follow but never wrote down, the places that break them, and the contracts with `<github-owner>/webhooks-mcp`,
+`<github-owner>/commsgun` and home-side pushers. It does **not** restate `CLAUDE.md`, `docs/decisions.md` (design and
 Known traps), the runbooks or CI (see `## Pointers`). Most scars already live in `docs/decisions.md` § Known traps;
 this file adds the patterns *between* them.
 
@@ -89,5 +89,5 @@ this file adds the patterns *between* them.
 | pgBackRest edge and DB-host package versions move together (documented, not asserted — see findings) | `docs/runbooks/db-host.md`; `roles/pgbackrest_repo/tasks/main.yml` ("Install pinned pgBackRest (must match the database host)") |
 
 ---
-_Forged by [context-forge](https://github.com/davcs86/agent-plugins). It captures the
+_Forged by context-forge. It captures the
 non-obvious — nothing here is invented; re-run `/context-constitution` to refresh after the code changes._

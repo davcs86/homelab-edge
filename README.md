@@ -15,7 +15,7 @@ flowchart LR
     pushers["home machines<br/>db, pve: heartbeats<br/>staging: webhooks only"]
   end
 
-  subgraph edge["edge-sfo3-01 (tag:edge) — public: 80, 443, 3478/udp"]
+  subgraph edge["edge-01 (tag:edge) — public: 80, 443, 3478/udp"]
     subgraph caddy["Caddy: the only reverse proxy, DNS-01 certificates"]
       hs["hs.‹domain›"]
       pub["*.public.‹domain›<br/>internet services"]
@@ -122,7 +122,7 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
 1. **Keys** (once): five ed25519 keys — `sops_admin`, `backup`, `sops_deploy`, `id_ed25519_admin`, `id_ed25519_deploy`.
    Public halves go into `instance/.sops.yaml` (`sops_admin`, `sops_deploy`), `instance/inventory/group_vars/all/main.yml`
    (`admin_ssh_public_keys`, `deploy_ssh_public_key`, `backup_age_recipients`). Private halves: see `instance/secrets/README.md`.
-2. **GitHub → Settings → Environments → `production`**: required reviewer `davcs86`; secrets
+2. **GitHub → Settings → Environments → `production`**: required reviewer (you); secrets
    `DIGITALOCEAN_TOKEN` (custom scopes: droplet, firewall, reserved_ip, ssh_key, tag; read regions/sizes/images),
    `DEPLOY_SSH_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY`.
    **Settings → Secrets and variables → Actions → Repository secrets**: `DIGITALOCEAN_READ_TOKEN`, a second DO token
@@ -156,7 +156,7 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
 8. **Home side**: see [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md).
 
 Rebuilding onto a new droplet: delete the old droplet in DO, run `provision` (re-attaches the same reserved IP, so no
-DNS change), delete the `edge-sfo3-01` line from `known_hosts`, replace the deSEC token (the new droplet has new
+DNS change), delete the `edge-01` line from `known_hosts`, replace the deSEC token (the new droplet has new
 egress addresses, see [`docs/runbooks/acme-token.md`](docs/runbooks/acme-token.md)), run `bootstrap`, then
 [restore headscale](docs/runbooks/recovery.md) so existing nodes keep working, and restore Authelia, lldap and commsgun
 ([`docs/runbooks/recovery.md`](docs/runbooks/recovery.md) § Restore Authelia, lldap or commsgun) before anyone logs in at
@@ -173,9 +173,9 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 | Backup host, Proxmox, app VM, DB host | [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md) |
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | [`docs/runbooks/db-host.md`](docs/runbooks/db-host.md) |
 | Add a workload (tag, grants, shared Postgres, staging route); add, retire or roll back an edge tenant | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
-| Deploy, configure or operate commsgun (email/SMS hub) | [`docs/runbooks/commsgun.md`](docs/runbooks/commsgun.md) |
-| Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | [`docs/runbooks/happybabytracker.md`](docs/runbooks/happybabytracker.md) |
-| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`docs/runbooks/sso.md`](docs/runbooks/sso.md) |
+| Deploy, configure or operate commsgun (email/SMS hub) | [`instance/docs/runbooks/commsgun.md`](instance/docs/runbooks/commsgun.md) |
+| Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | [`instance/docs/runbooks/happybabytracker.md`](instance/docs/runbooks/happybabytracker.md) |
+| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`instance/docs/runbooks/sso.md`](instance/docs/runbooks/sso.md) |
 | Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
 | Grants and tags (test with `scripts/check-instance.sh instance`) | [`instance/policy/policy.hujson`](instance/policy/policy.hujson) |

@@ -31,7 +31,7 @@ _None open._
   `*.private` site's `log private_zone`. Should a rename be guarded beyond the canary in `caddy-routing-test.sh`? Status: **open**. **Narrowed 2026-12-02:** the coupling is wider: `log default` (`exclude`) and `log redacted_requests` (`include`) each carry the same three names — `http.log.error.private_zone`, `http.log.error.public_zone`, `http.handlers.reverse_proxy` — tied to the site loggers `log public_zone` / `log private_zone`; editing one list and not the other leaks or drops unredacted lines.
 - Open markers: `TODO(verify)` ×2 (Anthropic egress allowlist: `roles/stack/templates/Caddyfile.j2`,
   `docs/decisions.md`). Status: **open** (owner-only, per `CLAUDE.md`). The `TODO(provide)` on
-  `inventories/prod/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned. **Narrowed 2026-12-02:** now five sites / four distinct markers and zero `TODO(provide)`: (1) Anthropic egress allowlist — `roles/stack/templates/Caddyfile.j2` and `docs/decisions.md`; (2) verify fail-closed — `.github/workflows/edge-verify.yml`; (3) `docs/decisions.md` (VAPID subject on a real iPhone); (4) `docs/runbooks/sso.md` (JWKS `kid` refetch at each app's cutover).
+  `inventories/prod/group_vars/all/main.yml#backup_host_known_hosts` is resolved: the backup VM's host key is pinned. **Narrowed 2026-12-02:** now five sites / four distinct markers and zero `TODO(provide)`: (1) Anthropic egress allowlist — `roles/stack/templates/Caddyfile.j2` and `docs/decisions.md`; (2) verify fail-closed — `.github/workflows/edge-verify.yml`; (3) `docs/decisions.md` (VAPID subject on a real iPhone); (4) `instance/docs/runbooks/sso.md` (JWKS `kid` refetch at each app's cutover).
 - `.github/workflows/edge-verify.yml` ("Targets") hard-codes the tenant labels (`commsgun`, `happybaby`) and core labels, duplicating the registry `label`s and `main.yml` hostname vars — a label change passes CI and fails only the next verify run (found 2026-12-02); should verify read them from the inventory? — status: **open**
 - pgBackRest edge/DB version equality is documented (`docs/runbooks/db-host.md`, the task name in `roles/pgbackrest_repo/tasks/main.yml`) but asserted nowhere; the values currently agree (found 2026-12-02) — add an assert? — status: **open**
 
@@ -75,7 +75,7 @@ Fixed on branch `sdd/stage1-docs` (stage 1 clean-up); checks run locally on 2026
 - **Resolved 2026-12-02** — fixed on `main` before this refresh merged (`5497d96`): `playbooks/site.yml#_tenant_inputs` now passes `sso_groups`, and the model refuses to build without every `CORE_INPUT_VARS` name. *Was:* `playbooks/site.yml#_tenant_inputs` omits `sso_groups`, so on the edge `scripts/tenant_model.py#build` runs `_check_groups(built, [])` and the core-group collision check never fires at deploy (found 2026-12-02). CI still catches a real collision because offline builds use the full inventory (`scripts/tenant-manifest-test.py#test_a_group_two_sources_would_produce_is_refused_naming_both`).
 
 ---
-_Surfaced by [context-forge](https://github.com/davcs86/agent-plugins). Open items above are defects to
+_Surfaced by context-forge. Open items above are defects to
 action, not rules to keep — nothing the scan found is discarded (CF-N8); resolved and dismissed items
 stay on record rather than being deleted (CF-N12). Re-run `/context-constitution refresh` to catch
 newly-resolved rows and pick up new defects._

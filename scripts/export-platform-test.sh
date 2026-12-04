@@ -8,16 +8,16 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok() { echo "PASS: $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
-src="$tmp/src"; mkdir -p "$src/instance" "$src/roles/db_host" "$src/roles/stack" "$src/tools" "$src/docs/superpowers/plans" "$src/scripts"
+src="$tmp/src"; mkdir -p "$src/instance" "$src/roles/db_host" "$src/roles/stack" "$src/tools" "$src/docs" "$src/scripts"
 echo a > "$src/instance/x"; echo a > "$src/roles/db_host/x"; echo a > "$src/roles/stack/x"; echo a > "$src/tools/x"
-echo a > "$src/docs/superpowers/plans/p.md"; echo a > "$src/scripts/s.sh"
+echo a > "$src/scripts/s.sh"
 printf 'planted-domain\\.example\n' > "$src/instance/owner-strings.txt"
 git -C "$src" init -q && git -C "$src" add -A && git -C "$src" -c user.name=t -c user.email=t@t commit -qm x
 
 out="$(EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "a clean tree exports" || { bad "a clean tree exports ($rc)"; echo "$out" | sed 's/^/  /'; }
 [ -f "$tmp/out/roles/stack/x" ] && [ -f "$tmp/out/scripts/s.sh" ] && ok "platform files are copied" || bad "platform files are copied"
-for p in instance roles/db_host tools docs/superpowers/plans; do [ ! -e "$tmp/out/$p" ] && ok "$p stays behind" || bad "$p stays behind"; done
+for p in instance roles/db_host tools; do [ ! -e "$tmp/out/$p" ] && ok "$p stays behind" || bad "$p stays behind"; done
 
 echo "see planted-domain.example" > "$src/docs/n.md"; git -C "$src" add -A && git -C "$src" -c user.name=t -c user.email=t@t commit -qm y
 out="$(EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out2" 2>&1)"; rc=$?

@@ -70,7 +70,7 @@ its RFC 9728 metadata) to the tenant's container behind the app's own auth. The 
 one `*.private` name the staging VM may reach (see `docs/decisions.md`).
 A workload that must send email or SMS needs no route of its own: it POSTs to commsgun's tailnet-only enqueue name
 (the commsgun tenant's route `enqueue`, `comms.private.<domain>`) with its own app key, over the `tag:edge:443` grant its tag already needs;
-register the app as in `docs/runbooks/commsgun.md` § 2.
+register the app as in `instance/docs/runbooks/commsgun.md` § 2.
 
 A new public hostname with its own certificate also needs three things outside this repo, **all before the deploy**
 that introduces it:
@@ -142,7 +142,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
 5. **Secrets.** Push the branch and open its PR; CI's `instance` job (`scripts/check-instance.sh`) stays red until every key the
    tenant reads is in `instance/secrets/edge.sops.yaml`. Run **Actions → init-secrets** with `fill_missing` on the PR's branch: it
    creates the manifest's generated secrets (and the OIDC client pair) and keeps every present key. The `production`
-   approval and branch restriction, and what to read before approving, are in `docs/runbooks/commsgun.md` § 2, step 3.
+   approval and branch restriction, and what to read before approving, are in `instance/docs/runbooks/commsgun.md` § 2, step 3.
    Then add each `source: owner` secret with `sops set` on the same branch (`instance/secrets/README.md`).
    A tenant whose manifest sets `ldap: true` (people sign in through the directory) needs, in the same PR: an
    `edge_links` entry `{name: <link>, subnet: <a free /28>, core_service: lldap, tenant: <name>}` (no `provides`, no
@@ -150,7 +150,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    creates `lldap_bind_password_<name>` and, for the first such tenant, the directory's LDAPS set. Before the deploy,
    look in lldap's UI for existing `svc-` users; after it, read the ensure summary's `deleted_ldap_accounts` and
    `left_ldap_accounts`, and put each person in the tenant's group and a role group `<name>-<role>` in lldap's UI
-   (`docs/runbooks/sso.md` § 9.10).
+   (`instance/docs/runbooks/sso.md` § 9.10).
 6. **Merge**, run **Actions → deploy** (`tailnet`), then **Actions → verify**. Check the tenant's Gatus endpoints
    (`<name>-<probe name>`) on `status.private.<domain>` and its log with
    `sudo docker compose -f /opt/edge/tenants/<name>/compose.yml logs`.
@@ -255,7 +255,7 @@ out again afterwards is two more, in order:
    same volume, and recreates the env directory and (happybabytracker, commsgun) the network. The other tenants'
    restored entries find nothing to remove. The clean-up is reverted here, not later, so that step 2 is a plain revert:
    without it the schema refuses the move's registry entry and the deploy stops at the model. Then the tenant's
-   runbook's own manual step, if any (`docs/runbooks/commsgun.md` § 11).
+   runbook's own manual step, if any (`instance/docs/runbooks/commsgun.md` § 11).
 2. **Out again.** Revert step 1's move-revert commit only, so the move returns with its one-time settings (and, for
    commsgun, the CA task) while the code that reads them is still present; check it passes `ci`; deploy. The core drops
    the services but keeps their network (happybabytracker, commsgun), which Compose `up` does not remove; the tenant's
@@ -267,8 +267,8 @@ out again afterwards is two more, in order:
    deploy. Its tasks are then no-ops, as they were the first time.
 
 Files where the move's revert conflicted on 2026-12-02 (after the clean-up's revert, on top of the stage 1 clean-up):
-- happybabytracker (#182): `.github/workflows/ci.yml`, `docs/context-constitution.md`, `docs/runbooks/happybabytracker.md`,
-  `docs/runbooks/sso.md`, `instance/inventory/group_vars/all/main.yml`, `instance/tenants/registry.yml`,
+- happybabytracker (#182): `.github/workflows/ci.yml`, `docs/context-constitution.md`, `instance/docs/runbooks/happybabytracker.md`,
+  `instance/docs/runbooks/sso.md`, `instance/inventory/group_vars/all/main.yml`, `instance/tenants/registry.yml`,
   `roles/backup/tasks/main.yml`, `roles/backup/templates/edge-backup.sh.j2`, `roles/stack/tasks/main.yml`,
   `roles/stack/templates/Caddyfile.j2`, `roles/stack/templates/compose.yml.j2`, `roles/stack/templates/gatus-config.yaml.j2`,
   `scripts/authelia-config-test.py`, `scripts/edge-backup-test.py`, `scripts/init_secrets.py`,
@@ -280,14 +280,14 @@ Files where the move's revert conflicted on 2026-12-02 (after the clean-up's rev
   `scripts/authelia-config-test.py`, `scripts/caddy-routing-test.sh`, `scripts/portal-zones-test.py`,
   `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`.
 - commsgun (#185): `CLAUDE.md`, `README.md`, `docs/context-constitution-findings.md`, `docs/context-constitution.md`,
-  `docs/runbooks/commsgun.md`, `docs/runbooks/onboard-service.md`, `roles/tenant/tasks/preflight.yml` (deleted by the
+  `instance/docs/runbooks/commsgun.md`, `docs/runbooks/onboard-service.md`, `roles/tenant/tasks/preflight.yml` (deleted by the
   revert, changed since: keep it), `scripts/authelia-config-test.py`, `scripts/sso-stack-test.py`,
   `scripts/tenant-manifest-test.py`, `scripts/tenant-snapshot.py`, `scripts/tenant-stack-test.py`. #185 also brought
   the secrets pre-flight and the check of Authelia's SMTP password; keep both as they are today.
 
 ## 5. SSO (only if people log in)
 
-The design is `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 there is the contract the app implements
+The design is `instance/docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`; § 3 there is the contract the app implements
 (`AUTH_MODE`, the `OIDC_*` names, users and roles in the app, explicit "Link SSO", a "create if empty" admin CLI).
 
 1. **App side.** It speaks plain OIDC (or, for an MCP server, validates JWTs against JWKS with an audience) and defaults to

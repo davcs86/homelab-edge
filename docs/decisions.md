@@ -37,7 +37,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   respond @not_anthropic 403
   ```
 - **SSO is Authelia, not a custom identity provider (decided 2026-11-15, re-specced 2026-11-23; program closed 2026-12-01, xstockstrat prod deferred).** Admin reference:
-  `docs/runbooks/sso.md`; full design, findings and open items: `docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`.
+  `instance/docs/runbooks/sso.md`; full design, findings and open items: `instance/docs/superpowers/specs/2026-11-23-authelia-sso-respec.md`.
   - Why not custom: xstockstrat's own OAuth server (agent facade + identity) covers MCP OAuth only (no ID tokens, JWKS, key rotation
     or logout), and its MFA and lockout never got built (see "Login hardening is upstream's gap"). Why not Authentik, Keycloak or
     Zitadel: each needs 0.5–1.5 GB or its own Postgres on a 2 GB droplet. Pocket ID has no `forward_auth`. Authelia is one Go
@@ -122,7 +122,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     it changed is left, not deleted, still able to read the directory with the password it knew, until the owner deletes
     it (it is listed in the ensure summary). The owner recovers by deploying, and rotates `lldap_bind_password_<tenant>`
     if the API is suspect. `sso-stack-test.py` pins the reachability and the self-service rights.
-    Runbook: `docs/runbooks/sso.md` § 9.10.
+    Runbook: `instance/docs/runbooks/sso.md` § 9.10.
 - **A tenant that leaves the registry is stopped and its directory removed; its volumes are kept** (2026-12-02). Before
   the core starts, a deploy brings down every project under `/opt/edge/tenants/` whose directory name is not a registered
   tenant (`docker compose -p <directory name> down`, never `-v`), then removes the directory, whose
@@ -140,7 +140,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   starts first and never waits for a tenant, and `edge_authelia-smtp` kept the Docker name it had, so commsgun's move did
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
-  `docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
+  `instance/docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
 - **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `EDGE_INSTANCE_DIR`,
   default `instance`, read by `scripts/instance.py`, its shell twin `scripts/instance.sh` (which also exports
   `ANSIBLE_INVENTORY`; `.github/actions/instance` passes both to later steps, and the setup action repeats its lines,
@@ -158,7 +158,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `all:localhost` with a `run_once` assert delegated to localhost (no host's connection settings are evaluated) and the
   tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
-  Spec: `docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
+  Spec: `instance/docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 - **The workflows are reusable; an instance's repository holds callers only** (stage 4, task 1). `edge-deploy`,
   `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants` and `edge-check-instance` hold every step and
   take `workflow_call` only; the workflows of the old names are callers: triggers, the dispatch form, `concurrency`,
@@ -227,7 +227,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   without Docker and the real images).
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
-  that matches; Markdown joins the search in task 6. The patterns cover the domain, the e-mail address, the host and
+  that matches, Markdown included (task 6: the specs, plans, handoffs, the commsgun, happybabytracker and SSO runbooks and
+  the scrubber's findings moved to `instance/docs/`; the platform's docs say `alice`, `<github-owner>` and `edge-01`). The patterns cover the domain, the e-mail address, the host and
   GitHub owner names and the ntfy administrator, not tenant or app names (the owner kept those as fixtures for now). The
   edge host's name comes from the inventory (`groups['edge'] | first`, the first host of `edge` in `hosts.yml` for the
   host-key pin), the ntfy administrator from `ntfy_admin_user`, and `node-admin`'s user is a free text checked against
@@ -237,7 +238,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS
   ciphertext, outside `examples/instance/secrets/`; throwaway public keys under `examples/instance/` are exempt, owner
-  patterns and ciphertext are not. `docs/superpowers/plans` and `handoffs` stay behind: they name the owner's setup.
+  patterns and ciphertext are not. `instance/docs` (specs, plans, handoffs, the owner's runbooks) stays behind with the instance: it names the owner's setup.
   The scan also runs gitleaks (pinned in `versions.yml`, installed and checksum-verified by
   `scripts/install-gitleaks.sh`, rules `scripts/gitleaks.toml`: its defaults, minus the example's test key and the
   public `*_sha256` pin lines). It is required, not optional: a scan without it on PATH exits 2. `git-secret` was not
@@ -307,12 +308,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   policies), and on-demand TLS (a second issuance path that does not fit tailnet-only names). `*.private` resolves through headscale
   extra records plus a DNS route for the zone (`dns.nameservers.split`, upstream `1.1.1.1`); rejected: a public wildcard record
   pointing at the edge's tailnet address (publishes it, sends looked-up service names to public resolvers, fails behind
-  DNS-rebinding filters, goes stale on a rebuild). `hs` stays outside the zones. Spec: `docs/superpowers/specs/2026-11-18-wildcard-portal-zones-design.md`.
+  DNS-rebinding filters, goes stale on a rebuild). `hs` stays outside the zones. Spec: `instance/docs/superpowers/specs/2026-11-18-wildcard-portal-zones-design.md`.
 - **Each zone holds one kind of name.** `*.ts` machines, `*.private` tailnet-only services, `*.public` internet services. A
   service's name is served by the edge's Caddy whether it runs on the edge or on a home node (as xstockstrat does), so a
   home-to-home call by service name travels through the edge. The machine zone keeps the name `ts` (renaming it would change every node's name at once: pgBackRest certificates,
   `known_hosts`, the apps' deploy and database addresses). Caddy serves nothing under `*.ts` since the last
-  services moved (`scripts/portal-zones-test.py` keeps it so). Sequence: `docs/superpowers/specs/2026-11-19-zone-split-design.md`.
+  services moved (`scripts/portal-zones-test.py` keeps it so). Sequence: `instance/docs/superpowers/specs/2026-11-19-zone-split-design.md`.
 - **ntfy is `ntfy.private.<domain>`, and that is its `base-url`.** Publishing, polling and auth answer identically under any
   hostname (checked against v2.28.0). The name matters for iOS
   only: the ntfy.sh wake-up carries a hash of `base-url` + topic, so an iOS subscription must be made under the `base-url` name.
@@ -330,7 +331,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   no DNS record. A redirect helped browsers only; MCP clients do not follow one and are re-pointed by hand.
 - **commsgun (email/SMS hub) takes authenticated writes from the tailnet only; its dashboard is public behind SSO (P5).** The enqueue route (the tenant's route `enqueue`,
   `comms.private.<domain>`, container port 9200; `instance/tenants/commsgun/manifest.yml` and its registry entry) checks a per-app bearer key, but it sits in the `*.private` site behind `import tailnet_only`
-  and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `docs/runbooks/commsgun.md`.
+  and `deny_staging_vm`, and `scripts/caddy-routing-test.sh` pins that; a new route there must keep both. Runbook: `instance/docs/runbooks/commsgun.md`.
   - Admin port 9201 is never published. The two containers sit on their tenant network (`commsgun`, 172.16.200.0/28), so no other
     container can reach 9201 or send the dashboard forged `X-Forwarded-*` headers; the admin API is also guarded by `commsgun_admin_api_token`.
   - Since SSO P5 the hub also sits on `authelia-smtp`, a network shared only with Authelia, for its SMTP submission listener (9203, never
@@ -370,7 +371,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     staging VM is registered with headscale and a deploy has rendered its addresses into `deny_staging_vm` (empty until then).
 - **happybabytracker (family tracker) is an internet name behind SSO since P6, and its database is in the edge archive.** The route is
   the tenant's route `ui` (`happybaby.public.<domain>`, host port 9212; `instance/tenants/happybabytracker/manifest.yml` and its registry entry); the
-  API (9210) is never published and shares its tenant network only with the UI. Runbook: `docs/runbooks/happybabytracker.md`.
+  API (9210) is never published and shares its tenant network only with the UI. Runbook: `instance/docs/runbooks/happybabytracker.md`.
   - Reach (SSO P6; threat model in the app's spec § 18, accepted by the owner 2026-11-27): anyone on the internet reaches the login page;
     the IdP's group `happybabytracker` or, in `local`/`both`, a password gets past it. The handle is generated from that route in the `*.public` site,
     before the `edge_sites` loop, with its own `happybabytracker_general` zone and two login zones over the six password POSTs
@@ -410,7 +411,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   ("CA cert does not include key usage extension"). OpenSSL's `verify` and Go's `crypto/x509` (Authelia, the tenant
   kit) accept them, so the deploy is unaffected; a Python client clears that flag (`scripts/sso-stack-test.py`, Task 9).
   Adding keyUsage to the generator would change only sets created after it.
-- **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `docs/runbooks/sso.md` § 9.
+- **SSO P1 (Authelia, lldap) runs hardened on the edge; these are the traps its shape hit.** Runbook: `instance/docs/runbooks/sso.md` § 9.
   - Authelia expands its `{{ env "…" }}` templates only when its env file sets `X_AUTHELIA_CONFIG_FILTERS='template'`: 4.39.28
     reads no other name, and without it every template stays literal and `validate-config` fails. So `configuration.yml` holds
     no secret, and the Jinja template escapes Authelia's braces.

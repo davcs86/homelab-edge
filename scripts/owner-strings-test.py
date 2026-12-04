@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fails when a tracked platform file matches a pattern of <instance>/owner-strings.txt (one regular expression a line, any
-case). Not searched: instance/, the home side, scripts/owner-instance-test.py, and Markdown (stage 3 Task 6 adds it). Names
+case). Not searched: instance/, the home side (code and its runbooks) and scripts/owner-instance-test.py. Names
 file and line, never the match. An instance with no such file skips: scripts/check-instance.sh runs it on the owner's."""
 import re
 import shutil
@@ -18,7 +18,10 @@ isolate()  # in-process production code starts its children under the allow-list
 tenant_test_vars.require_example()
 
 ROOT = Path(__file__).resolve().parent.parent
-HOME_SIDE = ("roles/db_host/", "roles/app_host/", "playbooks/db.yml", "playbooks/app.yml", "tools/", "templates/app-deploy/")
+HOME_SIDE = (
+    "roles/db_host/", "roles/app_host/", "playbooks/db.yml", "playbooks/app.yml", "tools/", "templates/app-deploy/",
+    "docs/runbooks/db-host.md", "docs/runbooks/home-side.md", "docs/runbooks/deploy-compose-app.md", "docs/runbooks/proxmox-setup.md",
+)
 EXCLUDED = ("instance/", "scripts/owner-instance-test.py", *HOME_SIDE)
 
 
@@ -28,7 +31,7 @@ def patterns(owner_file: Path) -> list[re.Pattern]:
 
 def tracked(root: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True, env=child_env()).stdout
-    return [f for f in out.decode().split("\0") if f and not f.startswith(EXCLUDED) and not f.endswith(".md")]
+    return [f for f in out.decode().split("\0") if f and not f.startswith(EXCLUDED)]
 
 
 def hits(root: Path, owner_file: Path) -> list[str]:
@@ -66,9 +69,13 @@ class Search(unittest.TestCase):
         root, o = self.tree({"a/x.yml": "ok\nHOST-12\n"})
         self.assertEqual(hits(root, o), ["a/x.yml:2"])
 
-    def test_the_instance_markdown_and_home_side_are_not_searched(self):
-        root, o = self.tree({p: "host-1\n" for p in ("instance/a.yml", "docs/a.md", "README.md", "roles/db_host/a.yml", "tools/a.py", "playbooks/db.yml")})
+    def test_the_instance_and_home_side_are_not_searched(self):
+        root, o = self.tree({p: "host-1\n" for p in ("instance/a.yml", "instance/a.md", "roles/db_host/a.yml", "tools/a.py", "playbooks/db.yml", "docs/runbooks/db-host.md")})
         self.assertEqual(hits(root, o), [])
+
+    def test_markdown_is_searched(self):
+        root, o = self.tree({"docs/a.md": "host-1\n", "README.md": "ok\nhost-2\n"})
+        self.assertEqual(sorted(hits(root, o)), ["README.md:2", "docs/a.md:1"])
 
     def test_a_binary_file_is_skipped(self):
         root, o = self.tree({"a.bin": "x"})

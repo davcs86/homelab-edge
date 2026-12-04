@@ -25,11 +25,11 @@ The phone must be on the tailnet (`ntfy.private.example.com` is tailnet-only). U
 `base-url`, and an iOS wake-up only matches a subscription made under it.
 
 1. Install **ntfy** (Play Store / F-Droid; iOS App Store).
-2. Settings → **Manage users** → add server `https://ntfy.private.example.com`, user `david`, password
+2. Settings → **Manage users** → add server `https://ntfy.private.example.com`, user `alice`, password
    `NTFY_ADMIN_PASSWORD`.
 3. **+** → topic `homelab-alerts`, *Use another server* → `https://ntfy.private.example.com`. Android: enable
    *Instant delivery* and exempt the app from battery optimisation. iOS wakes via ntfy.sh (`upstream-base-url`).
 4. Test from an admin device:
-   `curl -u david -H "Title: test" -d "hello" https://ntfy.private.example.com/homelab-alerts`
+   `curl -u alice -H "Title: test" -d "hello" https://ntfy.private.example.com/homelab-alerts`
 
 Current probe states: `https://status.private.example.com` (Gatus).
