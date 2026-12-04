@@ -2,6 +2,7 @@
 # export-platform.sh <empty target dir> [owner-strings-file]: copies the platform's tracked files, without the instance
 # and the home side, then runs history-scan.sh over the copy; the owner file defaults to the instance's owner-strings.txt.
 set -eu
+# shellcheck disable=SC2015
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: export-platform.sh <target dir> [owner-strings-file]" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 source_root="${EDGE_EXPORT_SOURCE:-$(cd "$here/.." && pwd)}"

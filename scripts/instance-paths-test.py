@@ -51,7 +51,9 @@ COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|t
 HISTORY = ("docs/superpowers/", "context-scrubber-findings.md", "docs/context-constitution-findings.md")
 INSTANCES = (instance.DEFAULT, "examples/instance")  # the owner's and the example the platform's tests run on
 RESOLVERS = {"scripts/instance.py", "scripts/instance.sh", "playbooks/group_vars/all/instance.yml", "ansible.cfg",
-             "scripts/instance-paths-test.py"}
+             "scripts/instance-paths-test.py",
+             # They scan an exported tree, not the resolved instance, and exempt the example's layout by name.
+             "scripts/history-scan.sh", "scripts/history-scan-test.sh", "scripts/gitleaks.toml"}
 # Shell variable -> resolver function; the Ansible variables are the subset a playbook or role reads.
 SHELL = {"EDGE_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": instance.inventory_dir,
          "ANSIBLE_INVENTORY": instance.inventory_file, "EDGE_VARS_DIR": instance.vars_dir, "EDGE_SECRETS_DIR": instance.secrets_dir,

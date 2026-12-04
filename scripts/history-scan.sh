@@ -4,6 +4,7 @@
 # exempt too, under examples/instance/ only), and gitleaks (pinned in versions.yml, scripts/install-gitleaks.sh; must be on
 # PATH) fails on any credential its rules know. Prints file, line and class, never the match.
 set -u
+# shellcheck disable=SC2015
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: history-scan.sh <tree> [owner-strings-file]" >&2; exit 2; }
 tree="$1"; owners="${2:-}"
 [ -d "$tree" ] || { echo "history-scan: $tree is not a directory" >&2; exit 2; }

@@ -14,16 +14,16 @@ echo a > "$src/docs/superpowers/plans/p.md"; echo a > "$src/scripts/s.sh"
 printf 'planted-domain\\.example\n' > "$src/instance/owner-strings.txt"
 git -C "$src" init -q && git -C "$src" add -A && git -C "$src" -c user.name=t -c user.email=t@t commit -qm x
 
-out="$(EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out" 2>&1)"; rc=$?
+out="$(EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "a clean tree exports" || { bad "a clean tree exports ($rc)"; echo "$out" | sed 's/^/  /'; }
 [ -f "$tmp/out/roles/stack/x" ] && [ -f "$tmp/out/scripts/s.sh" ] && ok "platform files are copied" || bad "platform files are copied"
 for p in instance roles/db_host tools docs/superpowers/plans; do [ ! -e "$tmp/out/$p" ] && ok "$p stays behind" || bad "$p stays behind"; done
 
 echo "see planted-domain.example" > "$src/docs/n.md"; git -C "$src" add -A && git -C "$src" -c user.name=t -c user.email=t@t commit -qm y
-out="$(EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out2" 2>&1)"; rc=$?
+out="$(EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out2" 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && grep -q "FOUND owner-string: docs/n.md" <<<"$out" && ok "an owner string in a copied file stops the export" || bad "owner string stops export ($rc)"
-EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out" >/dev/null 2>&1; [ $? -eq 2 ] && ok "a non-empty target is refused" || bad "a non-empty target is refused"
+EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out" >/dev/null 2>&1; [ $? -eq 2 ] && ok "a non-empty target is refused" || bad "a non-empty target is refused"
 rm "$src/instance/owner-strings.txt"
-EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out3" >/dev/null 2>&1; [ $? -eq 2 ] && ok "no owner file is refused" || bad "no owner file is refused"
+EDGE_INSTANCE_DIR=instance EDGE_EXPORT_SOURCE="$src" "$here/export-platform.sh" "$tmp/out3" >/dev/null 2>&1; [ $? -eq 2 ] && ok "no owner file is refused" || bad "no owner file is refused"
 [ "$fails" -eq 0 ] || { echo "export-platform-test: $fails failed"; exit 1; }
 echo "export-platform-test: all passed"
