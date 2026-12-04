@@ -41,6 +41,8 @@ PLATFORM = {
     "headscale_hostname": "hs.example.com", "status_private_hostname": "status.private.example.com",
     "ntfy_private_hostname": "ntfy.private.example.com", "lldap_ui_private_hostname": "lldap.private.example.com",
     "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
+    "edge_monitors": [{"name": "proxmox-host", "group": "machines", "url": "tcp://pve.example.test:8006", "interval": "1m",
+                       "client": "tailnet", "conditions": ["[CONNECTED] == true"]}],
     "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_portal_web"}],
     "sso_groups": ["sso_people", "portal"],
     "lldap_base_dn": "dc=example,dc=test", "authelia_ldap_bind_user": "authelia",
@@ -781,7 +783,7 @@ class CoreNames(unittest.TestCase):
         self.refused(r"^portal-web: OIDC client id portal-web is the web client of tenant portal-web and core client portal-web "
                      r"\(authelia_oidc_clients\)$", *renamed_ok("portal-web"))
         self.refused(r"^proxmox: Gatus endpoint proxmox-host is probe host of tenant proxmox and core endpoint proxmox-host "
-                     r"\(gatus-config\.yaml\.j2\)$",
+                     r"\(edge_monitors\)$",
                      *renamed_ok("proxmox", lambda m: m["probes"].append({"name": "host", "route": "ui", "path": "/", "status": 200})))
         self.refused(r"^ok: volume edge_caddy-data is volume data of tenant ok and core volume caddy-data$", None,
                      lambda v: v["edge_tenants"][0].update(adopt_volumes={"data": "edge_caddy-data"}))
@@ -813,7 +815,7 @@ class CoreNames(unittest.TestCase):
     def test_the_parsed_gatus_names_cover_every_core_endpoint(self):
         text = (ROOT / "roles/stack/templates/gatus-config.yaml.j2").read_text()
         names = re.findall(r"^\s*- name: (.+)$", text, re.M)
-        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ p.name }}"])
+        self.assertEqual([n for n in names if n not in tenant_model.CORE_GATUS_ENDPOINTS], ["{{ m.name }}", "{{ p.name }}"])
 
     def test_site_passes_every_core_input_and_the_real_registry_builds_from_them(self):
         site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)

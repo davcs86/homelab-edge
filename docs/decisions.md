@@ -198,7 +198,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `pgbackrest-backup` Gatus heartbeat, which would otherwise alarm forever. Templates test the value's truthiness, so
   both are real booleans in the inventory (`scripts/gatus-config-test.py` checks). The owner's instance sets both true and
   renders the same scripts, units and Gatus config as before (diffed); the example sets both false. The home
-  endpoints, secrets and the `platform-home-on` job are parts b to d.
+  heartbeats, secrets and the `platform-home-on` job are parts c and d.
+- **The app and machine probes are inventory data** (stage 3, task 4b). `edge_monitors` lists the 11 polled probes the core
+  does not own (the app's public and VM checks and `proxmox-host`): `name`, `group`, `url`, `interval`, optional `method`,
+  `client` (`public` or `tailnet`, the template's anchors) and `conditions`. Empty renders none. The template emits them
+  after the core probes, so the file's order changes and its content does not: the owner's config is the same sorted by
+  name (diffed). The model reserves each name as a core Gatus endpoint, so a tenant cannot take one, and `site.yml`
+  passes `edge_monitors` to it. `examples/instance/home-on.yml` holds the full list for tests.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches; Markdown joins the search in task 6. The patterns cover the domain, the e-mail address, the host and

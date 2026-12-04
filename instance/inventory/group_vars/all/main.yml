@@ -83,6 +83,77 @@ edge_sites:
      ui_public: true, zone: public}
   - {name: xstockstrat-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
      ui_public: true, zone: public}
+# Polled probes the core does not own: the app's public and VM checks and the Proxmox host. Empty list: none rendered.
+# client is the Gatus client block: public (the internet's resolver) or tailnet (MagicDNS, redirects not followed).
+edge_monitors:
+  - name: mcp-oauth-metadata
+    group: public
+    url: "https://{{ public_app_hostname }}/.well-known/oauth-protected-resource/agent"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ public_app_hostname }}/agent", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: mcp-requires-auth
+    group: public
+    url: "https://{{ public_app_hostname }}/agent"
+    method: POST
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 401"]
+  - name: xstockstrat-ui-public
+    group: public
+    url: "https://{{ public_app_hostname }}/trader/api/health"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].status == ok", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: xstockstrat-staging-ui-public
+    group: public
+    url: "https://{{ staging_public_hostname }}/trader/api/health"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].status == ok", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: staging-mcp-oauth-metadata
+    group: public
+    url: "https://{{ staging_public_hostname }}/.well-known/oauth-protected-resource/agent"
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ staging_public_hostname }}/agent", "[CERTIFICATE_EXPIRATION] > 336h"]
+  - name: staging-mcp-requires-auth
+    group: public
+    url: "https://{{ staging_public_hostname }}/agent"
+    method: POST
+    interval: 2m
+    client: public
+    conditions: ["[STATUS] == 401"]
+  - name: xstockstrat-ui-vm
+    group: machines
+    url: "http://{{ app_tailnet_host }}:{{ app_ui_port }}/trader/api/health"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].status == ok"]
+  - name: xstockstrat-agent-vm
+    group: machines
+    url: "http://{{ app_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ public_app_hostname }}/agent"]
+  - name: xstockstrat-staging-ui-vm
+    group: machines
+    url: "http://{{ staging_tailnet_host }}:{{ app_ui_port }}/trader/api/health"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].status == ok"]
+  - name: xstockstrat-staging-agent-vm
+    group: machines
+    url: "http://{{ staging_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource"
+    interval: 1m
+    client: tailnet
+    conditions: ["[STATUS] == 200", "[BODY].resource == https://{{ staging_public_hostname }}/agent"]
+  - name: proxmox-host
+    group: machines
+    url: "tcp://{{ pve_tailnet_host }}:8006"
+    interval: 1m
+    client: tailnet
+    conditions: ["[CONNECTED] == true"]
 # Gatus raises an alert when a pusher is silent for longer than its interval.
 heartbeat_pve_interval: 3m          # Proxmox pushes every 60 s
 heartbeat_backup_interval: 14h      # twice-daily backup + drill pushes on success

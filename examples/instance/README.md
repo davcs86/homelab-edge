@@ -17,7 +17,7 @@ example carries invented home peers for them. Task 4 turns them off here and mov
   `inventory/group_vars/apps/main.yml`.
 - `inventory/group_vars/all/main.yml`: `app_tailnet_host`, `staging_tailnet_host`, `staging_public_hostname`,
   `public_app_hostname`, `pve_tailnet_host`, the backup host (`backup_tailnet_*`, `backup_host_known_hosts`,
-  `backup_remote_*`), `edge_sites`, the app OIDC clients and SSO groups (`app`, `app-staging`), `db_*` and `pgbackrest_*`.
+  `backup_remote_*`), `edge_sites`, `edge_monitors` (now `[]`; the list is in `home-on.yml`), the app OIDC clients and SSO groups (`app`, `app-staging`), `db_*` and `pgbackrest_*`.
 - `policy/policy.hujson`: the tags `tag:app`, `tag:app-staging`, `tag:db`, `tag:backup`, `tag:pve` with their grants and tests.
 - `secrets/edge.sops.yaml`: the keys only those features read (`db_*`, `pgbackrest_*`, `app_gate_*`, the app clients'
   `authelia_client_secret_app*`, `gatus_heartbeat_pve_token`, `gatus_heartbeat_db_token`).

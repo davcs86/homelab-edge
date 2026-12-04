@@ -1,5 +1,5 @@
 # {{ ansible_managed }}
-# Every probe and alert is declared here; a rebuild recreates monitoring exactly.
+# Every probe and alert is declared here or in the inventory's edge_monitors; a rebuild recreates monitoring exactly.
 web:
   address: 127.0.0.1
   port: {{ gatus_port }}
@@ -42,27 +42,6 @@ endpoints:
       - "[STATUS] == 200"
       - "[BODY].status == pass"
       - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: mcp-oauth-metadata
-    group: public
-    url: https://{{ public_app_hostname }}/.well-known/oauth-protected-resource/agent
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].resource == https://{{ public_app_hostname }}/agent"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: mcp-requires-auth
-    group: public
-    url: https://{{ public_app_hostname }}/agent
-    method: POST
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 401"
     alerts: [{type: ntfy}]
 
   - name: authelia-public
@@ -114,97 +93,22 @@ endpoints:
       - "[STATUS] == 404"
     alerts: [{type: ntfy}]
 
-  - name: xstockstrat-ui-public
-    group: public
-    url: https://{{ public_app_hostname }}/trader/api/health
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].status == ok"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
+{% for m in edge_monitors %}
 
-  - name: xstockstrat-staging-ui-public
-    group: public
-    url: https://{{ staging_public_hostname }}/trader/api/health
-    interval: 2m
-    <<: *public
+  - name: {{ m.name }}
+    group: {{ m.group }}
+    url: {{ m.url }}
+{% if m.method is defined %}
+    method: {{ m.method }}
+{% endif %}
+    interval: {{ m.interval }}
+    <<: *{{ m.client }}
     conditions:
-      - "[STATUS] == 200"
-      - "[BODY].status == ok"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
+{% for c in m.conditions %}
+      - "{{ c }}"
+{% endfor %}
     alerts: [{type: ntfy}]
-
-  - name: staging-mcp-oauth-metadata
-    group: public
-    url: https://{{ staging_public_hostname }}/.well-known/oauth-protected-resource/agent
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].resource == https://{{ staging_public_hostname }}/agent"
-      - "[CERTIFICATE_EXPIRATION] > 336h"
-    alerts: [{type: ntfy}]
-
-  - name: staging-mcp-requires-auth
-    group: public
-    url: https://{{ staging_public_hostname }}/agent
-    method: POST
-    interval: 2m
-    <<: *public
-    conditions:
-      - "[STATUS] == 401"
-    alerts: [{type: ntfy}]
-
-  - name: xstockstrat-ui-vm
-    group: machines
-    url: http://{{ app_tailnet_host }}:{{ app_ui_port }}/trader/api/health
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].status == ok"
-    alerts: [{type: ntfy}]
-
-  - name: xstockstrat-agent-vm
-    group: machines
-    url: http://{{ app_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].resource == https://{{ public_app_hostname }}/agent"
-    alerts: [{type: ntfy}]
-
-  - name: xstockstrat-staging-ui-vm
-    group: machines
-    url: http://{{ staging_tailnet_host }}:{{ app_ui_port }}/trader/api/health
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].status == ok"
-    alerts: [{type: ntfy}]
-
-  - name: xstockstrat-staging-agent-vm
-    group: machines
-    url: http://{{ staging_tailnet_host }}:{{ app_agent_port }}/.well-known/oauth-protected-resource
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[STATUS] == 200"
-      - "[BODY].resource == https://{{ staging_public_hostname }}/agent"
-    alerts: [{type: ntfy}]
-
-  - name: proxmox-host
-    group: machines
-    url: tcp://{{ pve_tailnet_host }}:8006
-    interval: 1m
-    <<: *tailnet
-    conditions:
-      - "[CONNECTED] == true"
-    alerts: [{type: ntfy}]
+{% endfor %}
 {% for p in edge_tenant_model.probes %}
 
   - name: {{ p.name }}
