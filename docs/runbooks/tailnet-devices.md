@@ -5,7 +5,7 @@
 Every **node-admin** run prints its result and a device table (name, owner/tags, IPv4, online, last seen, key expiry)
 on the run's **Summary** page.
 
-1. On the device: `tailscale up --login-server https://hs.natanddavehouse.com` (Android: Tailscale app → ⋮ →
+1. On the device: `tailscale up --login-server https://hs.example.com` (Android: Tailscale app → ⋮ →
    *Change server*; iOS: Settings → Tailscale → *Alternate Coordination Server URL*). It shows a login URL ending in
    `hskey-authreq-…`.
 2. **node-admin → `approve-device`**: paste that URL (or just the ID) into `registration`, pick `user`
@@ -26,7 +26,7 @@ on the run's **Summary** page.
 
 - From GitHub: **node-admin → `mint-ci-key`** mints a reusable, ephemeral `tag:ci` key (24 h) and commits it encrypted to
   `instance/secrets/ci-authkey.sops.yaml`; the CI job decrypts it with its SOPS key and runs
-  `tailscale up --login-server https://hs.natanddavehouse.com --auth-key "$KEY" --hostname ci-$RUN_ID`.
+  `tailscale up --login-server https://hs.example.com --auth-key "$KEY" --hostname ci-$RUN_ID`.
   Ephemeral nodes are deleted on logout, or 5 minutes after going offline.
 - From an admin device (over the tailnet):
   `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml exec -T headscale headscale preauthkeys create --tags tag:ci --ephemeral --expiration 1h'`

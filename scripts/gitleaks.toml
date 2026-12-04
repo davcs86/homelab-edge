@@ -1,0 +1,8 @@
+# Exempt: the example instance's throwaway test key, and the public `*_sha256: "<64 hex>"` checksum pins of versions.yml.
+[extend]
+useDefault = true
+
+[allowlist]
+paths = ['''examples/instance/secrets/''']
+regexTarget = "line"
+regexes = ['''[a-z0-9_]+_sha256: "?[0-9a-f]{64}"?''']

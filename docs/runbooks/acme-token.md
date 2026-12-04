@@ -6,7 +6,7 @@ changing the GitHub secret alone changes nothing on the edge.
 
 ## Add a name (required before the first deploy of a new public hostname)
 
-Each public hostname with its own certificate has its own label in `acme.natanddavehouse.com` (the `import acme
+Each public hostname with its own certificate has its own label in `acme.example.com` (the `import acme
 <label>.{{ acme_zone }}` line of its site in the Caddyfile), and the token may write only the labels it has a policy
 for. A name under `*.public.<domain>` or `*.private.<domain>` needs nothing here: the labels `public` and `private`
 already cover every name in those zones. Add the policy to the **existing** token: it is already on the edge, so no secret changes. In the deSEC web UI
@@ -18,12 +18,12 @@ API=https://desec.io/api/v1/auth/tokens
 curl -fsS $API/ -H "Authorization: Token $T" | jq -r '.[] | "\(.id) \(.name) \(.allowed_subnets)"'   # pick the Caddy token
 ID=<its id>
 curl -fsS -X POST $API/$ID/policies/rrsets/ -H "Authorization: Token $T" -H 'Content-Type: application/json' \
-  -d "{\"domain\":\"acme.natanddavehouse.com\",\"subname\":\"$LABEL\",\"type\":\"TXT\",\"perm_write\":true}"
+  -d "{\"domain\":\"acme.example.com\",\"subname\":\"$LABEL\",\"type\":\"TXT\",\"perm_write\":true}"
 curl -fsS $API/$ID/policies/rrsets/ -H "Authorization: Token $T" | jq -c '.[]'   # the new label is listed
 ```
 
 The subname is the bare label (not `_acme-challenge.<label>`, not the full hostname) and the domain is the delegated
-zone, not `natanddavehouse.com`. Leave the Caddy token's `allowed_subnets` alone: they lock it to the edge, and the
+zone, not `example.com`. Leave the Caddy token's `allowed_subnets` alone: they lock it to the edge, and the
 edge is still the only caller. Delete the temporary token, then run **deploy** (`tailnet`).
 
 Without the policy the deploy fails at "Every site presents a publicly trusted certificate" after about 15 minutes,
@@ -32,7 +32,7 @@ and the roles after `stack` do not run. Creating a new token instead does not he
 
 ## Rotate
 
-The token lives in deSEC, can write only `TXT` at `hs`, `public`, `private` in `acme.natanddavehouse.com`, and is
+The token lives in deSEC, can write only `TXT` at `hs`, `public`, `private` in `acme.example.com`, and is
 accepted only from the droplet's **egress** addresses. These are not the reserved IP: DigitalOcean sends outbound
 traffic from the droplet's own public IPv4 and IPv6 (the droplet page in the DO console, or `networks` in the DO API;
 not the reserved IP), and desec.io has an AAAA record, so Caddy reaches it over IPv6. Both must be allowed. In the deSEC web UI
@@ -49,7 +49,7 @@ curl -fsS -X POST $P -H "Authorization: Token $T" -H 'Content-Type: application/
   -d '{"domain":null,"subname":null,"type":null,"perm_write":false}'
 for s in hs public private; do
   curl -fsS -X POST $P -H "Authorization: Token $T" -H 'Content-Type: application/json' \
-    -d "{\"domain\":\"acme.natanddavehouse.com\",\"subname\":\"$s\",\"type\":\"TXT\",\"perm_write\":true}"
+    -d "{\"domain\":\"acme.example.com\",\"subname\":\"$s\",\"type\":\"TXT\",\"perm_write\":true}"
 done
 ```
 

@@ -131,15 +131,15 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
    tick it once; the daily **bump-tenants** workflow opens its PRs with the workflow token. Without it the PR step fails with a clear GitHub error.
 3. **Actions → deploy → `provision`**. Creates the droplet and reserved IPv4 and commits `generated.yml`.
 4. **DNS and tokens** (needs the reserved IP from `generated.yml`):
-   - Cloudflare (`natanddavehouse.com`, all **DNS-only / grey cloud**):
+   - Cloudflare (`example.com`, all **DNS-only / grey cloud**):
 
      | Name | Type | Value |
      |---|---|---|
      | `hs` | A | reserved IPv4 |
-     | `_acme-challenge.hs` | CNAME | `hs.acme.natanddavehouse.com` |
+     | `_acme-challenge.hs` | CNAME | `hs.acme.example.com` |
      | `*.public` | A | reserved IPv4 (wildcard zone; every `zone: public` site) |
-     | `_acme-challenge.public` | CNAME | `public.acme.natanddavehouse.com` (wildcard `*.public…`) |
-     | `_acme-challenge.private` | CNAME | `private.acme.natanddavehouse.com` (wildcard `*.private…`; the zone itself has no public records) |
+     | `_acme-challenge.public` | CNAME | `public.acme.example.com` (wildcard `*.public…`) |
+     | `_acme-challenge.private` | CNAME | `private.acme.example.com` (wildcard `*.private…`; the zone itself has no public records) |
 
    - deSEC: create a token that can only write those three TXT RRsets (`hs`, `public`, `private`), only from the droplet's egress addresses
      (see [`docs/runbooks/acme-token.md`](docs/runbooks/acme-token.md)). Store it as environment secret `DESEC_TOKEN`.
