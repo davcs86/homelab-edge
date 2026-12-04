@@ -6,7 +6,7 @@
 
 - name: Packages (age from the Ubuntu archive)
   ansible.builtin.apt:
-    name: [age, sqlite3, jq, rsync]
+    name: "{{ ['age', 'sqlite3', 'jq'] + (['rsync'] if backup_remote_enabled | bool else []) }}"
     state: present
 
 - name: Backup config dir
@@ -34,45 +34,49 @@
     mode: "0600"
     content: "{{ (backup_age_recipients + [_restore_pub.stdout]) | join('\n') }}\n"
 
-- name: SSH key for pushing to the backup host
-  community.crypto.openssh_keypair:
-    path: /etc/edge-backup/id_ed25519
-    type: ed25519
-    comment: "edge-backup@{{ inventory_hostname }}"
-    mode: "0600"
-  register: _backup_ssh
+# The remote copy: the backup host's key and name, only while backup_remote_enabled.
+- name: Push to the backup host
+  when: backup_remote_enabled | bool
+  block:
+    - name: SSH key for pushing to the backup host
+      community.crypto.openssh_keypair:
+        path: /etc/edge-backup/id_ed25519
+        type: ed25519
+        comment: "edge-backup@{{ inventory_hostname }}"
+        mode: "0600"
+      register: _backup_ssh
 
-- name: Pin the backup host key when known
-  ansible.builtin.copy:
-    dest: /etc/edge-backup/known_hosts
-    content: "{{ backup_host_known_hosts | default('') }}\n"
-    mode: "0600"
-    force: "{{ backup_host_known_hosts | default('') | length > 0 }}"
+    - name: Pin the backup host key when known
+      ansible.builtin.copy:
+        dest: /etc/edge-backup/known_hosts
+        content: "{{ backup_host_known_hosts | default('') }}\n"
+        mode: "0600"
+        force: "{{ backup_host_known_hosts | default('') | length > 0 }}"
 
-- name: Backup host node, as headscale knows it
-  ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
-  register: _backup_hs_nodes
-  changed_when: false
-  check_mode: false
+    - name: Backup host node, as headscale knows it
+      ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
+      register: _backup_hs_nodes
+      changed_when: false
+      check_mode: false
 
-- name: Tailnet address of the backup host
-  ansible.builtin.set_fact:
-    _backup_ipv4: >-
-      {{ _backup_hs_nodes.stdout | from_json | selectattr('given_name', 'equalto', backup_tailnet_hostname)
-         | map(attribute='ip_addresses') | first | default([]) | select('search', '^[0-9.]+$') | first | default('') }}
+    - name: Tailnet address of the backup host
+      ansible.builtin.set_fact:
+        _backup_ipv4: >-
+          {{ _backup_hs_nodes.stdout | from_json | selectattr('given_name', 'equalto', backup_tailnet_hostname)
+             | map(attribute='ip_addresses') | first | default([]) | select('search', '^[0-9.]+$') | first | default('') }}
 
-# The edge runs with --accept-dns=false, so ssh and rsync cannot resolve the backup host through MagicDNS.
-- name: The edge resolves the backup host's name locally
-  ansible.builtin.lineinfile:
-    path: /etc/hosts
-    regexp: '\s{{ backup_tailnet_host | regex_escape }}$'
-    line: "{{ _backup_ipv4 }} {{ backup_tailnet_host }}"
-  when: _backup_ipv4 | length > 0
+    # The edge runs with --accept-dns=false, so ssh and rsync cannot resolve the backup host through MagicDNS.
+    - name: The edge resolves the backup host's name locally
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '\s{{ backup_tailnet_host | regex_escape }}$'
+        line: "{{ _backup_ipv4 }} {{ backup_tailnet_host }}"
+      when: _backup_ipv4 | length > 0
 
-- name: Say why the backup host has no local name yet
-  ansible.builtin.debug:
-    msg: "{{ backup_tailnet_hostname }} is not a tailnet node yet; backups fail until it joins and deploy runs again"
-  when: _backup_ipv4 | length == 0
+    - name: Say why the backup host has no local name yet
+      ansible.builtin.debug:
+        msg: "{{ backup_tailnet_hostname }} is not a tailnet node yet; backups fail until it joins and deploy runs again"
+      when: _backup_ipv4 | length == 0
 
 - name: Scripts
   ansible.builtin.template:
@@ -91,7 +95,7 @@
       content: |
         [Unit]
         Description=Encrypted headscale, Authelia, lldap{% for t in edge_tenant_model.backups | map(attribute='tenant') | unique %}, {{ t }}
-        {%- endfor %} backup to the home backup host, then restore drill
+        {%- endfor %} backup{% if backup_remote_enabled %} to the home backup host{% endif %}, then restore drill
         Wants=network-online.target
         After=network-online.target docker.service tailscaled.service
         OnFailure=edge-notify@%n.service
@@ -138,6 +142,7 @@
   when: _backup_units.results | selectattr('item.name', 'equalto', 'edge-backup.timer') | map(attribute='changed') | first
 
 - name: Public key to authorise on the backup host (forced to rrsync)
+  when: backup_remote_enabled | bool
   ansible.builtin.debug:
     msg: >-
       On {{ backup_tailnet_host }}, in ~{{ backup_remote_user }}/.ssh/authorized_keys:

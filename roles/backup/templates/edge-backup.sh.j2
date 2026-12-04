@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # {{ ansible_managed }}
-# Consistent headscale, Authelia, lldap and tenant database snapshots -> tar -> age -> local + rsync to the home backup host.
+# Consistent headscale, Authelia, lldap and tenant database snapshots -> tar -> age -> local{% if backup_remote_enabled %} + rsync to the home backup host{% endif %}.
 set -euo pipefail
 umask 077
 
@@ -49,9 +49,11 @@ tar -C "$work" -cf - . | age -R /etc/edge-backup/recipients.txt -o "$archive.par
 mv "$archive.partial" "$archive"
 sha256sum "$archive" | sed "s#$out_dir/##" > "$archive.sha256"
 
+{% if backup_remote_enabled %}
 rsync -a --chmod=F600 -e "ssh -i /etc/edge-backup/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
   -o UserKnownHostsFile=/etc/edge-backup/known_hosts -o StrictHostKeyChecking={{ 'yes' if backup_host_known_hosts | default('') else 'accept-new' }}" \
   "$archive" "$archive.sha256" "{{ backup_remote_user }}@{{ backup_tailnet_host }}:{{ backup_remote_path }}/"
+{% endif %}
 
 find "$out_dir" -name 'edge-*.tar.age*' -mtime +{{ backup_local_retention_days }} -delete
 echo "backup ok: $archive"

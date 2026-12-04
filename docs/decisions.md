@@ -191,6 +191,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
     before any setup step. A5, `job.workflow_sha` holds the commit of the called workflow file in a reusable workflow; GitHub's contexts page
     names it for this use, and an empty value fails the checkout, so a wrong value cannot run silently.
+- **The remote backup and the pgBackRest repository are switches** (stage 3, task 4, part a). `backup_remote_enabled`
+  false keeps `edge-backup` local: it takes, encrypts, keeps and drills the archive, pushes nothing, and leaves out the
+  backup host's SSH key, its pinned host key and its name in `/etc/hosts`; `backup_age_recipients` is still required and the
+  `nightly-backup` heartbeat is still pushed. `pgbackrest_repo_enabled` false installs none of that role and renders no
+  `pgbackrest-backup` Gatus heartbeat, which would otherwise alarm forever. Templates test the value's truthiness, so
+  both are real booleans in the inventory (`scripts/gatus-config-test.py` checks). The owner's instance sets both true and
+  renders the same scripts, units and Gatus config as before (diffed); the example sets both false. The home
+  endpoints, secrets and the `platform-home-on` job are parts b to d.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches; Markdown joins the search in task 6. The patterns cover the domain, the e-mail address, the host and

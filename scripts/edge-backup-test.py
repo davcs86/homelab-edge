@@ -248,6 +248,25 @@ class Structure(unittest.TestCase):
                 for name in (b["volume"], b["file"], f"$work/{b['tenant']}/"):
                     self.assertNotIn(name, (ROOT / path).read_text(), path)
 
+    def test_local_only_backup_succeeds_without_a_remote(self):
+        off = render(BACKUP_RAW, {**V, "backup_remote_enabled": False})
+        self.assertNotIn("rsync", off)
+        self.assertNotIn("ssh", off)
+        self.assertNotIn(V["backup_tailnet_host"], off)
+        for must in ("age -R /etc/edge-backup/recipients.txt", 'sha256sum "$archive"', "-mtime +", 'echo "backup ok: $archive"'):
+            self.assertIn(must, off)
+        self.assertIn("then restore drill", render(UNITS_TASK["loop"][0]["content"], {**V, "backup_remote_enabled": False}))
+        self.assertNotIn("home backup host", render(UNITS_TASK["loop"][0]["content"], {**V, "backup_remote_enabled": False}))
+        block = next(t for t in TASKS if t.get("name") == "Push to the backup host")
+        self.assertEqual(block["when"], "backup_remote_enabled | bool")
+        self.assertIn("SSH key for pushing to the backup host", [t["name"] for t in block["block"]])
+
+    def test_remote_backup_is_unchanged_when_enabled(self):
+        on = render(BACKUP_RAW, {**V, "backup_remote_enabled": True})
+        self.assertIn("rsync -a --chmod=F600", on)
+        self.assertIn(f'"{V["backup_remote_user"]}@{V["backup_tailnet_host"]}:{V["backup_remote_path"]}/"', on)
+        self.assertIn("home backup host", render(UNITS_TASK["loop"][0]["content"], {**V, "backup_remote_enabled": True}))
+
     def test_known_hosts_is_pinned(self):
         self.assertRegex(V["backup_host_known_hosts"], rf"^{re.escape(V['backup_tailnet_host'])} ssh-ed25519 [A-Za-z0-9+/]{{40,}}$")
         self.assertIn("-o StrictHostKeyChecking={{ 'yes' if backup_host_known_hosts | default('') else 'accept-new' }}",
