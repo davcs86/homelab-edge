@@ -1,4 +1,4 @@
-"""Which keys of the instance's edge.sops.yaml the roles read, and which the committed file holds (key names are plaintext in SOPS files)."""
+"""Which keys of the instance's core SOPS files the roles read, and which the committed file holds (key names are plaintext in SOPS files)."""
 import re
 from pathlib import Path
 
@@ -58,4 +58,5 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
 
 
 def file_keys(path: Path | None = None) -> set[str]:
-    return set(yaml.safe_load((path or instance.secrets_dir() / "edge.sops.yaml").read_text())) - {"sops"}
+    """The key names of one SOPS file, or of the instance's core files."""
+    return {k for f in ([path] if path else instance.secret_files()) for k in yaml.safe_load(f.read_text())} - {"sops"}

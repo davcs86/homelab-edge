@@ -264,6 +264,84 @@ OPERATOR_ENV = {"DESEC_TOKEN": "desec-test-token", "HC_PING_URL": "https://hc.ex
 
 
 @unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
+class Split(unittest.TestCase):
+    tearDown, sops, write = FillMissing.tearDown, FillMissing.sops, FillMissing.write
+    HOME_KEYS = ["db_role_admin_password", "db_role_superadmin_password", *init_secrets.DB_TLS_KEYS]
+
+    def setUp(self):
+        FillMissing.setUp(self)
+        self.dir = str(instance.secrets_dir(Path()))
+        self.old = {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin"}
+        self.old.pop("ntfy_admin_password_bcrypt")
+
+    def run_split(self):
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
+        return subprocess.run([sys.executable, str(SCRIPT), "--split", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
+
+    def decrypt(self, name):
+        return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))
+
+    def test_split_moves_every_key_exactly_once(self):
+        self.write(self.old)
+        r = self.run_split()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
+        self.assertEqual(set(platform) & set(home), set())
+        self.assertEqual(set(platform) | set(home), {init_secrets.RENAMED.get(k, k) for k in self.old})
+        self.assertTrue(set(self.HOME_KEYS) <= set(home) and set(self.HOME_KEYS).isdisjoint(platform))
+        self.assertFalse((self.tmp / self.file).exists())
+
+    def test_split_changes_no_value_and_renames_the_ntfy_key(self):
+        self.write(self.old)
+        self.assertEqual(self.run_split().returncode, 0)
+        got = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
+        self.assertEqual(got, {init_secrets.RENAMED.get(k, k): v for k, v in self.old.items()})
+        self.assertNotIn("ntfy_david_password_bcrypt", got)
+
+    def test_split_prints_only_counts(self):
+        self.write(self.old)
+        r = self.run_split()
+        values = [v for v in self.old.values() if isinstance(v, str) and len(v) > 6]
+        self.assertTrue(all(v not in r.stdout + r.stderr for v in values))
+        self.assertRegex(r.stdout, r"split edge\.sops\.yaml \(\d+ keys\): home\.sops\.yaml \(\d+ keys\), platform\.sops\.yaml \(\d+ keys\)")
+
+    def test_split_is_restartable(self):
+        self.write(self.old)
+        (self.tmp / self.dir).joinpath("platform.sops.yaml").write_text("stale: ENC[x]\n")  # a run killed after its first write
+        r = self.run_split()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("stale", self.decrypt("platform.sops.yaml"))
+        self.assertFalse((self.tmp / self.file).exists())
+
+    def test_split_refuses_an_unplaced_key(self):
+        self.write({**self.old, "zz_unplaced_key": "VALUE-NOT-TO-PRINT"})
+        r = self.run_split()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("zz_unplaced_key", r.stderr)
+        self.assertNotIn("VALUE-NOT-TO-PRINT", r.stdout + r.stderr)
+        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
+
+    def test_split_refuses_two_names_of_the_ntfy_key_with_different_values(self):
+        self.write({**self.old, "ntfy_admin_password_bcrypt": "$2b$10$other"})
+        r = self.run_split()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
+
+    def test_fill_missing_works_per_file_after_the_split(self):
+        self.write(self.old)
+        self.assertEqual(self.run_split().returncode, 0)
+        before = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
+        r = subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
+        self.assertIn("gatus_heartbeat_backup_token", platform)
+        self.assertIn("db_role_xstockstrat_production_password", home)
+        self.assertTrue(all({**platform, **home}[k] == v for k, v in before.items()))
+        self.assertTrue(all(init_secrets.owner_file(k) == "home.sops.yaml" for k in home))
+
+
+@unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
 class InstanceLayout(unittest.TestCase):
     """init-secrets' own steps, run as the workflow runs them (from the checkout's root, after the setup action) against
     an instance at the default place and one outside the checkout, with a throwaway key: create, re-encrypt, clobber guard."""

@@ -1,0 +1,38 @@
+---
+# edge_secrets is the core's secrets: platform.sops.yaml and home.sops.yaml once split, else the one edge.sops.yaml.
+- name: Which SOPS files the instance holds
+  ansible.builtin.stat:
+    path: "{{ instance_secrets_dir }}/{{ item }}"
+  loop: [platform.sops.yaml, home.sops.yaml, edge.sops.yaml]
+  register: _secret_files
+  delegate_to: localhost
+  become: false
+
+- name: One layout only
+  ansible.builtin.assert:
+    that:
+      - _secret_files.results | selectattr('stat.exists') | list | length > 0
+      - not (_secret_files.results[0].stat.exists and _secret_files.results[2].stat.exists)
+    fail_msg: >-
+      {{ instance_secrets_dir }} holds none of platform.sops.yaml, home.sops.yaml and edge.sops.yaml, or both layouts:
+      run init-secrets in mode split, or remove the old edge.sops.yaml after it did
+  delegate_to: localhost
+  become: false
+
+- name: Load the core's secrets
+  community.sops.load_vars:
+    file: "{{ item.stat.path }}"
+    name: "_secrets_{{ item.item | regex_replace('[.].*$', '') }}"
+  loop: "{{ _secret_files.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Merge them
+  ansible.builtin.set_fact:
+    edge_secrets: "{{ [_secrets_platform | default({}), _secrets_home | default({}), _secrets_edge | default({})] | combine }}"
+  delegate_to: localhost
+  become: false
+  no_log: true

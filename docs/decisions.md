@@ -234,6 +234,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   host-key pin), the ntfy administrator from `ntfy_admin_user`, and `node-admin`'s user is a free text checked against
   `headscale_users`. The ntfy password is `NTFY_ADMIN_PASSWORD` / `ntfy_admin_password_bcrypt`; a stored
   `ntfy_david_password_bcrypt` still satisfies it (`core_secret_keys.LEGACY_KEYS`) until the SOPS split renames it.
+- **The core's secrets are one SOPS file an owner, read from either layout** (stage 3, task 5, part 1). `init_secrets.py --split`
+  divides `edge.sops.yaml` by `OWNER_OF` (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`;
+  the rest, tenant keys included for now: `platform.sops.yaml`), renames `ntfy_david_password_bcrypt`, compares a SHA-256 of
+  every value, and deletes the old file last; a key no rule places stops it before it writes. `roles/secrets_load` merges
+  the files into `edge_secrets` and refuses an instance that holds both layouts, so a deploy works before and after the split.
+  The old fallback and layout go in the last part, once the owner has run `split`.
 - **The platform export is scanned before it leaves** (stage 4, task 3, part 1). `scripts/export-platform.sh` copies the
   tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS

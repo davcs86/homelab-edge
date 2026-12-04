@@ -1172,8 +1172,8 @@ class ClassificationBites(unittest.TestCase):
                 self.assertProblem(pattern)
 
     def test_sops_values_stay_unevaluated(self):
-        path = self.root / "playbooks/site.yml"
-        path.write_text(path.read_text().replace("        name: edge_secrets\n", "        name: edge_secrets\n        expressions: evaluate-on-load\n", 1))
+        path = self.root / "roles/secrets_load/tasks/main.yml"
+        path.write_text(path.read_text().replace("    file: \"{{ item.stat.path }}\"\n", "    file: \"{{ item.stat.path }}\"\n    expressions: evaluate-on-load\n", 1))
         self.assertProblem(r"^load_vars evaluates the SOPS values")
 
     def outside(self):
@@ -1237,16 +1237,15 @@ class ClassificationBites(unittest.TestCase):
                 self.assertProblem(pattern)
 
     def test_load_vars_expressions_by_every_route(self):
-        site = lambda: self.root / "playbooks/site.yml"
+        site = lambda: self.root / "roles/secrets_load/tasks/main.yml"  # the one task that loads the core's secrets
+        file_line = "    file: \"{{ item.stat.path }}\"\n"
         cases = {
             "play module_defaults": lambda: self.site(lambda play: play.update(
                 module_defaults={"community.sops.load_vars": {"expressions": "evaluate-on-load"}})),
             "task module_defaults": lambda: site().write_text(site().read_text().replace(
-                "      no_log: true\n    - name: Tenant registry",
-                "      no_log: true\n      module_defaults:\n        community.sops.load_vars: {expressions: evaluate-on-load}\n"
-                "    - name: Tenant registry", 1)),
-            "templated": lambda: site().write_text(site().read_text().replace(
-                "        name: edge_secrets\n", "        name: edge_secrets\n        expressions: \"{{ x }}\"\n", 1)),
+                "  no_log: true\n\n- name: Merge them",
+                "  no_log: true\n  module_defaults:\n    community.sops.load_vars: {expressions: evaluate-on-load}\n\n- name: Merge them", 1)),
+            "templated": lambda: site().write_text(site().read_text().replace(file_line, file_line + "    expressions: \"{{ x }}\"\n", 1)),
             "action:": lambda: self.append(R("base"), [{"name": "L", "action": {
                 "module": "community.sops.load_vars", "file": "x", "expressions": "evaluate-on-load"}}]),
         }
@@ -1256,7 +1255,7 @@ class ClassificationBites(unittest.TestCase):
                 edit()
                 self.assertProblem(r"^load_vars evaluates the SOPS values")
         self.setUp()
-        site().write_text(site().read_text().replace("        name: edge_secrets\n", "        name: edge_secrets\n        expressions: ignore\n", 1))
+        site().write_text(site().read_text().replace(file_line, file_line + "    expressions: ignore\n", 1))
         self.assertEqual(problems(self.root, self.inst), [])
 
     def test_banned_modules_by_alias_or_from_import(self):
