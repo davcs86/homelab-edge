@@ -22,12 +22,20 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def load_vars():
     raw = {}
-    for f in instance.edge_vars_files():
+    for f in (*instance.edge_vars_files(), ROOT / "examples/instance/home-on.yml"):
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+
+    def walk(v, ctx):
+        if isinstance(v, str):
+            return env.from_string(v).render(**ctx)
+        if isinstance(v, list):
+            return [walk(x, ctx) for x in v]
+        return {k: walk(x, ctx) for k, x in v.items()} if isinstance(v, dict) else v
+
     resolved = dict(raw)
     for _ in range(10):  # values reference each other ("xstockstrat.{{ domain }}")
-        nxt = {k: env.from_string(v).render(**resolved) if isinstance(v, str) else v for k, v in resolved.items()}
+        nxt = {k: walk(v, resolved) if k == "edge_monitors" or isinstance(v, str) else v for k, v in resolved.items()}
         if nxt == resolved:
             break
         resolved = nxt
@@ -46,6 +54,7 @@ ENDPOINTS = {e["name"]: e for e in CONFIG["endpoints"]}
 EXTERNAL = {e["name"]: e for e in CONFIG["external-endpoints"]}
 ON = yaml.safe_load(render({**V, "pgbackrest_repo_enabled": True}))
 OFF = yaml.safe_load(render({**V, "pgbackrest_repo_enabled": False}))
+NO_MONITORS = yaml.safe_load(render({**V, "edge_monitors": []}))
 
 
 class Gatus(unittest.TestCase):
@@ -72,6 +81,14 @@ class Gatus(unittest.TestCase):
         for name, endpoint in want.items():
             with self.subTest(name):
                 self.assertEqual(ENDPOINTS[name], {"name": name, **endpoint})
+
+    def test_no_monitors_renders_no_app_or_home_probe(self):
+        moved = {m["name"] for m in V["edge_monitors"]}
+        self.assertEqual(len(moved), 11)
+        names = {e["name"] for e in NO_MONITORS["endpoints"]}
+        self.assertEqual(names & moved, set())
+        self.assertLessEqual({"headscale", "authelia-public", "lldap-private", "public-default-404"}, names)
+        self.assertEqual({e["name"] for e in CONFIG["endpoints"]}, names | moved)
 
     def test_a_tenant_probe_is_expanded_in_full_with_no_anchor_across_the_loop(self):
         empty = render({**V, "edge_tenant_model": {**V["edge_tenant_model"], "probes": []}})

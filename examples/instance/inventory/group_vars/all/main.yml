@@ -75,6 +75,7 @@ edge_sites:
      ui_public: true, zone: public}
   - {name: app-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
      ui_public: true, zone: public}
+edge_monitors: []
 heartbeat_pve_interval: 3m
 heartbeat_backup_interval: 14h
 heartbeat_pgbackrest_interval: 26h

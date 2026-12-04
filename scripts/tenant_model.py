@@ -306,7 +306,7 @@ CORE_COMPOSE = _core_compose()
 CORE_CADDY = _core_caddy()
 CORE_GATUS_ENDPOINTS = re.findall(r"^  - name: ([a-z0-9][a-z0-9-]*)$", (CORE_TEMPLATES / "gatus-config.yaml.j2").read_text(), re.M)
 # The inventory variables the model reads to compare tenants with the core; site.yml's "Tenant model" passes each.
-CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "authelia_oidc_clients", "sso_groups",
+CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "edge_monitors", "authelia_oidc_clients", "sso_groups",
                                                                     "lldap_base_dn", "authelia_ldap_bind_user")
 
 
@@ -793,7 +793,8 @@ def _core(vars: dict) -> dict:
         "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()},
         "derived": {
             "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
-            "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS},
+            "Gatus endpoint": {n.replace("_", "-"): f"core endpoint {n} (gatus-config.yaml.j2)" for n in CORE_GATUS_ENDPOINTS}
+            | {m["name"].replace("_", "-"): f"core endpoint {m['name']} (edge_monitors)" for m in vars["edge_monitors"]},
             "Compose container": {f"{project}-{s}-1": f"core service {s}" for s in CORE_COMPOSE["services"]},
             "volume": {f"{project}_{v}": f"core volume {v}" for v in CORE_COMPOSE["volumes"]},
             "directory account": {bind_user: "Authelia's bind user (authelia_ldap_bind_user)"}},
