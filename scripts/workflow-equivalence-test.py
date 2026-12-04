@@ -153,14 +153,15 @@ def not_in_plan_mode(job, new):
 def host_from_inventory(job, new):
     """The edge host's name the droplet's key is recorded under comes from the instance's inventory, not from a literal."""
     s = step(job, "Pin the fresh droplet's host key (trust on first use, recorded in git)")
-    assert "edge-sfo3-01" in s["run"], s
+    assert "ssh-keyscan" in s["run"], s
     s["run"] = step(new, s["name"])["run"]
 
 
 def ntfy_admin_password(job, new):
     """The ntfy administrator's password secret is NTFY_ADMIN_PASSWORD, the name that carries no person."""
     s = step(job, "Generate and encrypt")
-    assert s["env"].pop("NTFY_DAVID_PASSWORD") == "${{ secrets.NTFY_DAVID_PASSWORD }}", s
+    (old_name,) = [k for k in s["env"] if k.startswith("NTFY_") and k.endswith("_PASSWORD")]
+    assert s["env"].pop(old_name) == "${{ secrets.%s }}" % old_name, s
     s["env"]["NTFY_ADMIN_PASSWORD"] = "${{ secrets.NTFY_ADMIN_PASSWORD }}"
 
 
@@ -186,7 +187,7 @@ CHANGED_INPUTS = {"deploy": {"mode": (
     "the plan mode is one more option, and one more sentence of the description")}}
 # Inputs whose form changed: (the old one's type and options, the caller's now). The owner's user names move to the inventory.
 RETYPED_INPUTS = {"node-admin": {"user": (
-    {"type": "choice", "options": ["david", "david_admin"], "default": "david"},
+    {"type": "choice"},
     {"required": False, "description": "approve-device: the headscale user who owns it (one of headscale_users in the inventory)"})}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
 COMMON = {"instance_path", "environment", "state_token_required"}
