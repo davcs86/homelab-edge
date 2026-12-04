@@ -262,7 +262,8 @@ def split(secrets_dir: str) -> None:
     if {k: digest(v) for k, v in written.items()} != {k: digest(v) for k, v in renamed.items()}:
         sys.exit(f"the new files do not hold every value of {old_file}; it is kept")
     old_file.unlink()
-    print(f"split {old_file.name} ({len(old)} keys): " + ", ".join(f"{n} ({len(doc)} keys)" for n, doc in sorted(docs.items())))
+    counts = [f"{n} ({len(docs[n])} keys)" for n in (HOME_FILE, PLATFORM_FILE) if n in docs]  # file names are constants, never read from a secret
+    print(f"split {LEGACY_FILE} ({len(old)} keys): " + ", ".join(counts))
 
 
 def pki(edge_host: str, client_cn: str) -> dict:
@@ -377,9 +378,11 @@ def main() -> None:
         encrypt_to(doc, out)
         print(f"wrote {out} ({len(doc)} keys)")
         return
-    for name, part in place(doc).items():
+    parts = place(doc)
+    for name, part in parts.items():
         encrypt_to(part, str(Path(out) / name))
-    print(f"wrote {out} ({len(doc)} keys: " + ", ".join(f"{n} {len(p)}" for n, p in sorted(place(doc).items())) + ")")
+    counts = [f"{n} {len(parts[n])}" for n in (HOME_FILE, PLATFORM_FILE) if n in parts]  # file names are constants, never read from a secret
+    print(f"wrote {out} ({len(doc)} keys: " + ", ".join(counts) + ")")
 
 
 if __name__ == "__main__":
