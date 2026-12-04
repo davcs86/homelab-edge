@@ -210,7 +210,10 @@ jobs:
             -e "@$RUNNER_TEMP/model.json"
           docker run --rm -e DESEC_TOKEN=validate -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" edge-caddy:ci \
             caddy validate --config /etc/caddy/Caddyfile
-      - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams)
+      - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams; the home example, which has the app sites)
+        env:
+          EDGE_INSTANCE_DIR: ${{ github.workspace }}/examples/instance-home
+          ANSIBLE_INVENTORY: ${{ github.workspace }}/examples/instance-home/inventory/hosts.yml
         run: scripts/caddy-routing-test.sh edge-caddy:ci
 
   sso:
