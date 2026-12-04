@@ -73,6 +73,7 @@ body_limits:
 
 # ---------- Monitoring ----------
 ntfy_alert_topic: homelab-alerts
+ntfy_admin_user: david
 gatus_port: 8081
 
 # Public hostnames on 443, all under the *.public wildcard certificate, one view for every client. `name`: rate-limit zone prefix.

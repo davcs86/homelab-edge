@@ -13,6 +13,6 @@
   post_tasks:
     - name: Hand the public IP to later plays in the same run
       ansible.builtin.add_host:
-        name: edge-sfo3-01
+        name: "{{ groups['edge'] | first }}"
         edge_public_ip: "{{ edge_public_ip }}"
       changed_when: false

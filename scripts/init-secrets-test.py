@@ -34,7 +34,7 @@ tenant_test_vars.require_example()
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
     "desec_token": "desec-OLD", "healthchecks_ping_url": "https://hc.example.test/ping/OLD",
-    "admin_console_password_hash": "$6$salt$hash", "ntfy_david_password_bcrypt": "$2b$10$david",
+    "admin_console_password_hash": "$6$salt$hash", "ntfy_admin_password_bcrypt": "$2b$10$admin",
     "ntfy_alerts_password_bcrypt": "$2b$10$alerts", "ntfy_alerts_token": "tk_oldoldoldoldoldoldoldoldold",
     "gatus_heartbeat_pve_token": "pve-OLD", "gatus_heartbeat_backup_token": "backup-OLD",
     **{k: PEM for k in init_secrets.PKI_KEYS},
@@ -213,7 +213,7 @@ class FillMissing(unittest.TestCase):
 
 
 OPERATOR_ENV = {"DESEC_TOKEN": "desec-test-token", "HC_PING_URL": "https://hc.example.test/ping/x",
-                "ADMIN_CONSOLE_PASSWORD": "a" * 20, "NTFY_DAVID_PASSWORD": "n" * 20}
+                "ADMIN_CONSOLE_PASSWORD": "a" * 20, "NTFY_ADMIN_PASSWORD": "n" * 20}
 
 
 @unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
@@ -295,7 +295,7 @@ class Registry(unittest.TestCase):
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
                                                        + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS
                                                        + init_secrets.LDAPS_KEYS)
-                | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")})
+                | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")} | set(core_secret_keys.LEGACY_KEYS.values()))
         self.assertEqual(set(core_secret_keys.core_keys()), core)
         tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
         self.assertEqual(set(core_secret_keys.core_keys()) & tenant, set())
@@ -347,11 +347,11 @@ class Registry(unittest.TestCase):
         self.assertIn("**db_tls_pki()", src)
         self.assertIn("**pgbackrest_db_pki(", src)
 
-    @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's core keys until stage 3 Task 3; "
+    @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's tenant keys until the tenant names leave it; "
                      "scripts/check-instance.sh runs this on the owner's instance")
     def test_every_secret_the_roles_use_is_generated_or_known(self):
         known = (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS) | set(init_secrets.PKI_KEYS)
-                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS)
+                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS) | set(init_secrets.LEGACY_KEYS.values())
                  | {k for base in init_secrets.TENANT_TLS_SETS for k in init_secrets.tenant_tls_keys(base)})
         used = secret_keys.used_keys()
         self.assertTrue(used)
@@ -372,6 +372,19 @@ def fill_in_memory(held):
 
 def adapted_b64decode(s):
     return base64.b64decode(s.replace(".", "+") + "=" * (-len(s) % 4))
+
+
+class LegacyNtfyKey(unittest.TestCase):
+    def test_fill_missing_accepts_the_old_ntfy_key_name_and_does_not_add_the_new_one(self):
+        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in init_secrets.GENERATED if k not in SSO_GENERATED}}
+        held["ntfy_david_password_bcrypt"] = held.pop("ntfy_admin_password_bcrypt")
+        written = fill_in_memory(held)
+        self.assertNotIn("ntfy_admin_password_bcrypt", written)
+
+    def test_fill_missing_still_refuses_when_neither_ntfy_key_is_held(self):
+        held = {k: v for k, v in OLD.items() if k != "ntfy_admin_password_bcrypt"}
+        with self.assertRaises(SystemExit):
+            fill_in_memory(held)
 
 
 class Sso(unittest.TestCase):

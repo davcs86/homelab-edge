@@ -10,3 +10,8 @@ AAAAC3NzaC1lZDI1NTE5AAAAIKApHPR1HHqSoai6FXgCUwxfeeDChmSuhagQGqcsILm/
 AAAAC3NzaC1lZDI1NTE5AAAAIN21srcsY4UllBLYaaR\+VvAyqHJ4xH\+yhzmRMZx8bhwa
 davcs86@gmail\.com
 natanddavehouse\.com
+
+# Task 3: the host, the ntfy admin user and the GitHub owner the platform names no more.
+edge-sfo3-01
+\bdavid\b
+davcs86

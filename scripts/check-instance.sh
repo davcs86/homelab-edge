@@ -91,6 +91,7 @@ rules "the core's OIDC client keys are the ones init_secrets makes" authelia-con
 rules "zones: machines only under *.ts, services under *.private / *.public" portal-zones-test.py ZoneRules
 rules "Gatus endpoint keys are unique; the probed app ports are ones the policy lets the edge reach" gatus-config-test.py \
   Gatus.test_keys_are_unique_across_polled_and_pushed_endpoints Gatus.test_probed_ports_are_ones_the_edge_may_reach_on_both_tags
+rules "no owner string outside the instance and the home side" owner-strings-test.py Platform.test_no_owner_string_outside_the_instance_and_the_home_side
 rules "the backup host's SSH key is pinned for its tailnet name" edge-backup-test.py Structure.test_known_hosts_is_pinned
 rules "plan mode: site.yml and the instance's files are check-safe" check-mode-test.py Classification.test_site_is_check_safe
 python3 scripts/check_instance.py callers >"$work/out" 2>&1; callers_rc=$?

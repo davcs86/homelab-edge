@@ -150,10 +150,24 @@ def not_in_plan_mode(job, new):
     job["if"] = "inputs.mode != 'plan'"
 
 
+def host_from_inventory(job, new):
+    """The edge host's name the droplet's key is recorded under comes from the instance's inventory, not from a literal."""
+    s = step(job, "Pin the fresh droplet's host key (trust on first use, recorded in git)")
+    assert "edge-sfo3-01" in s["run"], s
+    s["run"] = step(new, s["name"])["run"]
+
+
+def ntfy_admin_password(job, new):
+    """The ntfy administrator's password secret is NTFY_ADMIN_PASSWORD, the name that carries no person."""
+    s = step(job, "Generate and encrypt")
+    assert s["env"].pop("NTFY_DAVID_PASSWORD") == "${{ secrets.NTFY_DAVID_PASSWORD }}", s
+    s["env"]["NTFY_ADMIN_PASSWORD"] = "${{ secrets.NTFY_ADMIN_PASSWORD }}"
+
+
 STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
 DELTAS = {
-    "deploy": {"deploy": [*STATE_JOB, after_confirm, not_in_plan_mode]},
-    "init-secrets": {"init": STATE_JOB},
+    "deploy": {"deploy": [*STATE_JOB, after_confirm, not_in_plan_mode, host_from_inventory]},
+    "init-secrets": {"init": [*STATE_JOB, ntfy_admin_password]},
     "node-admin": {"run": STATE_JOB},
     "verify": {"external": [two_trees, where_the_workflow_lives],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
@@ -170,6 +184,10 @@ PLAN_LINE = " plan = site.yml in check mode over the tailnet; lists the tasks a 
 CHANGED_INPUTS = {"deploy": {"mode": (
     {"options": ["tailnet", "provision", "bootstrap"]}, {"options": ["tailnet", "plan", "provision", "bootstrap"]},
     "the plan mode is one more option, and one more sentence of the description")}}
+# Inputs whose form changed: (the old one's type and options, the caller's now). The owner's user names move to the inventory.
+RETYPED_INPUTS = {"node-admin": {"user": (
+    {"type": "choice", "options": ["david", "david_admin"], "default": "david"},
+    {"required": False, "description": "approve-device: the headscale user who owns it (one of headscale_users in the inventory)"})}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
 COMMON = {"instance_path", "environment", "state_token_required"}
 
@@ -250,6 +268,10 @@ class Equivalence(unittest.TestCase):
                     self.assertEqual({k: got[key][k] for k in now_}, now_)
                     self.assertEqual(got[key]["description"], was[key]["description"] + PLAN_LINE)
                     got[key] = {**got[key], **before_, "description": was[key]["description"]}
+                for key, (before_, now_) in RETYPED_INPUTS.get(name, {}).items():
+                    self.assertEqual({k: was[key][k] for k in before_}, before_)
+                    self.assertEqual(got[key], now_)
+                    got[key] = was[key]
                 self.assertEqual(got, was)
                 # Every dispatch input reaches the called workflow under its own name, and nothing else does but the common ones.
                 (job,) = caller(name)["jobs"].values()
