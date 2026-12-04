@@ -362,35 +362,46 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = self.step(co, "Generate and encrypt", **OPERATOR_ENV)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["edge.sops.yaml"])
-            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])  # found the instance's .sops.yaml
-            doc = co.read("edge.sops.yaml")
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            for name in ("platform.sops.yaml", "home.sops.yaml"):
+                self.assertEqual(co.recipients(name), [co.recipient])  # found the instance's .sops.yaml
+            doc = co.read("platform.sops.yaml")
             self.assertEqual(doc["desec_token"], OPERATOR_ENV["DESEC_TOKEN"])
-            self.assertNotIn(OPERATOR_ENV["DESEC_TOKEN"], co.secrets("edge.sops.yaml").read_text())
+            self.assertNotIn(OPERATOR_ENV["DESEC_TOKEN"], co.secrets("platform.sops.yaml").read_text())
+            self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
             r = self.step(co, "Refuse to clobber unless asked")
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} exists; re-run with overwrite", r.stdout)
+            self.assertIn("::error::the instance already holds platform.sops.yaml; re-run with overwrite", r.stdout)
 
     def test_fill_missing_re_encrypts_the_instance_file_in_place(self):
         for co in self.checkouts():
             self.assertEqual(self.step(co, "Generate and encrypt", **OPERATOR_ENV).returncode, 0)
-            before = co.read("edge.sops.yaml")
+            before = co.read("platform.sops.yaml")
             # Run from the checkout's root, as the runbooks write it: unset needs no creation rule.
-            co.sops("unset", str(co.secrets("edge.sops.yaml")), '["gatus_heartbeat_backup_token"]')
-            self.assertNotIn("gatus_heartbeat_backup_token", co.read("edge.sops.yaml"))
+            co.sops("unset", str(co.secrets("platform.sops.yaml")), '["gatus_heartbeat_backup_token"]')
+            self.assertNotIn("gatus_heartbeat_backup_token", co.read("platform.sops.yaml"))
             r = self.step(co, "Add the missing generated credentials")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("added gatus_heartbeat_backup_token", r.stdout)
-            after = co.read("edge.sops.yaml")
+            after = co.read("platform.sops.yaml")
             self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_backup_token"},
                              {k: v for k, v in before.items() if k != "gatus_heartbeat_backup_token"})
-            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])
+            self.assertEqual(co.recipients("platform.sops.yaml"), [co.recipient])
+
+    def test_the_split_step_divides_an_old_file_and_removes_it(self):
+        for co in self.checkouts():
+            co.write("edge.sops.yaml", {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin", "ntfy_admin_password_bcrypt": "$2b$10$admin"})
+            r = self.step(co, "Split the old file by owner")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            self.assertEqual(co.read("platform.sops.yaml")["ntfy_admin_password_bcrypt"], "$2b$10$admin")
+            self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
 
     def test_fill_missing_refuses_a_missing_file(self):
         for co in self.checkouts():
             r = self.step(co, "Add the missing generated credentials")
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} does not exist", r.stdout)
+            self.assertIn("::error::the instance holds no core SOPS file", r.stdout)
 
     def test_sops_from_the_checkout_root_finds_no_rule_for_the_instance(self):  # the trap init_secrets.py avoids
         for co in self.checkouts():
