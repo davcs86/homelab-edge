@@ -4,7 +4,7 @@
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_ADMIN_PASSWORD
 Everything else (ntfy publisher credentials, Gatus heartbeat tokens (the home ones only for the edge_monitors that name one,
-the pgBackRest one only while pgbackrest_repo_enabled), database role passwords, pgBackRest mTLS PKI,
+the pgBackRest one only while pgbackrest_repo_enabled), database role passwords, pgBackRest mTLS PKI (only while pgbackrest_repo_enabled),
 the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
 hashes, the OIDC JWKS key, and what the tenant manifests declare as generated, with their OIDC client pairs) is generated here.
 Usage: init_secrets.py <edge-tls-hostname> <output.sops.yaml>   (needs: sops, openssl, python bcrypt)
@@ -109,6 +109,7 @@ def key_sets(model: dict, vars: dict) -> dict:
 
 
 VARS = tenant_model.load_vars(*instance.edge_vars_files())
+PGBACKREST_REPO = bool(VARS["pgbackrest_repo_enabled"])  # the repository on the edge and the DB host's side of it
 _KEY_SETS = key_sets(tenant_model.build(VARS, instance.instance_dir()), VARS)
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
@@ -148,11 +149,16 @@ def encrypt_to(doc: dict, out: str) -> None:
 
 def fill_missing(path: str) -> None:
     current = yaml.safe_load(run("sops", "decrypt", "--output-type", "yaml", path)) or {}
-    cannot = [k for k in OPERATOR_KEYS + PKI_KEYS if k not in current and LEGACY_KEYS.get(k) not in current]
+    cannot = [k for k in OPERATOR_KEYS if k not in current and LEGACY_KEYS.get(k) not in current]
     if cannot:
         sys.exit(f"{path} lacks keys this mode cannot create: {', '.join(cannot)} "
-                 "(operator values come from environment secrets and the PKI is generated as one set; regenerate with overwrite)")
-    for group in (DB_TLS_KEYS, PGBACKREST_DB_KEYS, *map(tenant_tls_keys, TENANT_TLS_SETS)):
+                 "(operator values come from environment secrets; regenerate with overwrite)")
+    pki_set = PKI_KEYS + PGBACKREST_DB_KEYS
+    held = [k for k in pki_set if k in current]
+    if PGBACKREST_REPO and held and any(k not in current for k in PKI_KEYS):
+        sys.exit(f"{path} holds only part of the pgBackRest certificate set ({', '.join(held)}); a set is created whole, "
+                 "so fix it by hand or regenerate with overwrite")
+    for group in (DB_TLS_KEYS, *([PGBACKREST_DB_KEYS] if PGBACKREST_REPO else []), *map(tenant_tls_keys, TENANT_TLS_SETS)):
         have = [k for k in group if k in current]
         if have and len(have) != len(group):
             sys.exit(f"{path} holds only part of the set {', '.join(group)}; a certificate set is created whole, so fix it by hand or regenerate with overwrite")
@@ -166,8 +172,12 @@ def fill_missing(path: str) -> None:
     for base, server_name in TENANT_TLS_SETS.items():
         if not all(k in current for k in tenant_tls_keys(base)):
             new |= tls_set_pki(base, server_name)
-    if not all(k in current for k in PGBACKREST_DB_KEYS):
-        new |= pgbackrest_db_pki(current["pgbackrest_tls_ca_crt"], current["pgbackrest_tls_ca_key"])
+    if PGBACKREST_REPO:
+        if not held:
+            new |= (ca := pki(f"edge.{VARS['magicdns_base_domain']}", VARS["pgbackrest_client_cn"]))
+            new |= pgbackrest_db_pki(ca["pgbackrest_tls_ca_crt"], ca["pgbackrest_tls_ca_key"])
+        elif not all(k in current for k in PGBACKREST_DB_KEYS):
+            new |= pgbackrest_db_pki(current["pgbackrest_tls_ca_crt"], current["pgbackrest_tls_ca_key"])
     if not new:
         print("nothing to add")
         return
@@ -275,11 +285,11 @@ def main() -> None:
         "ntfy_admin_password_bcrypt": bcrypt_hash(os.environ["NTFY_ADMIN_PASSWORD"]),
         **{k: gen() for k, gen in GENERATED.items()},
         **oidc_client_pairs(),
-        **(base := pki(edge_host, client_cn)),
         **db_tls_pki(),
         **{k: v for base, name in TENANT_TLS_SETS.items() for k, v in tls_set_pki(base, name).items()},
-        **pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"]),
     }
+    if PGBACKREST_REPO:
+        doc |= (base := pki(edge_host, client_cn)) | pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"])
     encrypt_to(doc, out)
     print(f"wrote {out} ({len(doc)} keys)")
 

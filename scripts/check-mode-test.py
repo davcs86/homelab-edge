@@ -159,7 +159,7 @@ CODE_RULES = {
                                                "_Matcher.search": {"os.getpid", "subprocess.Popen", "subprocess.PIPE",
                                                                    "subprocess.DEVNULL"}}},
     "scripts/core_secret_keys.py": {"imports": set(), "call_sites": {}},
-    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir": {"os.environ"}}},
+    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir": {"os.environ"}, "extra_vars_file": {"os.environ"}}},
 }
 BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
 BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
