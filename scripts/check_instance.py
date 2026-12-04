@@ -47,9 +47,9 @@ def model():
     return v, tenant_model.build(v, instance.instance_dir())
 
 
-def file_keys(name="edge.sops.yaml"):
-    doc = yaml.safe_load((instance.secrets_dir() / name).read_text()) or {}
-    return {k: v for k, v in doc.items() if k != "sops"}
+def file_keys():
+    docs = [yaml.safe_load(f.read_text()) or {} for f in instance.secret_files()]
+    return {k: v for doc in docs for k, v in doc.items() if k != "sops"}
 
 
 def fake_value(key, held, m):
@@ -101,18 +101,19 @@ def fakes(out):
     Path(out).unlink(missing_ok=True)
     with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"edge_secrets": s}, f)
-    print(f"fake secrets: {len(s)} keys, the names of the instance's edge.sops.yaml")
+    print(f"fake secrets: {len(s)} keys, the names of the instance's core SOPS files")
 
 
 def secrets(key):
     v, m = model()
     age = "AGE-SECRET-KEY-1" in Path(key).read_text(errors="replace")[:4096]
     env = child_env({"SOPS_AGE_KEY_FILE" if age else "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(Path(key).resolve())})
-    r = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(instance.secrets_dir() / "edge.sops.yaml")],
-                       capture_output=True, env=env)
-    if r.returncode:
-        sys.exit("edge.sops.yaml: sops could not decrypt it with the given key")
-    real = yaml.safe_load(r.stdout) or {}
+    real = {}
+    for f in instance.secret_files():
+        r = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(f)], capture_output=True, env=env)
+        if r.returncode:
+            sys.exit(f"{f.name}: sops could not decrypt it with the given key")
+        real |= yaml.safe_load(r.stdout) or {}
     failing = [(t["name"], named(t, tenant_model.secret_problems(t, real, v))) for t in m["tenants"]]
     failing = [(name, keys) for name, keys in failing if keys]
     for name, keys in failing:

@@ -13,7 +13,7 @@ The platform's tests decrypt these files with it (`SOPS_AGE_KEY_FILE` set explic
 SOPS output is not byte-stable (new IVs, MAC and timestamp on every write), so compare plaintext. From the repo root:
 
 ```sh
-k=examples/instance/secrets/test-age-key.txt f=examples/instance/secrets/edge.sops.yaml
+k=examples/instance/secrets/test-age-key.txt f=examples/instance/secrets/platform.sops.yaml  # or home.sops.yaml
 diff <(git show HEAD~1:$f | SOPS_AGE_KEY_FILE=$k sops decrypt --input-type yaml --output-type yaml /dev/stdin) \
      <(SOPS_AGE_KEY_FILE=$k sops decrypt $f)
 ```

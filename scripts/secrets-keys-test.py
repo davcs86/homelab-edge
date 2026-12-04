@@ -159,10 +159,12 @@ class Repository(unittest.TestCase):
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
         held = secret_keys.file_keys()
-        # A stored key under its old name satisfies the new one until the SOPS split renames it.
-        missing = {k for k in secret_keys.used_keys() - held if core_secret_keys.LEGACY_KEYS.get(k) not in held}
+        # A stored key under its old name satisfies the new one until the SOPS split renames it, and the old name is
+        # read only as the new one's fallback.
+        legacy = core_secret_keys.LEGACY_KEYS
+        missing = {k for k in secret_keys.used_keys() - held if legacy.get(k) not in held and k not in {o for n, o in legacy.items() if n in held}}
         self.assertEqual(missing, set(),
-                         f"edge.sops.yaml lacks {sorted(missing)}: run Actions -> init-secrets with fill_missing "
+                         f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
     def test_a_file_without_a_token_the_roles_read_is_reported(self):

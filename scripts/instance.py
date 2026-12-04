@@ -27,6 +27,15 @@ def secrets_dir(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "secrets"
 
 
+def secret_files(inst: Path | None = None) -> list[Path]:
+    """The core's SOPS files: platform.sops.yaml and home.sops.yaml once split, else the one edge.sops.yaml (the split removes it)."""
+    d = secrets_dir(inst)
+    split, old = [f for f in (d / "platform.sops.yaml", d / "home.sops.yaml") if f.is_file()], d / "edge.sops.yaml"
+    if split and old.is_file():
+        raise SystemExit(f"{d} holds both layouts: edge.sops.yaml and the split files; the split removes the old one")
+    return split or [old]
+
+
 def sops_config(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / ".sops.yaml"
 

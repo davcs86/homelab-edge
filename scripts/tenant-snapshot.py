@@ -49,7 +49,7 @@ def fake_secrets() -> FakeSecrets:
         if isinstance(value, list):
             return [leaf(v, f"{path}[{i}]") for i, v in enumerate(value)]
         return f"{fake(path)}@example.com" if "." in path else fake(path)
-    doc = yaml.safe_load((instance.secrets_dir() / "edge.sops.yaml").read_text())
+    doc = {k: v for f in instance.secret_files() for k, v in yaml.safe_load(f.read_text()).items()}
     return FakeSecrets({k: leaf(v, k) for k, v in doc.items() if k != "sops"})
 
 

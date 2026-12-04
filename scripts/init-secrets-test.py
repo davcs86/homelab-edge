@@ -264,6 +264,84 @@ OPERATOR_ENV = {"DESEC_TOKEN": "desec-test-token", "HC_PING_URL": "https://hc.ex
 
 
 @unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
+class Split(unittest.TestCase):
+    tearDown, sops, write = FillMissing.tearDown, FillMissing.sops, FillMissing.write
+    HOME_KEYS = ["db_role_admin_password", "db_role_superadmin_password", *init_secrets.DB_TLS_KEYS]
+
+    def setUp(self):
+        FillMissing.setUp(self)
+        self.dir = str(instance.secrets_dir(Path()))
+        self.old = {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin"}
+        self.old.pop("ntfy_admin_password_bcrypt")
+
+    def run_split(self):
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
+        return subprocess.run([sys.executable, str(SCRIPT), "--split", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
+
+    def decrypt(self, name):
+        return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))
+
+    def test_split_moves_every_key_exactly_once(self):
+        self.write(self.old)
+        r = self.run_split()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
+        self.assertEqual(set(platform) & set(home), set())
+        self.assertEqual(set(platform) | set(home), {init_secrets.RENAMED.get(k, k) for k in self.old})
+        self.assertTrue(set(self.HOME_KEYS) <= set(home) and set(self.HOME_KEYS).isdisjoint(platform))
+        self.assertFalse((self.tmp / self.file).exists())
+
+    def test_split_changes_no_value_and_renames_the_ntfy_key(self):
+        self.write(self.old)
+        self.assertEqual(self.run_split().returncode, 0)
+        got = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
+        self.assertEqual(got, {init_secrets.RENAMED.get(k, k): v for k, v in self.old.items()})
+        self.assertNotIn("ntfy_david_password_bcrypt", got)
+
+    def test_split_prints_only_counts(self):
+        self.write(self.old)
+        r = self.run_split()
+        values = [v for v in self.old.values() if isinstance(v, str) and len(v) > 6]
+        self.assertTrue(all(v not in r.stdout + r.stderr for v in values))
+        self.assertRegex(r.stdout, r"split edge\.sops\.yaml \(\d+ keys\): home\.sops\.yaml \(\d+ keys\), platform\.sops\.yaml \(\d+ keys\)")
+
+    def test_split_is_restartable(self):
+        self.write(self.old)
+        (self.tmp / self.dir).joinpath("platform.sops.yaml").write_text("stale: ENC[x]\n")  # a run killed after its first write
+        r = self.run_split()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("stale", self.decrypt("platform.sops.yaml"))
+        self.assertFalse((self.tmp / self.file).exists())
+
+    def test_split_refuses_an_unplaced_key(self):
+        self.write({**self.old, "zz_unplaced_key": "VALUE-NOT-TO-PRINT"})
+        r = self.run_split()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("zz_unplaced_key", r.stderr)
+        self.assertNotIn("VALUE-NOT-TO-PRINT", r.stdout + r.stderr)
+        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
+
+    def test_split_refuses_two_names_of_the_ntfy_key_with_different_values(self):
+        self.write({**self.old, "ntfy_admin_password_bcrypt": "$2b$10$other"})
+        r = self.run_split()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
+
+    def test_fill_missing_works_per_file_after_the_split(self):
+        self.write(self.old)
+        self.assertEqual(self.run_split().returncode, 0)
+        before = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
+        r = subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
+        self.assertIn("gatus_heartbeat_backup_token", platform)
+        self.assertIn("db_role_xstockstrat_production_password", home)
+        self.assertTrue(all({**platform, **home}[k] == v for k, v in before.items()))
+        self.assertTrue(all(init_secrets.owner_file(k) == "home.sops.yaml" for k in home))
+
+
+@unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
 class InstanceLayout(unittest.TestCase):
     """init-secrets' own steps, run as the workflow runs them (from the checkout's root, after the setup action) against
     an instance at the default place and one outside the checkout, with a throwaway key: create, re-encrypt, clobber guard."""
@@ -284,35 +362,46 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = self.step(co, "Generate and encrypt", **OPERATOR_ENV)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["edge.sops.yaml"])
-            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])  # found the instance's .sops.yaml
-            doc = co.read("edge.sops.yaml")
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            for name in ("platform.sops.yaml", "home.sops.yaml"):
+                self.assertEqual(co.recipients(name), [co.recipient])  # found the instance's .sops.yaml
+            doc = co.read("platform.sops.yaml")
             self.assertEqual(doc["desec_token"], OPERATOR_ENV["DESEC_TOKEN"])
-            self.assertNotIn(OPERATOR_ENV["DESEC_TOKEN"], co.secrets("edge.sops.yaml").read_text())
+            self.assertNotIn(OPERATOR_ENV["DESEC_TOKEN"], co.secrets("platform.sops.yaml").read_text())
+            self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
             r = self.step(co, "Refuse to clobber unless asked")
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} exists; re-run with overwrite", r.stdout)
+            self.assertIn("::error::the instance already holds platform.sops.yaml; re-run with overwrite", r.stdout)
 
     def test_fill_missing_re_encrypts_the_instance_file_in_place(self):
         for co in self.checkouts():
             self.assertEqual(self.step(co, "Generate and encrypt", **OPERATOR_ENV).returncode, 0)
-            before = co.read("edge.sops.yaml")
+            before = co.read("platform.sops.yaml")
             # Run from the checkout's root, as the runbooks write it: unset needs no creation rule.
-            co.sops("unset", str(co.secrets("edge.sops.yaml")), '["gatus_heartbeat_backup_token"]')
-            self.assertNotIn("gatus_heartbeat_backup_token", co.read("edge.sops.yaml"))
+            co.sops("unset", str(co.secrets("platform.sops.yaml")), '["gatus_heartbeat_backup_token"]')
+            self.assertNotIn("gatus_heartbeat_backup_token", co.read("platform.sops.yaml"))
             r = self.step(co, "Add the missing generated credentials")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("added gatus_heartbeat_backup_token", r.stdout)
-            after = co.read("edge.sops.yaml")
+            after = co.read("platform.sops.yaml")
             self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_backup_token"},
                              {k: v for k, v in before.items() if k != "gatus_heartbeat_backup_token"})
-            self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])
+            self.assertEqual(co.recipients("platform.sops.yaml"), [co.recipient])
+
+    def test_the_split_step_divides_an_old_file_and_removes_it(self):
+        for co in self.checkouts():
+            co.write("edge.sops.yaml", {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin", "ntfy_admin_password_bcrypt": "$2b$10$admin"})
+            r = self.step(co, "Split the old file by owner")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            self.assertEqual(co.read("platform.sops.yaml")["ntfy_admin_password_bcrypt"], "$2b$10$admin")
+            self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
 
     def test_fill_missing_refuses_a_missing_file(self):
         for co in self.checkouts():
             r = self.step(co, "Add the missing generated credentials")
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn(f"::error::{co.secrets('edge.sops.yaml')} does not exist", r.stdout)
+            self.assertIn("::error::the instance holds no core SOPS file", r.stdout)
 
     def test_sops_from_the_checkout_root_finds_no_rule_for_the_instance(self):  # the trap init_secrets.py avoids
         for co in self.checkouts():

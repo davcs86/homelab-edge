@@ -165,10 +165,21 @@ def ntfy_admin_password(job, new):
     s["env"]["NTFY_ADMIN_PASSWORD"] = "${{ secrets.NTFY_ADMIN_PASSWORD }}"
 
 
+def core_files_by_owner(job, new):
+    """The core's secrets are platform.sops.yaml and home.sops.yaml (the old edge.sops.yaml until the split mode ran): every
+    step that names the file, and the split step, are the called workflow's own (scripts/workflow-push-test.py, scripts/init-secrets-test.py)."""
+    names = ["Refuse conflicting inputs", "Refuse to clobber unless asked", "Decryption key (file only, never echoed)",
+             "Add the missing generated credentials", "Generate and encrypt", "Commit encrypted file"]
+    index = {s.get("name"): i for i, s in enumerate(job["steps"])}
+    for n in names:
+        job["steps"][index[n]] = step(new, n)
+    job["steps"].insert(index["Add the missing generated credentials"], step(new, "Split the old file by owner"))
+
+
 STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
 DELTAS = {
     "deploy": {"deploy": [*STATE_JOB, after_confirm, not_in_plan_mode, host_from_inventory]},
-    "init-secrets": {"init": [*STATE_JOB, ntfy_admin_password]},
+    "init-secrets": {"init": [*STATE_JOB, ntfy_admin_password, core_files_by_owner]},
     "node-admin": {"run": STATE_JOB},
     "verify": {"external": [two_trees, where_the_workflow_lives],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
@@ -180,6 +191,8 @@ NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no envir
                        "plan": "mode plan: site.yml in check mode, reported by task name (scripts/callers-test.py, scripts/plan-report-test.py)"}}
 # Dispatch inputs the old workflow did not have, and inputs whose form changed.
 NEW_INPUTS = {"deploy": {"confirm": "the edge host's name, typed; anything else stops the run before a secret is read"}}
+# Optional dispatch inputs the old workflow did not have: the boolean's name and why.
+NEW_OPTIONAL_INPUTS = {"init-secrets": {"split": "moves the old edge.sops.yaml into the owners' files (stage 3 task 5)"}}
 # Dispatch inputs that changed: (what the old one held, what the caller's holds now, why).
 PLAN_LINE = " plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing."
 CHANGED_INPUTS = {"deploy": {"mode": (
@@ -263,6 +276,9 @@ class Equivalence(unittest.TestCase):
                 for extra in added:
                     self.assertNotIn(extra, was)
                     self.assertTrue(got.pop(extra)["required"], extra)
+                for extra in NEW_OPTIONAL_INPUTS.get(name, {}):
+                    self.assertNotIn(extra, was)
+                    self.assertEqual(got.pop(extra)["type"], "boolean", extra)
                 for key, (before_, now_, reason) in CHANGED_INPUTS.get(name, {}).items():
                     self.assertTrue(reason)
                     self.assertEqual({k: was[key][k] for k in before_}, before_)
@@ -277,10 +293,11 @@ class Equivalence(unittest.TestCase):
                 # Every dispatch input reaches the called workflow under its own name, and nothing else does but the common ones.
                 (job,) = caller(name)["jobs"].values()
                 passed = set(job.get("with", {}))
-                self.assertEqual(passed - COMMON, set(was) | set(added))
-                for key in set(was) | set(added):
+                every = set(was) | set(added) | set(NEW_OPTIONAL_INPUTS.get(name, {}))
+                self.assertEqual(passed - COMMON, every)
+                for key in every:
                     self.assertEqual(job["with"][key], "${{ inputs.%s }}" % key)
-                self.assertEqual(set(after["workflow_call"]["inputs"]) - COMMON, set(was) | set(added))
+                self.assertEqual(set(after["workflow_call"]["inputs"]) - COMMON, every)
                 self.assertNotIn("secrets", after["workflow_call"])
 
     def test_inputs_the_called_workflow_declares_keep_their_type(self):

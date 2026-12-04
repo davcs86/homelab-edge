@@ -89,6 +89,34 @@ class CallSites(unittest.TestCase):
                 check = {"name": "Decrypted", "ansible.builtin.assert": {"that": "edge_secrets.probe_value == 'decrypted-TEST'"}}
                 self.play(co, [load, check], {})
 
+    def load_check(self, co):
+        load = task("playbooks/site.yml", "Load secrets")
+        both = {"name": "Both", "ansible.builtin.assert": {"that": "edge_secrets.platform_value == 'p-TEST' and edge_secrets.home_value == 'h-TEST'"}}
+        return load, both
+
+    def test_the_split_files_are_merged_into_edge_secrets(self):
+        for co in self.checkouts():
+            co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
+            co.write("home.sops.yaml", {"home_value": "h-TEST"})
+            self.play(co, list(self.load_check(co)), {})
+
+    def test_a_platform_file_alone_is_enough(self):
+        for co in self.checkouts():
+            co.write("platform.sops.yaml", {"platform_value": "p-TEST", "home_value": "h-TEST"})
+            self.play(co, list(self.load_check(co)), {})
+
+    def test_both_layouts_together_stop_the_play(self):
+        for co in self.checkouts():
+            co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
+            co.write("edge.sops.yaml", {"home_value": "h-TEST"})
+            probe = co.root / "playbooks/probe.yml"
+            probe.write_text(yaml.safe_dump([
+                {"name": "The inventory is the instance's", "ansible.builtin.import_playbook": "instance-check.yml"},
+                {"name": "Probe", "hosts": "edge", "gather_facts": False, "become": False, "tasks": [task("playbooks/site.yml", "Load secrets")]}], sort_keys=False))
+            r = subprocess.run(["ansible-playbook", str(probe)], cwd=co.root, env=co.env(), capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("both layouts", r.stdout + r.stderr)
+
     def test_runner_tailnet_decrypts_the_instance_key(self):
         for co in self.checkouts():
             co.write("deploy-authkey.sops.yaml", {"tailscale_deploy_authkey": "tskey-deploy-RUNNER"})
@@ -137,13 +165,13 @@ class ExampleSecrets(unittest.TestCase):
         files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
         r = self.run_it()
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertEqual(r.stdout, "edge.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        self.assertEqual(r.stdout, "platform.sops.yaml: unchanged\nhome.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
         self.assertEqual({p.name: p.read_bytes() for p in self.secrets.iterdir()}, files)
-        before = self.decrypt("edge.sops.yaml")
+        before = self.decrypt("platform.sops.yaml") | self.decrypt("home.sops.yaml")
         r = self.run_it("--rotate", "ok_internal_api_token")
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertEqual(r.stdout, "edge.sops.yaml: rewritten\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
-        after = self.decrypt("edge.sops.yaml")
+        self.assertEqual(r.stdout, "platform.sops.yaml: rewritten\nhome.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        after = self.decrypt("platform.sops.yaml") | self.decrypt("home.sops.yaml")
         self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
         for value in (*before.values(), *after.values(), "ok_internal_api_token"):
             self.assertNotIn(str(value), r.stdout + r.stderr)
@@ -168,7 +196,7 @@ class CheckInstanceSecrets(unittest.TestCase):
                               env=env, timeout=300, cwd=ROOT)
 
     def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
-        path = instance.secrets_dir(self.inst) / "edge.sops.yaml"
+        path = instance.secrets_dir(self.inst) / "platform.sops.yaml"
         env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
         doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
                                             check=True, env=env).stdout)

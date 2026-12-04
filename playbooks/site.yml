@@ -7,12 +7,8 @@
   become: true
   pre_tasks:
     - name: Load secrets
-      community.sops.load_vars:
-        file: "{{ instance_secrets_dir }}/edge.sops.yaml"
-        name: edge_secrets
-      delegate_to: localhost
-      become: false
-      no_log: true
+      ansible.builtin.include_role:
+        name: secrets_load
     - name: Tenant registry
       ansible.builtin.include_vars:
         file: "{{ instance_tenants_dir }}/registry.yml"

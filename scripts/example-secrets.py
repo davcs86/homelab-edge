@@ -30,6 +30,7 @@ _child_env.rerun(sys.argv, {"EDGE_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FIL
 
 import yaml  # noqa: E402
 
+import core_secret_keys  # noqa: E402
 import init_secrets  # noqa: E402  (its key sets come from the resolved instance: the example)
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
@@ -112,6 +113,7 @@ def wanted_keys(model: dict) -> set[str]:
     for base in init_secrets.TENANT_TLS_SETS:
         keys = (keys - {base}) | set(init_secrets.tenant_tls_keys(base))
     keys |= {k[:-len("_pbkdf2")] for k in keys if k.endswith("_pbkdf2")}
+    keys -= set(core_secret_keys.LEGACY_KEYS.values())  # the example holds the new names only
     return keys.union(*sets(keys))  # a set is kept whole, its CA key included
 
 
@@ -137,7 +139,9 @@ def main(argv: list[str]) -> None:
         sys.exit("example-secrets.py writes only the example instance's files")
     v = tenant_model.load_vars(*instance.edge_vars_files())
     wanted = wanted_keys(tenant_model.build(v, instance.instance_dir()))
-    write("edge.sops.yaml", wanted, lambda missing: generate(set(missing), wanted, v), rotate)
+    for label in ("platform.sops.yaml", "home.sops.yaml"):
+        own = {k for k in wanted if init_secrets.owner_file(k) == label}
+        write(label, own, lambda missing: generate(set(missing), wanted, v), rotate)
     for label in ("ci-authkey.sops.yaml", "deploy-authkey.sops.yaml"):
         doc = AUTHKEYS[label]
         write(label, set(doc), lambda missing, doc=doc: doc, rotate)

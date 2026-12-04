@@ -230,7 +230,7 @@ class StageStep(unittest.TestCase):
             return r, out.read_text().strip(), commits
 
     def test_each_workflow_commits_only_when_its_file_changed(self):
-        cases = {"init-secrets": [lambda i: instance.secrets_dir(i) / "edge.sops.yaml"],
+        cases = {"init-secrets": [lambda i: instance.secrets_dir(i) / "platform.sops.yaml"],
                  "node-admin": [lambda i: instance.secrets_dir(i) / "ci-authkey.sops.yaml"],
                  "deploy": [lambda i: instance.vars_dir(i) / "generated.yml", lambda i: instance.inventory_dir(i) / "known_hosts",
                             lambda i: instance.secrets_dir(i) / "deploy-authkey.sops.yaml"]}

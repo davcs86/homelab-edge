@@ -66,9 +66,11 @@ echo "instance: $EDGE_INSTANCE_DIR"
 layout() {
   local f
   for f in "$ANSIBLE_INVENTORY" "$EDGE_VARS_DIR" "$EDGE_TENANTS_DIR/registry.yml" "$EDGE_POLICY_FILE" "$EDGE_SOPS_CONFIG" \
-    "$EDGE_SECRETS_DIR/edge.sops.yaml" "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"; do
+    "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"; do
     [ -e "$f" ] || { echo "missing: ${f#"$EDGE_INSTANCE_DIR"/}"; return 1; }
   done
+  [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] || [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ] || { echo "missing: the platform's SOPS file (or the old edge one) in the secrets directory"; return 1; }
+  if [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] && [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ]; then echo "the secrets directory holds both layouts"; return 1; fi
 }
 run "layout: inventory, registry, policy, SOPS rule, secrets and tenant pins exist" layout
 encrypted() {
@@ -83,7 +85,7 @@ run "every secrets/*.sops.yaml is SOPS-encrypted" encrypted
 rules "registry and manifests: schemas, the tenant model, pin form, the SMTP link and port" tenant-manifest-test.py \
   Model.test_the_manifest_schema_stands_alone \
   CoreNames.test_site_passes_every_core_input_and_the_real_registry_builds_from_them InstanceRules
-rules "every secret key the roles and the model read is in edge.sops.yaml" secrets-keys-test.py \
+rules "every secret key the roles and the model read is in the core SOPS files" secrets-keys-test.py \
   Repository.test_every_key_the_roles_read_is_in_the_committed_file
 rules "init_secrets generates or knows every key the roles read, and every web client's" init-secrets-test.py \
   Registry.test_every_secret_the_roles_use_is_generated_or_known
@@ -107,7 +109,7 @@ else
   skipped "policy tests" "no Docker daemon" "$require_docker"
 fi
 
-run "fake secrets of a usable shape for every key of edge.sops.yaml" python3 scripts/check_instance.py fakes "$work/fake-secrets.json"
+run "fake secrets of a usable shape for every key of the core SOPS files" python3 scripts/check_instance.py fakes "$work/fake-secrets.json"
 run "the tenant model as the edge play builds it" python3 scripts/tenant_test_vars.py --out "$work/model.json"
 mkdir -p "$work/render"
 run "render: Caddyfile, Gatus, Authelia, core and tenant compose files (playbooks/render-instance.yml)" \
