@@ -16,10 +16,8 @@ on:
         description: "approve-device: paste the login URL (or the hskey-authreq-… ID) shown on the new device"
         required: false
       user:
-        description: "approve-device: who owns it (david = phone/laptop, edge only; david_admin = full access)"
-        type: choice
-        options: [david, david_admin]
-        default: david
+        description: "approve-device: the headscale user who owns it (one of headscale_users in the inventory)"
+        required: false
       device:
         description: "set-tags / force-reauth / remove-device: device name or ID (see list-devices)"
         required: false

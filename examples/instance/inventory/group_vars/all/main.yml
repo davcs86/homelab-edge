@@ -67,6 +67,7 @@ body_limits:
 
 # ---------- Monitoring ----------
 ntfy_alert_topic: example-alerts
+ntfy_admin_user: admin
 gatus_port: 8081
 
 edge_sites:

@@ -10,6 +10,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
+import core_secret_keys  # noqa: E402
 import secret_keys  # noqa: E402
 from child_env import isolate  # noqa: E402
 
@@ -123,7 +124,9 @@ class Repository(unittest.TestCase):
         self.assertTrue({"authelia_client_secret_app_web_pbkdf2", "authelia_client_secret_app_staging_web_pbkdf2"} <= used)
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
-        missing = secret_keys.used_keys() - secret_keys.file_keys()
+        held = secret_keys.file_keys()
+        # A stored key under its old name satisfies the new one until the SOPS split renames it.
+        missing = {k for k in secret_keys.used_keys() - held if core_secret_keys.LEGACY_KEYS.get(k) not in held}
         self.assertEqual(missing, set(),
                          f"edge.sops.yaml lacks {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")

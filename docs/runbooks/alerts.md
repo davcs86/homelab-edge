@@ -26,7 +26,7 @@ The phone must be on the tailnet (`ntfy.private.example.com` is tailnet-only). U
 
 1. Install **ntfy** (Play Store / F-Droid; iOS App Store).
 2. Settings → **Manage users** → add server `https://ntfy.private.example.com`, user `david`, password
-   `NTFY_DAVID_PASSWORD`.
+   `NTFY_ADMIN_PASSWORD`.
 3. **+** → topic `homelab-alerts`, *Use another server* → `https://ntfy.private.example.com`. Android: enable
    *Instant delivery* and exempt the app from battery optimisation. iOS wakes via ntfy.sh (`upstream-base-url`).
 4. Test from an admin device:

@@ -2,7 +2,7 @@
 """Generate the instance's edge.sops.yaml without plaintext ever touching disk.
 
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
-  DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_DAVID_PASSWORD
+  DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_ADMIN_PASSWORD
 Everything else (ntfy publisher credentials, Gatus heartbeat tokens, database role passwords, pgBackRest mTLS PKI,
 the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
 hashes, the OIDC JWKS key, and what the tenant manifests declare as generated, with their OIDC client pairs) is generated here.
@@ -25,10 +25,10 @@ import yaml
 
 import instance
 import tenant_model
-from core_secret_keys import (CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
+from core_secret_keys import (LEGACY_KEYS, CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
                               PGBACKREST_DB_KEYS, PKI_KEYS)
 
-REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_DAVID_PASSWORD"]
+REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_ADMIN_PASSWORD"]
 
 
 def run(*cmd: str, stdin: bytes | None = None, cwd: Path | None = None) -> bytes:
@@ -146,7 +146,7 @@ def encrypt_to(doc: dict, out: str) -> None:
 
 def fill_missing(path: str) -> None:
     current = yaml.safe_load(run("sops", "decrypt", "--output-type", "yaml", path)) or {}
-    cannot = [k for k in OPERATOR_KEYS + PKI_KEYS if k not in current]
+    cannot = [k for k in OPERATOR_KEYS + PKI_KEYS if k not in current and LEGACY_KEYS.get(k) not in current]
     if cannot:
         sys.exit(f"{path} lacks keys this mode cannot create: {', '.join(cannot)} "
                  "(operator values come from environment secrets and the PKI is generated as one set; regenerate with overwrite)")
@@ -262,15 +262,15 @@ def main() -> None:
     missing = [k for k in REQUIRED if not os.environ.get(k)]
     if missing:
         sys.exit(f"missing environment: {', '.join(missing)}")
-    if len(os.environ["ADMIN_CONSOLE_PASSWORD"]) < 16 or len(os.environ["NTFY_DAVID_PASSWORD"]) < 16:
-        sys.exit("ADMIN_CONSOLE_PASSWORD and NTFY_DAVID_PASSWORD must be at least 16 characters")
+    if len(os.environ["ADMIN_CONSOLE_PASSWORD"]) < 16 or len(os.environ["NTFY_ADMIN_PASSWORD"]) < 16:
+        sys.exit("ADMIN_CONSOLE_PASSWORD and NTFY_ADMIN_PASSWORD must be at least 16 characters")
 
     doc = {
         "desec_token": os.environ["DESEC_TOKEN"],
         "healthchecks_ping_url": os.environ["HC_PING_URL"],
         "admin_console_password_hash": run("openssl", "passwd", "-6", "-stdin",
                                            stdin=os.environ["ADMIN_CONSOLE_PASSWORD"].encode()).decode().strip(),
-        "ntfy_david_password_bcrypt": bcrypt_hash(os.environ["NTFY_DAVID_PASSWORD"]),
+        "ntfy_admin_password_bcrypt": bcrypt_hash(os.environ["NTFY_ADMIN_PASSWORD"]),
         **{k: gen() for k, gen in GENERATED.items()},
         **oidc_client_pairs(),
         **(base := pki(edge_host, client_cn)),

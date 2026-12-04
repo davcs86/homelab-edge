@@ -44,7 +44,7 @@ OPERATOR = {
     "healthchecks_ping_url": "https://hc-ping.example.com/00000000-0000-4000-8000-000000000000",
     "admin_console_password_hash": lambda: init_secrets.run("openssl", "passwd", "-6", "-stdin",
                                                             stdin=b"fake-admin-console-password").decode().strip(),
-    "ntfy_david_password_bcrypt": lambda: init_secrets.bcrypt_hash("fake-ntfy-admin-password"),  # Task 3 renames this key
+    "ntfy_admin_password_bcrypt": lambda: init_secrets.bcrypt_hash("fake-ntfy-admin-password"),
 }
 AUTHKEYS = {
     "ci-authkey.sops.yaml": {"tailscale_ci_authkey": "fake-ci-authkey-" + "0" * 32, "expires_at": "2099-01-01T00:00:00Z"},

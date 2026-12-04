@@ -117,7 +117,7 @@ class PortalZones(unittest.TestCase):
 
     def test_ntfy_names_itself_by_its_private_name(self):
         # iOS wake-ups hash base-url + topic, so an iOS subscriber must use exactly this name.
-        secrets = {k: "x" for k in ("ntfy_david_password_bcrypt", "ntfy_alerts_password_bcrypt", "ntfy_alerts_token")}
+        secrets = {k: "x" for k in ("ntfy_admin_password_bcrypt", "ntfy_alerts_password_bcrypt", "ntfy_alerts_token")}
         text = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
             (ROOT / "roles/stack/templates/ntfy-server.yml.j2").read_text()).render(**V, edge_secrets=secrets, ansible_managed="test")
         self.assertEqual(yaml.safe_load(text)["base-url"], f"https://{V['ntfy_private_hostname']}")
