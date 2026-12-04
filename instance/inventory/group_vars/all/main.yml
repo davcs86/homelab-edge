@@ -127,6 +127,7 @@ authelia_oidc_clients:
 backup_schedule: "*-*-* 00,12:00:00 UTC"
 reboot_schedule: "*-*-* 02:00:00 America/Los_Angeles"   # only when /var/run/reboot-required exists
 backup_local_retention_days: 7
+backup_remote_enabled: true   # push the archive to the backup host; false keeps the local copy and drill only
 backup_remote_user: edge-backup                         # account on the backup host, forced to rrsync
 backup_remote_path: headscale                           # relative to that account's rrsync root
 # Public recipients; the offline key decrypts, the on-host key exists only for restore verification.
@@ -136,6 +137,7 @@ backup_age_recipients:
 backup_host_known_hosts: "backup.ts.natanddavehouse.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN21srcsY4UllBLYaaR+VvAyqHJ4xH+yhzmRMZx8bhwa"
 
 # ---------- pgBackRest offsite repo ----------
+pgbackrest_repo_enabled: true   # the edge's pgBackRest repository for the database host
 pgbackrest_tls_port: 8432
 pgbackrest_stanza: main
 pgbackrest_repo_path: /var/lib/pgbackrest

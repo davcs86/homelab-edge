@@ -44,6 +44,8 @@ TEXT = render(V)
 CONFIG = yaml.safe_load(TEXT)
 ENDPOINTS = {e["name"]: e for e in CONFIG["endpoints"]}
 EXTERNAL = {e["name"]: e for e in CONFIG["external-endpoints"]}
+ON = yaml.safe_load(render({**V, "pgbackrest_repo_enabled": True}))
+OFF = yaml.safe_load(render({**V, "pgbackrest_repo_enabled": False}))
 
 
 class Gatus(unittest.TestCase):
@@ -216,13 +218,23 @@ class Gatus(unittest.TestCase):
                 self.assertIn(f"{tag}:{port}", accepted)
 
     def test_the_pgbackrest_heartbeat_waits_longer_than_a_daily_backup(self):
-        self.assertEqual(EXTERNAL["pgbackrest-backup"]["group"], "edge")
-        self.assertEqual(EXTERNAL["pgbackrest-backup"]["heartbeat"]["interval"], V["heartbeat_pgbackrest_interval"])
+        pgb = {e["name"]: e for e in ON["external-endpoints"]}["pgbackrest-backup"]
+        self.assertEqual(pgb["group"], "edge")
+        self.assertEqual(pgb["heartbeat"]["interval"], V["heartbeat_pgbackrest_interval"])
         self.assertGreater(int(V["heartbeat_pgbackrest_interval"].rstrip("h")), 24)
-        self.assertEqual(EXTERNAL["pgbackrest-backup"]["token"], "${HEARTBEAT_PGBACKREST_TOKEN}")
+        self.assertEqual(pgb["token"], "${HEARTBEAT_PGBACKREST_TOKEN}")
 
     def test_heartbeats_are_unchanged(self):
-        self.assertEqual(set(EXTERNAL), {"proxmox-heartbeat", "db-heartbeat", "nightly-backup", "pgbackrest-backup"})
+        self.assertEqual({e["name"] for e in ON["external-endpoints"]},
+                         {"proxmox-heartbeat", "db-heartbeat", "nightly-backup", "pgbackrest-backup"})
+
+    def test_the_pgbackrest_heartbeat_exists_only_with_the_repository(self):
+        self.assertNotIn("pgbackrest-backup", {e["name"] for e in OFF["external-endpoints"]})
+        self.assertIn("nightly-backup", {e["name"] for e in OFF["external-endpoints"]})  # the local backup still reports
+
+    def test_the_switches_are_booleans(self):
+        for name in ("backup_remote_enabled", "pgbackrest_repo_enabled"):
+            self.assertIsInstance(V[name], bool, name)  # the templates test truthiness: a string "false" would count as on
 
 
 if __name__ == "__main__":
