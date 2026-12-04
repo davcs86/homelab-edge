@@ -3,8 +3,8 @@ scripts/tenant_model.py refuses a tenant key equal to one. Names only, so the mo
 
 # init_secrets.CORE_GENERATED holds one generator per name (scripts/init-secrets-test.py keeps the two equal).
 CORE_GENERATED_KEYS = (
-    "ntfy_alerts_password_bcrypt", "ntfy_alerts_token", "gatus_heartbeat_pve_token", "gatus_heartbeat_backup_token",
-    "gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password",
+    "ntfy_alerts_password_bcrypt", "ntfy_alerts_token", "gatus_heartbeat_backup_token",
+    "db_role_admin_password", "db_role_superadmin_password",
     "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password", "authelia_session_secret",
     "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
     "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password", "authelia_oidc_jwks_key",
@@ -14,6 +14,8 @@ CORE_OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_cli
 OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_admin_password_bcrypt"]
 # A stored key under its old name still satisfies the new one until the SOPS split (stage 3 Task 5) renames it.
 LEGACY_KEYS = {"ntfy_admin_password_bcrypt": "ntfy_david_password_bcrypt"}
+# Generated only while `pgbackrest_repo_enabled` is true; reserved always. The home heartbeats' keys are the inventory's (edge_monitors).
+PGBACKREST_REPO_KEYS = ["gatus_heartbeat_pgbackrest_token"]
 PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
 # Values the owner adds with `sops set` (gate public keys, and the tenants' owner secrets); neither mode writes them,
 # fill-missing does not require them, and overwrite drops them (add them again).
@@ -29,6 +31,6 @@ def core_keys() -> dict[str, str]:
     """Each core key and the set it belongs to; a client secret's `_pbkdf2` half included."""
     sets = {"CORE_GENERATED": CORE_GENERATED_KEYS, "CORE_OIDC_CLIENT_KEYS": CORE_OIDC_CLIENT_KEYS + [f"{k}_pbkdf2" for k in CORE_OIDC_CLIENT_KEYS],
             "OPERATOR_KEYS": OPERATOR_KEYS, "PKI_KEYS": PKI_KEYS, "CORE_HAND_KEYS": CORE_HAND_KEYS, "DB_TLS_KEYS": DB_TLS_KEYS,
-            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS, "LDAPS_KEYS": LDAPS_KEYS,
+            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS, "PGBACKREST_REPO_KEYS": PGBACKREST_REPO_KEYS, "LDAPS_KEYS": LDAPS_KEYS,
             "LEGACY_KEYS": list(LEGACY_KEYS.values())}
     return {key: name for name, keys in sets.items() for key in keys}

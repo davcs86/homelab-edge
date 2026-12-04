@@ -55,9 +55,14 @@ def load_vars():
     for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    def walk(v, ctx):  # edge_monitors' strings are templated where Ansible reads them
+        if isinstance(v, str):
+            return env.from_string(v).render(**ctx)
+        return [walk(x, ctx) for x in v] if isinstance(v, list) else {k: walk(x, ctx) for k, x in v.items()} if isinstance(v, dict) else v
+
     resolved = dict(raw)
     for _ in range(10):  # values reference each other ("backup.{{ magicdns_base_domain }}")
-        nxt = {k: env.from_string(v).render(**resolved) if isinstance(v, str) else v for k, v in resolved.items()}
+        nxt = {k: walk(v, resolved) if k == "edge_monitors" or isinstance(v, str) else v for k, v in resolved.items()}
         if nxt == resolved:
             break
         resolved = nxt

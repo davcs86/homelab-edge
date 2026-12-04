@@ -83,7 +83,8 @@ edge_sites:
      ui_public: true, zone: public}
   - {name: xstockstrat-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
      ui_public: true, zone: public}
-# Polled probes the core does not own: the app's public and VM checks and the Proxmox host. Empty list: none rendered.
+# Probes and pushers the core does not own: the app's public and VM checks, the Proxmox host and the home heartbeats. Empty list: none rendered.
+# A heartbeat names its SOPS key and the env var Gatus reads it from; with none, no token is required.
 # client is the Gatus client block: public (the internet's resolver) or tailnet (MagicDNS, redirects not followed).
 edge_monitors:
   - name: mcp-oauth-metadata
@@ -154,6 +155,18 @@ edge_monitors:
     interval: 1m
     client: tailnet
     conditions: ["[CONNECTED] == true"]
+  - name: proxmox-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_pve_token
+    env: HEARTBEAT_PVE_TOKEN
+    interval: "{{ heartbeat_pve_interval }}"
+  - name: db-heartbeat
+    group: home
+    kind: heartbeat
+    key: gatus_heartbeat_db_token
+    env: HEARTBEAT_DB_TOKEN
+    interval: "{{ heartbeat_db_interval }}"
 # Gatus raises an alert when a pusher is silent for longer than its interval.
 heartbeat_pve_interval: 3m          # Proxmox pushes every 60 s
 heartbeat_backup_interval: 14h      # twice-daily backup + drill pushes on success

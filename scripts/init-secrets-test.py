@@ -32,11 +32,10 @@ isolate()  # in-process production code starts its children under the allow-list
 tenant_test_vars.require_example()
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
-OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_db_token
+OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_backup_token
     "desec_token": "desec-OLD", "healthchecks_ping_url": "https://hc.example.test/ping/OLD",
     "admin_console_password_hash": "$6$salt$hash", "ntfy_admin_password_bcrypt": "$2b$10$admin",
     "ntfy_alerts_password_bcrypt": "$2b$10$alerts", "ntfy_alerts_token": "tk_oldoldoldoldoldoldoldoldold",
-    "gatus_heartbeat_pve_token": "pve-OLD", "gatus_heartbeat_backup_token": "backup-OLD",
     **{k: PEM for k in init_secrets.PKI_KEYS},
 }
 OLD = {**OLD, "db_role_admin_password": "adm-OLD", "db_role_superadmin_password": "sup-OLD", "gatus_heartbeat_pgbackrest_token": "pgbr-OLD", "db_role_xstockstrat_production_password": "prod-OLD",
@@ -93,14 +92,14 @@ class FillMissing(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.read()
         self.assertEqual({k: v for k, v in got.items() if k in OLD}, OLD)
-        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_db_token", *APP_KEYS, *OK_GENERATED,
+        self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_backup_token", *APP_KEYS, *OK_GENERATED,
                                                *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS})
-        self.assertRegex(got["gatus_heartbeat_db_token"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertRegex(got["gatus_heartbeat_backup_token"], r"^[A-Za-z0-9_-]{43}$")
         self.assertRegex(got["ok_files_app_key_a"], r"^[A-Za-z0-9_-]{36}$")
         self.assertRegex(got["ok_internal_api_token"], r"^[A-Za-z0-9_-]{48}$")
         self.assertRegex(got["ok_vapid_private_key"], r"^[A-Za-z0-9_-]{43}$")
         self.assertTrue(set(OWNER_KEYS).isdisjoint(got))
-        self.assertIn("added gatus_heartbeat_db_token", r.stdout)
+        self.assertIn("added gatus_heartbeat_backup_token", r.stdout)
 
     def test_a_file_that_already_holds_the_owner_keys_keeps_them_including_the_nested_map(self):
         owner = {"ok_admin_login": "owner-OLD", "ok_files_senders": SENDERS}
@@ -111,7 +110,7 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in owner}, owner)
         self.assertEqual({k: got[k] for k in OLD}, OLD)
         added = r.stdout.split("added ", 1)[1].splitlines()[0].split(", ")
-        self.assertLessEqual({"gatus_heartbeat_db_token", *APP_KEYS, *OK_GENERATED}, set(added))
+        self.assertLessEqual({"gatus_heartbeat_backup_token", *APP_KEYS, *OK_GENERATED}, set(added))
         before = (self.tmp / self.file).read_bytes()
         self.assertEqual(self.fill().stdout.strip(), "nothing to add")
         self.assertEqual((self.tmp / self.file).read_bytes(), before)
@@ -119,7 +118,7 @@ class FillMissing(unittest.TestCase):
     def test_the_new_value_is_never_printed_or_left_in_plaintext(self):
         self.write(OLD)
         r = self.fill()
-        token = self.read()["gatus_heartbeat_db_token"]
+        token = self.read()["gatus_heartbeat_backup_token"]
         self.assertNotIn(token, r.stdout + r.stderr)
         self.assertNotIn(token, (self.tmp / self.file).read_text())
         self.assertEqual(sorted(p.name for p in (self.tmp / instance.secrets_dir(Path())).iterdir()), ["edge.sops.yaml"])
@@ -133,14 +132,13 @@ class FillMissing(unittest.TestCase):
         self.assertEqual((self.tmp / self.file).read_bytes(), before)
 
     def test_several_missing_credentials_are_all_generated_with_the_right_shape(self):
-        self.write({k: v for k, v in OLD.items() if k not in ("ntfy_alerts_token", "ntfy_alerts_password_bcrypt", "gatus_heartbeat_pve_token")})
+        self.write({k: v for k, v in OLD.items() if k not in ("ntfy_alerts_token", "ntfy_alerts_password_bcrypt")})
         r = self.fill()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.read()
         self.assertRegex(got["ntfy_alerts_token"], r"^tk_[a-z0-9]{29}$")
         self.assertTrue(got["ntfy_alerts_password_bcrypt"].startswith("$2b$10$"))
-        self.assertRegex(got["gatus_heartbeat_pve_token"], r"^[A-Za-z0-9_-]{43}$")
-        self.assertEqual(got["gatus_heartbeat_backup_token"], "backup-OLD")
+        self.assertRegex(got["gatus_heartbeat_backup_token"], r"^[A-Za-z0-9_-]{43}$")
 
     def test_refuses_when_an_operator_value_or_the_pki_is_missing_and_leaves_the_file_alone(self):
         for dropped in ("desec_token", "pgbackrest_tls_client_key"):
@@ -170,7 +168,7 @@ class FillMissing(unittest.TestCase):
         got = self.read()
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
-                         {"gatus_heartbeat_db_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
+                         {"gatus_heartbeat_backup_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
                           *APP_KEYS, *OK_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
         host = init_secrets.db_host()
         self.assertEqual(host, "db.ts.example.com")
@@ -251,14 +249,14 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual(self.step(co, "Generate and encrypt", **OPERATOR_ENV).returncode, 0)
             before = co.read("edge.sops.yaml")
             # Run from the checkout's root, as the runbooks write it: unset needs no creation rule.
-            co.sops("unset", str(co.secrets("edge.sops.yaml")), '["gatus_heartbeat_db_token"]')
-            self.assertNotIn("gatus_heartbeat_db_token", co.read("edge.sops.yaml"))
+            co.sops("unset", str(co.secrets("edge.sops.yaml")), '["gatus_heartbeat_backup_token"]')
+            self.assertNotIn("gatus_heartbeat_backup_token", co.read("edge.sops.yaml"))
             r = self.step(co, "Add the missing generated credentials")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("added gatus_heartbeat_db_token", r.stdout)
+            self.assertIn("added gatus_heartbeat_backup_token", r.stdout)
             after = co.read("edge.sops.yaml")
-            self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_db_token"},
-                             {k: v for k, v in before.items() if k != "gatus_heartbeat_db_token"})
+            self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_backup_token"},
+                             {k: v for k, v in before.items() if k != "gatus_heartbeat_backup_token"})
             self.assertEqual(co.recipients("edge.sops.yaml"), [co.recipient])
 
     def test_fill_missing_refuses_a_missing_file(self):
@@ -290,10 +288,22 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(OIDC_PAIR_KEYS) & (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS)), set())
         self.assertIn("**oidc_client_pairs()", src)
 
+    def test_a_heartbeat_token_is_generated_only_for_a_heartbeat_the_inventory_lists(self):
+        beat = {"name": "x-heartbeat", "group": "home", "kind": "heartbeat", "key": "gatus_heartbeat_x_token", "env": "X", "interval": "3m"}
+        probe = {"name": "x-probe", "group": "machines", "url": "tcp://x:1", "interval": "1m", "client": "tailnet", "conditions": []}
+        for monitors, expect in (([beat, probe], {"gatus_heartbeat_x_token"}), ([probe], set()), ([], set())):
+            got = init_secrets.key_sets(FIXTURE_MODEL, {**init_secrets.VARS, "edge_monitors": monitors, "pgbackrest_repo_enabled": False})["GENERATED"]
+            self.assertEqual({k for k in got if k.startswith("gatus_heartbeat_") and k != "gatus_heartbeat_backup_token"}, expect)
+
+    def test_the_pgbackrest_heartbeat_token_follows_the_repository_switch(self):
+        for enabled in (True, False):
+            got = init_secrets.key_sets(FIXTURE_MODEL, {**init_secrets.VARS, "edge_monitors": [], "pgbackrest_repo_enabled": enabled})["GENERATED"]
+            self.assertEqual("gatus_heartbeat_pgbackrest_token" in got, enabled)
+
     def test_the_core_keys_the_tenant_model_refuses_are_the_ones_init_secrets_owns(self):
         self.assertEqual(set(init_secrets.CORE_GENERATED), set(core_secret_keys.CORE_GENERATED_KEYS))
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
-                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS
+                                                       + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS + init_secrets.PGBACKREST_REPO_KEYS
                                                        + init_secrets.LDAPS_KEYS)
                 | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")} | set(core_secret_keys.LEGACY_KEYS.values()))
         self.assertEqual(set(core_secret_keys.core_keys()), core)
@@ -523,11 +533,11 @@ class TenantSecrets(unittest.TestCase):
         return {**OLD, **{k: "fake" for k in [*init_secrets.CORE_GENERATED, *core_pairs]}}
 
     def fill(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)):
             return fill_in_memory(held)
 
     def refused(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL)), \
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)), \
                 mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(held).encode()), \
                 mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
             init_secrets.fill_missing("unused.sops.yaml")
@@ -546,7 +556,7 @@ class TenantSecrets(unittest.TestCase):
                                              dklen=64), adapted_b64decode(m[2]))
         owner = {"ok_admin_login", "ok_files_senders"}
         self.assertTrue(owner.isdisjoint(written))
-        self.assertLessEqual(owner, set(init_secrets.key_sets(FIXTURE_MODEL)["HAND_KEYS"]))
+        self.assertLessEqual(owner, set(init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)["HAND_KEYS"]))
         old = {"ok_internal_api_token": "tok-OLD"}
         again = self.fill({**held, **old})
         self.assertEqual(again["ok_internal_api_token"], "tok-OLD")  # never replaced
@@ -586,7 +596,7 @@ class DirectorySecrets(unittest.TestCase):
 
     def test_fill_missing_adds_the_bind_password_and_the_ldaps_set(self):
         held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS]}}
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(_ldap_model())):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(_ldap_model(), init_secrets.VARS)):
             written = fill_in_memory(held)
         self.assertEqual(set(written) - set(held), {"ok_ldap_internal_api_token", "lldap_bind_password_ok_ldap", *init_secrets.LDAPS_KEYS})
         self.assertRegex(written["lldap_bind_password_ok_ldap"], r"^[A-Za-z0-9_-]{48}$")
