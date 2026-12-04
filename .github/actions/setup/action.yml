@@ -12,7 +12,6 @@ runs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: "3.13"
-        package-manager-cache: false
     - shell: bash
       run: cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt && scripts/install-collections.sh
     # A nested local action would resolve in the calling repository: the lines of .github/actions/instance are repeated.

@@ -16,7 +16,7 @@ itself or with the code, never with a literal value, and prints key names and co
                                            service that is not running or has restarted, then removes the project; exit 1
                                            naming the tenant
   check_instance.py callers [<dir>]        the caller workflows in <dir> (default: the instance's .github/workflows) all
-                                           name one platform commit and pass it as platform_ref; exit 1 naming the files
+                                           name one platform commit; exit 1 naming the files
                                            and the commits, 3 when the directory holds no caller"""
 import json
 import os
@@ -260,12 +260,9 @@ def caller_pins(directory):
     for name, repo, ref, given in calls:
         if repo and not re.fullmatch(r"[0-9a-f]{40}", ref):
             problems.append(f"{name}: pins {repo}@{ref}, which is not a full commit SHA")
-        passed = given.get("platform_ref")
-        if passed != ref:
-            problems.append(f"{name}: platform_ref is {passed!r}, not {ref}, the commit its uses: names")
-        named = given.get("platform_repository") or repo
-        if named != repo:
-            problems.append(f"{name}: platform_repository is {named!r}, not {repo or 'the caller itself (a local call)'}")
+        for gone in ("platform_ref", "platform_repository"):
+            if gone in given:
+                problems.append(f"{name}: {gone} is not an input of the called workflow; it runs at the commit its uses: names")
     pins = {}
     for name, repo, ref, _ in calls:
         pins.setdefault((repo or "this repository", ref), []).append(name)

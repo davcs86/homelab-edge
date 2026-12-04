@@ -24,7 +24,6 @@ jobs:
       actions: write
     uses: ./.github/workflows/edge-bump-tenants.yml
     with:
-      platform_ref: ${{ github.sha }}
       instance_path: instance
       tenant: ${{ inputs.tenant }}
       digests: ${{ inputs.digests }}

@@ -6,14 +6,6 @@ name: edge-bump-tenants
 on:
   workflow_call:
     inputs:
-      platform_ref:
-        description: The platform commit to check out; the commit the caller pins this workflow at
-        type: string
-        required: true
-      platform_repository:
-        description: The platform's repository; empty means the caller's own
-        type: string
-        default: ""
       instance_path:
         description: The instance directory inside the caller's repository
         type: string
@@ -48,15 +40,14 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          repository: ${{ inputs.platform_repository || github.repository }}
-          ref: ${{ inputs.platform_ref }}
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/instance
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-          package-manager-cache: false
       - run: pip install -r requirements.txt
         shell: bash
       - name: List the tenants to bump
@@ -117,8 +108,8 @@ jobs:
           persist-credentials: false   # bump-tenant.sh puts GH_TOKEN in the push URL only
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          repository: ${{ inputs.platform_repository || github.repository }}
-          ref: ${{ inputs.platform_ref }}
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/instance

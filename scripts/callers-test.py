@@ -27,7 +27,7 @@ OWN = {"ci.yml", "app-host.yml", "db-host.yml"}  # the platform's own workflows:
 CALLED = sorted(p.name for p in WF.glob("edge-*.yml"))
 CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED)
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-PLATFORM = {"repository": "${{ inputs.platform_repository || github.repository }}", "ref": "${{ inputs.platform_ref }}",
+PLATFORM = {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}",
             "path": "platform", "persist-credentials": False}
 CONFIRM = "The confirmation is the edge host's name"
 SHA_A, SHA_B = "a" * 40, "b" * 40
@@ -46,9 +46,8 @@ def reads_a_secret(name):
     return re.search(r"\bsecrets(\[|\.(?!GITHUB_TOKEN\b))", (WF / name).read_text()) is not None
 
 
-def caller_text(uses, ref, repository=None):
-    given = {"platform_ref": ref, **({"platform_repository": repository} if repository else {})}
-    return yaml.safe_dump({"name": "x", "on": {"workflow_dispatch": None}, "jobs": {"x": {"uses": uses, "with": given}}})
+def caller_text(uses, given=None):
+    return yaml.safe_dump({"name": "x", "on": {"workflow_dispatch": None}, "jobs": {"x": {"uses": uses, "with": given or {}}}})
 
 
 def run_callers(directory):
@@ -135,27 +134,26 @@ class Callers(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, f"{len(CALLERS) + 1} caller(s) at this repository@${{{{ github.sha }}}}\n"), r.stderr)
         for name in CALLERS:
             (job,) = workflow(name)["jobs"].values()
-            self.assertEqual(job["with"]["platform_ref"], "${{ github.sha }}", name)
+            self.assertNotIn("platform_ref", job["with"], name)
             self.assertNotIn("platform_repository", job["with"], name)
             self.assertEqual(job["with"]["instance_path"], instance.DEFAULT, name)
 
-    def test_reusable_workflows_take_platform_ref(self):
+    def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
         self.assertEqual(CALLED, [f"edge-{n}" for n in CALLERS])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
                 self.assertEqual(set(doc[True]), {"workflow_call"})
                 inputs = doc[True]["workflow_call"]["inputs"]
-                self.assertEqual(inputs["platform_ref"], {"description": inputs["platform_ref"]["description"], "type": "string", "required": True})
-                self.assertEqual((inputs["platform_repository"]["type"], inputs["platform_repository"]["default"]), ("string", ""))
+                self.assertFalse({"platform_ref", "platform_repository"} & set(inputs))
                 self.assertEqual((inputs["instance_path"]["type"], inputs["instance_path"]["default"]), ("string", "."))
                 self.assertNotIn("secrets", doc[True]["workflow_call"])
                 text = (WF / name).read_text()
-                for banned in ("github.workflow_sha", "github.workflow_ref", "github.action_ref", "GITHUB_WORKSPACE", "github.workspace"):
+                for banned in ("inputs.platform_ref", "inputs.platform_repository", "github.workflow_sha", "github.workflow_ref", "github.action_ref", "GITHUB_WORKSPACE", "github.workspace"):
                     self.assertNotIn(banned, text)
 
     def test_two_trees_are_checked_out(self):
-        """Every job: the caller's tree at the root, the platform at platform/ at platform_ref, run steps starting there."""
+        """Every job: the caller's tree at the root, the platform at platform/ at the commit the workflow file is at, run steps starting there."""
         for name in CALLED:
             for job_name, job in workflow(name)["jobs"].items():
                 with self.subTest(called=name, job=job_name):
@@ -352,27 +350,23 @@ class Pins(unittest.TestCase):
 
     def test_the_rule(self):
         remote = "o/platform/.github/workflows/edge-{}.yml@{}"
-        good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A), SHA_A, "o/platform"),
-                "verify.yml": caller_text(remote.format("verify", SHA_A), SHA_A, "o/platform")}
+        good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A)),
+                "verify.yml": caller_text(remote.format("verify", SHA_A))}
         self.assertEqual(self.problems(good), (0, f"2 caller(s) at o/platform@{SHA_A}"))
         self.assertEqual(self.problems({"other.yml": yaml.safe_dump({"on": "push", "jobs": {"a": {"steps": []}}})}),
                          (3, "no caller workflows in this instance"))
         cases = {
-            "two commits": ({**good, "verify.yml": caller_text(remote.format("verify", SHA_B), SHA_B, "o/platform")},
+            "two commits": ({**good, "verify.yml": caller_text(remote.format("verify", SHA_B))},
                             [f"o/platform@{SHA_A} (deploy.yml)", f"o/platform@{SHA_B} (verify.yml)", "more than one platform commit"]),
-            "platform_ref differs from the pin": ({**good, "verify.yml": caller_text(remote.format("verify", SHA_A), SHA_B, "o/platform")},
-                                                  [f"verify.yml: platform_ref is '{SHA_B}', not {SHA_A}"]),
-            "platform_ref missing": ({"deploy.yml": yaml.safe_dump({"jobs": {"x": {"uses": remote.format("deploy", SHA_A)}}})},
-                                     [f"deploy.yml: platform_ref is None, not {SHA_A}"]),
-            "a branch": ({"deploy.yml": caller_text(remote.format("deploy", "main"), "main", "o/platform")}, ["o/platform@main, which is not a full commit SHA"]),
-            "a tag": ({"deploy.yml": caller_text(remote.format("deploy", "v1"), "v1", "o/platform")}, ["o/platform@v1, which is not a full commit SHA"]),
-            "a short SHA": ({"deploy.yml": caller_text(remote.format("deploy", "a" * 7), "a" * 7, "o/platform")}, ["not a full commit SHA"]),
-            "another repository checked out": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), SHA_A, "o/fork")},
-                                               ["deploy.yml: platform_repository is 'o/fork', not o/platform"]),
-            "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/edge-verify.yml@{SHA_A}", SHA_A, "p/platform")},
+            "a stale platform_ref input": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), {"platform_ref": SHA_A})},
+                                           ["deploy.yml: platform_ref is not an input of the called workflow"]),
+            "a branch": ({"deploy.yml": caller_text(remote.format("deploy", "main"))}, ["o/platform@main, which is not a full commit SHA"]),
+            "a tag": ({"deploy.yml": caller_text(remote.format("deploy", "v1"))}, ["o/platform@v1, which is not a full commit SHA"]),
+            "a short SHA": ({"deploy.yml": caller_text(remote.format("deploy", "a" * 7))}, ["not a full commit SHA"]),
+            "a stale platform_repository input": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), {"platform_repository": "o/fork"})},
+                                                  ["deploy.yml: platform_repository is not an input of the called workflow"]),
+            "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/edge-verify.yml@{SHA_A}")},
                                  ["more than one platform commit", "p/platform@"]),
-            "a local call that pins a commit": ({"deploy.yml": caller_text("./.github/workflows/edge-deploy.yml", SHA_A)},
-                                                [f"deploy.yml: platform_ref is '{SHA_A}', not ${{{{ github.sha }}}}"]),
         }
         for label, (files, wants) in cases.items():
             with self.subTest(case=label):
@@ -389,15 +383,15 @@ class Pins(unittest.TestCase):
             shutil.copytree(instance.instance_dir(), copy)
             workflows = copy / ".github/workflows"
             workflows.mkdir(parents=True)
-            (workflows / "deploy.yml").write_text(caller_text(remote.format("deploy", SHA_A), SHA_A, "o/platform"))
-            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_B), SHA_B, "o/platform"))
+            (workflows / "deploy.yml").write_text(caller_text(remote.format("deploy", SHA_A)))
+            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_B)))
             r = subprocess.run([str(ROOT / "scripts/check-instance.sh"), str(copy)], cwd=ROOT, env=child_env(), capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 1, r.stdout[-2000:])
-            self.assertIn("FAIL: callers: every workflow that calls the platform names one commit and passes it as platform_ref", r.stdout)
+            self.assertIn("FAIL: callers: every workflow that calls the platform names one commit", r.stdout)
             self.assertIn(f"o/platform@{SHA_A} (deploy.yml); o/platform@{SHA_B} (verify.yml)", r.stdout)
-            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_A), SHA_A, "o/platform"))
+            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_A)))
             r = subprocess.run([str(ROOT / "scripts/check-instance.sh"), str(copy)], cwd=ROOT, env=child_env(), capture_output=True, text=True, check=False)
-            self.assertIn("PASS: callers: every workflow that calls the platform names one commit and passes it as platform_ref "
+            self.assertIn("PASS: callers: every workflow that calls the platform names one commit "
                           f"(2 caller(s) at o/platform@{SHA_A})", r.stdout)
 
 

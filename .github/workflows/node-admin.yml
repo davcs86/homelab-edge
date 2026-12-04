@@ -37,7 +37,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/edge-node-admin.yml
     with:
-      platform_ref: ${{ github.sha }}
       instance_path: instance
       environment: production
       state_token_required: true

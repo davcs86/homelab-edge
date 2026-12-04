@@ -25,8 +25,8 @@ NAMES = ("deploy", "verify", "init-secrets", "node-admin", "bump-tenants")
 STATE = ("deploy", "init-secrets", "node-admin")  # the ones that commit state
 
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-PLATFORM_CHECKOUT = {"uses": CHECKOUT, "with": {"repository": "${{ inputs.platform_repository || github.repository }}",
-                                                 "ref": "${{ inputs.platform_ref }}", "path": "platform", "persist-credentials": False}}
+PLATFORM_CHECKOUT = {"uses": CHECKOUT, "with": {"repository": "${{ job.workflow_repository || github.repository }}",
+                                                 "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}", "path": "platform", "persist-credentials": False}}
 PREFLIGHT = "The state token is set"
 GUARD = "The platform's tree is unchanged"
 WHERE = "Where this workflow file lives (informational; nothing reads it)"
@@ -97,13 +97,6 @@ def platform_actions(job, new):
             s["uses"] = "./platform" + s["uses"][1:]
 
 
-def no_shared_cache(job, new):
-    """A job that runs a caller-chosen platform ref must not write a cache the default branch reads."""
-    for s in job["steps"]:
-        if str(s.get("uses", "")).startswith("actions/setup-python@"):
-            s["with"]["package-manager-cache"] = False
-
-
 def environment_by_input(job, new):
     """The environment is the caller's to name; the callers here pass the one the old job named (checked in the test)."""
     job["environment"] = "${{ inputs.environment }}"
@@ -164,7 +157,7 @@ DELTAS = {
     "node-admin": {"run": STATE_JOB},
     "verify": {"external": [two_trees, where_the_workflow_lives],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
-    "bump-tenants": {"matrix": [two_trees, platform_actions, no_shared_cache],
+    "bump-tenants": {"matrix": [two_trees, platform_actions],
                      "bump": [two_trees, platform_actions, gh_names_the_caller, guard]},
 }
 # Jobs the old workflow did not have.
@@ -178,7 +171,7 @@ CHANGED_INPUTS = {"deploy": {"mode": (
     {"options": ["tailnet", "provision", "bootstrap"]}, {"options": ["tailnet", "plan", "provision", "bootstrap"]},
     "the plan mode is one more option, and one more sentence of the description")}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
-COMMON = {"platform_ref", "platform_repository", "instance_path", "environment", "state_token_required"}
+COMMON = {"instance_path", "environment", "state_token_required"}
 
 
 class Equivalence(unittest.TestCase):

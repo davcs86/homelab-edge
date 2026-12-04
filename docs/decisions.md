@@ -163,14 +163,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants` and `edge-check-instance` hold every step and
   take `workflow_call` only; the workflows of the old names are callers: triggers, the dispatch form, `concurrency`,
   `run-name`, `permissions` and one `uses:` (`scripts/callers-test.py`). Each called job checks out two trees, the
-  caller's at the workspace root and the platform at `platform/` at the input `platform_ref`, starts every run step in
-  `platform/`, and reads the instance through `EDGE_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
+  caller's at the workspace root and the platform at `platform/` at the commit of the workflow file itself (`job.workflow_repository`,
+  `job.workflow_sha`), starts every run step in `platform/`, and reads the instance through `EDGE_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
   `./platform/.github/actions/…`, because a local `uses:` resolves from the workspace root, which is the caller's tree.
   State is committed with `git -C "$EDGE_INSTANCE_DIR"`, and a last step fails the run if anything was written into the
-  platform's tree. `platform_ref` exists because a called workflow cannot learn its own commit from a context it may rely
-  on: the caller passes the commit its `uses:` names, and `scripts/check-instance.sh` fails an instance whose callers name
-  more than one commit, a branch or a tag, or pass a different `platform_ref` (here the call is local, so the commit is
-  `github.sha`). `scripts/workflow-equivalence-test.py` holds each called job equal to the old job at `2a34c39` plus a
+  platform's tree. There is no `platform_ref` input: a ref that a dispatcher or caller can choose is what CodeQL's cache-poisoning queries flag
+  when it feeds a checkout whose code is then run. The platform is checked out at the commit the caller's `uses:` names, read
+  from the `job` context (an empty value makes the checkout fail, never fall back to a branch), and `scripts/check-instance.sh`
+  fails an instance whose callers name more than one commit, a branch or a tag, or still pass `platform_ref`. `scripts/workflow-equivalence-test.py` holds each called job equal to the old job at `2a34c39` plus a
   list of differences, each with its reason; it reads the old files from git, so CI's `lint` job fetches full history,
   and in a clone without that commit it fails naming it. Decided with it:
   - **The state token is the `production` environment secret `PUSH_TOKEN`, read by a fixed name.** The caller passes
@@ -189,7 +189,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     held in an input (`secrets[inputs.x]`), is no longer assumed: the fixed name `PUSH_TOKEN` replaced it. A2, the `production` environment's
     branch rule and required reviewer apply to a called job that names the environment through an input. A3, an empty
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
-    before any setup step.
+    before any setup step. A5, `job.workflow_sha` holds the commit of the called workflow file in a reusable workflow; GitHub's contexts page
+    names it for this use, and an empty value fails the checkout, so a wrong value cannot run silently.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's

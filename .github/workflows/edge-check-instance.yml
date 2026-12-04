@@ -6,14 +6,6 @@ name: edge-check-instance
 on:
   workflow_call:
     inputs:
-      platform_ref:
-        description: The platform commit to check out; the commit the caller pins this workflow at
-        type: string
-        required: true
-      platform_repository:
-        description: The platform's repository; empty means the caller's own
-        type: string
-        default: ""
       instance_path:
         description: The instance directory inside the caller's repository
         type: string
@@ -38,8 +30,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          repository: ${{ inputs.platform_repository || github.repository }}
-          ref: ${{ inputs.platform_ref }}
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
           path: platform
           persist-credentials: false
       - uses: ./platform/.github/actions/setup

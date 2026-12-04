@@ -95,9 +95,9 @@ rules "the backup host's SSH key is pinned for its tailnet name" edge-backup-tes
 rules "plan mode: site.yml and the instance's files are check-safe" check-mode-test.py Classification.test_site_is_check_safe
 python3 scripts/check_instance.py callers >"$work/out" 2>&1; callers_rc=$?
 case "$callers_rc" in
-  0) ok "callers: every workflow that calls the platform names one commit and passes it as platform_ref ($(tail -1 "$work/out"))" ;;
+  0) ok "callers: every workflow that calls the platform names one commit ($(tail -1 "$work/out"))" ;;
   3) skipped "callers" "$(tail -1 "$work/out")" 0 ;;
-  *) bad "callers: every workflow that calls the platform names one commit and passes it as platform_ref"; sed 's/^/  /' "$work/out" | tail -40 ;;
+  *) bad "callers: every workflow that calls the platform names one commit"; sed 's/^/  /' "$work/out" | tail -40 ;;
 esac
 
 if docker_ok; then

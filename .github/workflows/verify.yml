@@ -17,7 +17,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/edge-verify.yml
     with:
-      platform_ref: ${{ github.sha }}
       instance_path: instance
       environment: production
     secrets: inherit
