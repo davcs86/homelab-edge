@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import unittest
+from urllib.parse import urlsplit
 from pathlib import Path
 
 import jinja2
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def load_vars():
     raw = {}
-    for f in (*instance.edge_vars_files(), ROOT / "examples/instance/home-on.yml"):
+    for f in instance.edge_vars_files():
         raw.update(yaml.safe_load(f.read_text()) or {})
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
 
@@ -58,6 +59,16 @@ NO_MONITORS = yaml.safe_load(render({**V, "edge_monitors": []}))
 
 
 class Gatus(unittest.TestCase):
+    @unittest.skipIf(tenant_test_vars.HOME, "the trimmed example only: the home variant probes its peers")
+    def test_no_endpoint_targets_a_home_peer(self):
+        links = {link["address"] for link in V["edge_tenant_model"]["links"]}
+        hosts = {urlsplit(e["url"]).hostname for e in OFF["endpoints"]}
+        stray = {h for h in hosts if h not in links and not h.endswith((f".{V['domain']}", V["headscale_hostname"]))}
+        self.assertEqual(stray, set())
+        self.assertFalse([h for h in hosts if h.endswith("." + V["magicdns_base_domain"])])
+        self.assertEqual({e["group"] for e in OFF["external-endpoints"]}, {"edge"})
+        self.assertEqual({e["name"] for e in OFF["external-endpoints"]}, {"nightly-backup"})
+
     def test_each_tenant_probe_renders_in_full(self):
         pz, vz, smtp = V["public_zone"], V["private_zone"], V["edge_tenant_model"]["links"][0]["address"]
         public = {"group": "public", "interval": "1m", "client": {"dns-resolver": "tcp://1.1.1.1:53", "timeout": "10s"},
@@ -82,6 +93,7 @@ class Gatus(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(ENDPOINTS[name], {"name": name, **endpoint})
 
+    @tenant_test_vars.home_only
     def test_no_monitors_renders_no_app_or_home_probe(self):
         moved = {m["name"] for m in V["edge_monitors"] if m.get("kind", "probe") == "probe"}
         self.assertEqual(len(moved), 11)
@@ -90,12 +102,14 @@ class Gatus(unittest.TestCase):
         self.assertLessEqual({"headscale", "authelia-public", "lldap-private", "public-default-404"}, names)
         self.assertEqual({e["name"] for e in CONFIG["endpoints"]}, names | moved)
 
+    @tenant_test_vars.home_only
     def test_a_home_heartbeat_renders_from_its_entry_and_none_without_one(self):
         self.assertEqual({m["name"] for m in V["edge_monitors"] if m.get("kind") == "heartbeat"}, {"proxmox-heartbeat", "db-heartbeat"})
         self.assertEqual(EXTERNAL["proxmox-heartbeat"]["token"], "${HEARTBEAT_PVE_TOKEN}")
         self.assertEqual(EXTERNAL["db-heartbeat"]["token"], "${HEARTBEAT_DB_TOKEN}")
         self.assertEqual(EXTERNAL["proxmox-heartbeat"]["heartbeat"], {"interval": V["heartbeat_pve_interval"]})
-        self.assertEqual({e["name"] for e in NO_MONITORS["external-endpoints"]}, {"nightly-backup"})
+        self.assertEqual({e["name"] for e in NO_MONITORS["external-endpoints"]},
+                         {"nightly-backup"} | ({"pgbackrest-backup"} if V["pgbackrest_repo_enabled"] else set()))
 
     def test_a_tenant_probe_is_expanded_in_full_with_no_anchor_across_the_loop(self):
         empty = render({**V, "edge_tenant_model": {**V["edge_tenant_model"], "probes": []}})
@@ -105,12 +119,14 @@ class Gatus(unittest.TestCase):
         keys = [f"{e['group']}_{e['name']}" for e in CONFIG["endpoints"] + CONFIG["external-endpoints"]]
         self.assertEqual(len(keys), len(set(keys)), keys)
 
+    @tenant_test_vars.home_only
     def test_app_probes_follow_the_workload_tags_and_no_app_names_remain(self):
         for name in ("xstockstrat-ui-vm", "xstockstrat-agent-vm", "xstockstrat-staging-ui-vm", "xstockstrat-staging-agent-vm"):
             self.assertIn(name, ENDPOINTS)
             self.assertEqual(ENDPOINTS[name]["group"], "machines")
         self.assertFalse([n for n in {*ENDPOINTS, *EXTERNAL} if n.startswith("app-")])
 
+    @tenant_test_vars.home_only
     def test_prod_and_staging_probe_their_own_node_on_the_same_ports(self):
         d = V["magicdns_base_domain"]
         self.assertEqual(ENDPOINTS["xstockstrat-ui-vm"]["url"], f"http://app.{d}:3000/trader/api/health")
@@ -118,22 +134,26 @@ class Gatus(unittest.TestCase):
         self.assertTrue(ENDPOINTS["xstockstrat-agent-vm"]["url"].startswith(f"http://app.{d}:9000/"))
         self.assertTrue(ENDPOINTS["xstockstrat-staging-agent-vm"]["url"].startswith(f"http://app-staging.{d}:9000/"))
 
+    @tenant_test_vars.home_only
     def test_staging_is_probed_over_the_tailnet_resolver_like_prod(self):
         for name in ("xstockstrat-ui-vm", "xstockstrat-staging-ui-vm", "xstockstrat-agent-vm", "xstockstrat-staging-agent-vm"):
             self.assertEqual(ENDPOINTS[name]["client"]["dns-resolver"], "udp://100.100.100.100:53", name)
 
+    @tenant_test_vars.home_only
     def test_ui_probes_require_the_health_json_and_never_follow_a_login_redirect(self):
         for name in ("xstockstrat-ui-vm", "xstockstrat-staging-ui-vm"):
             self.assertIs(ENDPOINTS[name]["client"].get("ignore-redirect"), True, name)
             self.assertIn("[STATUS] == 200", ENDPOINTS[name]["conditions"], name)
             self.assertIn("[BODY].status == ok", ENDPOINTS[name]["conditions"], name)
 
+    @tenant_test_vars.home_only
     def test_agent_probes_pin_each_environments_public_resource_url(self):
         self.assertIn(f"[BODY].resource == https://{V['public_app_hostname']}/agent",
                       ENDPOINTS["xstockstrat-agent-vm"]["conditions"])
         self.assertIn(f"[BODY].resource == https://{V['staging_public_hostname']}/agent",
                       ENDPOINTS["xstockstrat-staging-agent-vm"]["conditions"])
 
+    @tenant_test_vars.home_only
     def test_staging_public_route_is_probed_from_the_internet_resolver(self):
         base = f"https://{V['staging_public_hostname']}"
         for name in ("staging-mcp-oauth-metadata", "staging-mcp-requires-auth"):
@@ -143,6 +163,7 @@ class Gatus(unittest.TestCase):
         self.assertIn(f"[BODY].resource == {base}/agent", ENDPOINTS["staging-mcp-oauth-metadata"]["conditions"])
         self.assertIn("[STATUS] == 401", ENDPOINTS["staging-mcp-requires-auth"]["conditions"])
 
+    @tenant_test_vars.home_only
     def test_each_app_ui_is_probed_publicly_for_its_health_body(self):
         for name, host in (("xstockstrat-ui-public", V["public_app_hostname"]),
                            ("xstockstrat-staging-ui-public", V["staging_public_hostname"])):
@@ -171,6 +192,7 @@ class Gatus(unittest.TestCase):
                 on_ts.add(name)
         self.assertEqual(on_ts, self.LEGACY_TS_PROBES)
 
+    @tenant_test_vars.home_only
     def test_probes_aimed_at_a_machine_are_marked_by_group_and_suffix(self):
         machines = {v for k, v in V.items() if k.endswith("_tailnet_host")}
         direct = {n for n, e in ENDPOINTS.items() if e["url"].split("//", 1)[1].split("/")[0].split(":")[0] in machines}
@@ -221,10 +243,12 @@ class Gatus(unittest.TestCase):
         self.assertEqual((e["group"], e["url"]), ("public", f"https://unknown.{V['public_zone']}/"))
         self.assertEqual(e["conditions"], ["[STATUS] == 404"])
 
+    @tenant_test_vars.home_only
     def test_production_is_probed_on_its_public_zone_name(self):
         for name in ("xstockstrat-ui-public", "mcp-oauth-metadata", "mcp-requires-auth"):
             self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://{V['public_app_hostname']}/"), name)
 
+    @tenant_test_vars.home_only
     def test_staging_is_probed_once_per_check_on_its_public_zone_name(self):
         for name in ("xstockstrat-staging-ui-public", "staging-mcp-oauth-metadata", "staging-mcp-requires-auth"):
             self.assertTrue(ENDPOINTS[name]["url"].startswith(f"https://{V['staging_public_hostname']}/"), name)
@@ -233,6 +257,7 @@ class Gatus(unittest.TestCase):
         for name, e in ENDPOINTS.items():
             self.assertEqual(e["alerts"], [{"type": "ntfy"}], name)
 
+    @tenant_test_vars.home_only
     def test_probed_ports_are_ones_the_edge_may_reach_on_both_tags(self):
         policy = json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/hujson2json.py"), str(instance.policy_file())],
                                            capture_output=True, text=True, check=True, env=child_env()).stdout)
@@ -248,6 +273,7 @@ class Gatus(unittest.TestCase):
         self.assertGreater(int(V["heartbeat_pgbackrest_interval"].rstrip("h")), 24)
         self.assertEqual(pgb["token"], "${HEARTBEAT_PGBACKREST_TOKEN}")
 
+    @tenant_test_vars.home_only
     def test_heartbeats_are_unchanged(self):
         self.assertEqual({e["name"] for e in ON["external-endpoints"]},
                          {"proxmox-heartbeat", "db-heartbeat", "nightly-backup", "pgbackrest-backup"})

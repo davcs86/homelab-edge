@@ -56,18 +56,20 @@ class PortalZones(unittest.TestCase):
         self.assertEqual(V["authelia_public_hostname"], f"auth.public.{d}")
         self.assertEqual(V["status_private_hostname"], f"status.private.{d}")
         self.assertEqual(V["ntfy_private_hostname"], f"ntfy.private.{d}")
-        self.assertEqual(V["staging_public_hostname"], f"app-staging.public.{d}")
         self.assertEqual(V["public_app_hostname"], f"app.public.{d}")
 
+    @tenant_test_vars.home_only
     def test_staging_lives_under_the_public_zone_with_one_view_for_everyone(self):
         sites = {s["name"]: s for s in resolved_sites()}
         app = sites["app-staging-portal"]
+        self.assertEqual(V["staging_public_hostname"], f"app-staging.public.{V['domain']}")
         self.assertEqual((app["kind"], app["zone"], app["hostname"]), ("app", "public", V["staging_public_hostname"]))
         self.assertIs(app["ui_public"], True)
         # No exemption for the staging VM and no tailnet bypass: the template drops the bypass for every zone entry.
         self.assertNotIn("isolate_staging_vm", app)
         self.assertEqual([s["name"] for s in V["edge_sites"] if s.get("zone")], ["app-portal", "app-staging-portal"])
 
+    @tenant_test_vars.home_only
     def test_production_mimics_staging_under_the_public_zone(self):
         sites = {s["name"]: s for s in resolved_sites()}
         prod, staging = sites["app-portal"], sites["app-staging-portal"]
@@ -91,6 +93,7 @@ class PortalZones(unittest.TestCase):
         template = (ROOT / "roles/stack/templates/Caddyfile.j2").read_text()
         self.assertNotIn("site.zone is not defined", template)
 
+    @tenant_test_vars.home_only
     def test_app_sites_are_apps_and_nothing_redirects(self):
         self.assertEqual({s["kind"] for s in V["edge_sites"]}, {"app"})
         self.assertNotIn("redirect", (ROOT / "roles/stack/templates/Caddyfile.j2").read_text().replace("Referer and redirects", ""))
@@ -243,7 +246,7 @@ class ZoneRules(unittest.TestCase):
 
     def test_no_machine_lives_under_a_portal_zone(self):
         machines = {k: v for k, v in V.items() if k.endswith("_tailnet_host")}
-        self.assertTrue(machines)
+        self.assertTrue(machines or not tenant_test_vars.HOME)  # the trimmed example names no home machine
         for name, value in machines.items():
             self.assertTrue(under(value, V["magicdns_base_domain"]), name)
         hosts = instance.inventory_file().read_text()

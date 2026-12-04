@@ -192,6 +192,7 @@ class Portal(unittest.TestCase):
 
 
 class Clients(unittest.TestCase):
+    @tenant_test_vars.home_only
     def test_clients_match_the_spec_table(self):
         app, staging, zone = V["public_app_hostname"], V["staging_public_hostname"], V["public_zone"]
         hooks = f"ok-mcp.{zone}"
@@ -227,7 +228,7 @@ class Clients(unittest.TestCase):
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", "app", "app-staging", "ok", "ok-mcp"])
+        self.assertEqual(groups, ["sso_people", *(["app", "app-staging"] if tenant_test_vars.HOME else []), "ok", "ok-mcp"])
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
@@ -772,8 +773,10 @@ class TenantModel(unittest.TestCase):
 
     def test_fixture_client_and_group_are_rendered(self):
         origin = f"https://ok.{V['public_zone']}"
-        self.assertEqual(CLIENTS["ok"], {**CLIENTS["app-web"], "client_id": "ok", "authorization_policy": "ok",
+        self.assertEqual(CLIENTS["ok"], {"client_id": "ok", "authorization_policy": "ok", "consent_mode": "explicit", "require_pkce": True,
+                                         "pkce_challenge_method": "S256", "public": False,
                                          "client_secret": fake_secrets()["authelia_client_secret_ok_pbkdf2"],
+                                         "token_endpoint_auth_method": "client_secret_basic", "grant_types": ["authorization_code"],
                                          "redirect_uris": [f"{origin}/auth/callback"],
                                          "scopes": ["openid", "profile", "email", "groups"], "claims_policy": "web_groups"})
         self.assertEqual(OIDC["lifespans"]["custom"], {"ok-mcp-claude": {"access_token": "5m", "refresh_token": "720h"}})

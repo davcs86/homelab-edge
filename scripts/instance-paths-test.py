@@ -49,7 +49,7 @@ FORBIDDEN = {
 # Markdown is prose; only its commands are checked: fenced code blocks, and inline code that starts with a command.
 COMMAND = re.compile(r"^(?:sops|git|python3?|ansible(?:-playbook)?|scripts/|cd|test|awk|grep|cat)\b")
 HISTORY = ("docs/superpowers/", "context-scrubber-findings.md", "docs/context-constitution-findings.md")
-INSTANCES = (instance.DEFAULT, "examples/instance")  # the owner's and the example the platform's tests run on
+INSTANCES = (instance.DEFAULT, "examples/instance", "examples/instance-home")  # the owner's and the examples the platform's tests run on
 RESOLVERS = {"scripts/instance.py", "scripts/instance.sh", "playbooks/group_vars/all/instance.yml", "ansible.cfg",
              "scripts/instance-paths-test.py",
              # They scan an exported tree, not the resolved instance, and exempt the example's layout by name.
@@ -645,7 +645,8 @@ class ChildEnvironment(unittest.TestCase):
 _GROUPS = yaml.safe_load(instance.inventory_file().read_text())["all"]["children"]
 UNREACHABLE = {"all": {"vars": {"ansible_host": "127.0.0.1", "ansible_port": 1}, "children": {
     group: {"hosts": {h: None for h in body["hosts"]}} for group, body in _GROUPS.items()}}}
-STAGING_APP = next(h for h in _GROUPS["apps"]["hosts"] if h.endswith("-staging"))  # as app-host.yml limits a run
+STAGING_APP = next((h for h in _GROUPS.get("apps", {}).get("hosts", {}) if h.endswith("-staging")), None)  # as app-host.yml limits a run
+LIMIT_HOST = STAGING_APP or next(iter(_GROUPS["edge"]["hosts"]))  # the trimmed example has no app host
 WARNING = "[WARNING]"
 
 
@@ -689,16 +690,17 @@ class Plays(unittest.TestCase):
 
     def test_the_refusal_holds_under_limit_and_tags(self):
         half = clean_env(EDGE_INSTANCE_DIR=str(self.other))
-        cases = (("app.yml", "--limit", STAGING_APP),  # as .github/workflows/app-host.yml runs it
-                 ("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
-                 ("site.yml", "--tags", "base"), ("db.yml", "--limit", "db", "--tags", "nothing-matches"))
+        cases = (("app.yml", "--limit", LIMIT_HOST),  # as .github/workflows/app-host.yml runs it
+                 *((("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
+                    ("db.yml", "--limit", "db", "--tags", "nothing-matches")) if "apps" in _GROUPS else ()),
+                 ("site.yml", "--tags", "base"))
         for name, *args in cases:
             with self.subTest(name=name, args=args):
                 rc, out = self.run_in_checkout(name, half, *args)
                 self.assert_refused(out, rc)
 
     def test_the_check_has_hosts_under_any_limit_and_tags(self):
-        for name, *args in (("app.yml", "--limit", STAGING_APP), ("provision.yml",), ("site.yml", "--tags", "base")):
+        for name, *args in (("app.yml", "--limit", LIMIT_HOST), ("provision.yml",), ("site.yml", "--tags", "base")):
             with self.subTest(name=name, args=args):
                 rc, out = self.run_in_checkout(name, clean_env(), *args, "--list-hosts", "--list-tasks")
                 self.assertEqual(rc, 0, out)
@@ -738,7 +740,7 @@ class Plays(unittest.TestCase):
         resolved = {"EDGE_INSTANCE_DIR": str(self.other), "ANSIBLE_INVENTORY": str(instance.inventory_file(self.other))}
         cases = (("default", {}, ()), ("resolved", resolved, ()),
                  ("directory", {}, ("-i", str(instance.inventory_dir(self.co.inst)))),
-                 ("limited", {}, ("--limit", STAGING_APP)))  # the host's port is closed: no connection
+                 ("limited", {}, ("--limit", LIMIT_HOST)))  # the host's port is closed: no connection
         for name, variables, args in cases:
             with self.subTest(name):
                 rc, out = self.run_in_checkout("instance-check.yml", clean_env(**variables), *args)

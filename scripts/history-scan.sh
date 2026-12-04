@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # history-scan.sh <tree> [owner-strings-file]: fails on an owner pattern (one extended regular expression a line, any case), an SSH public key, an age recipient or SOPS
-# ciphertext anywhere in <tree> outside examples/instance/secrets/ (the example's throwaway SSH and age public keys are
-# exempt too, under examples/instance/ only), and gitleaks (pinned in versions.yml, scripts/install-gitleaks.sh; must be on
+# ciphertext anywhere in <tree> outside examples/instance*/secrets/ (the examples' throwaway SSH and age public keys are
+# exempt too, under examples/instance/ and examples/instance-home/ only), and gitleaks (pinned in versions.yml, scripts/install-gitleaks.sh; must be on
 # PATH) fails on any credential its rules know. Prints file, line and class, never the match.
 set -u
 # shellcheck disable=SC2015
@@ -18,9 +18,9 @@ declare -A shapes=(
 found=0
 cfg="$(cd "$(dirname "$0")" && pwd)/gitleaks.toml"; tree="$(cd "$tree" && pwd)"
 cd "$tree" || exit 2
-files() { find . -type f -not -path './.git/*' -not -path './examples/instance/secrets/*' -print0; }
+files() { find . -type f -not -path './.git/*' -not -path './examples/instance/secrets/*' -not -path './examples/instance-home/secrets/*' -print0; }
 # The example instance carries throwaway public keys with no private half; ciphertext has no such exemption.
-exempt() { [ "$1" != sops-ciphertext ] && [[ "$2" == ./examples/instance/* ]]; }
+exempt() { [ "$1" != sops-ciphertext ] && [[ "$2" == ./examples/instance/* || "$2" == ./examples/instance-home/* ]]; }
 
 for class in "${!shapes[@]}"; do
   while IFS= read -r -d '' f; do

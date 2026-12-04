@@ -37,13 +37,7 @@ edge_tailnet_hostname: edge
 tailnet_v4_prefix: 100.64.0.0/10
 tailnet_v6_prefix: fd7a:115c:a1e0::/48
 ephemeral_inactivity_timeout: 5m
-app_tailnet_host: "app.{{ magicdns_base_domain }}"
-staging_tailnet_host: "app-staging.{{ magicdns_base_domain }}"
-staging_public_hostname: "app-staging.{{ public_zone }}"
 staging_vm_ips: []
-pve_tailnet_host: "pve.{{ magicdns_base_domain }}"
-backup_tailnet_hostname: backup
-backup_tailnet_host: "{{ backup_tailnet_hostname }}.{{ magicdns_base_domain }}"
 
 # ---------- App upstreams ----------
 app_ui_port: 3000
@@ -70,16 +64,10 @@ ntfy_alert_topic: example-alerts
 ntfy_admin_user: admin
 gatus_port: 8081
 
-edge_sites:
-  - {name: app-portal, kind: app, hostname: "{{ public_app_hostname }}", upstream: "{{ app_tailnet_host }}",
-     ui_public: true, zone: public}
-  - {name: app-staging-portal, kind: app, hostname: "{{ staging_public_hostname }}", upstream: "{{ staging_tailnet_host }}",
-     ui_public: true, zone: public}
+edge_sites: []
 edge_monitors: []
-heartbeat_pve_interval: 3m
 heartbeat_backup_interval: 14h
 heartbeat_pgbackrest_interval: 26h
-heartbeat_db_interval: 11m
 
 # ---------- SSO ----------
 lldap_ui_private_hostname: "lldap.{{ private_zone }}"
@@ -97,73 +85,19 @@ sso_smtp:
   sender: "{{ edge_secrets.ok_files_senders.a.default_sender }}"
   tls_server_name: smtp.ok-files.invalid
   ca_crt: "{{ edge_secrets.ok_files_smtp_tls_ca_crt }}"
-sso_groups: [sso_people, app, app-staging]
-authelia_oidc_clients:
-  - {id: app-web, kind: web, group: app, redirect_uri: "https://{{ public_app_hostname }}/api/auth/sso/callback",
-     key: authelia_client_secret_app_web_pbkdf2}
-  - {id: app-staging-web, kind: web, group: app-staging, redirect_uri: "https://{{ staging_public_hostname }}/api/auth/sso/callback",
-     key: authelia_client_secret_app_staging_web_pbkdf2}
-  - {id: app-mcp-claude, kind: mcp, group: app, audience: "https://{{ public_app_hostname }}/agent",
-     scopes: [app.read, app.write, offline_access]}
-  - {id: app-staging-mcp-claude, kind: mcp, group: app-staging, audience: "https://{{ staging_public_hostname }}/agent",
-     scopes: [app.read, app.write, offline_access]}
-  - {id: app-mcp-claude-ro, kind: mcp, group: app, audience: "https://{{ public_app_hostname }}/agent",
-     scopes: [app.read, offline_access]}
-  - {id: app-staging-mcp-claude-ro, kind: mcp, group: app-staging, audience: "https://{{ staging_public_hostname }}/agent",
-     scopes: [app.read, offline_access]}
+sso_groups: [sso_people]
+authelia_oidc_clients: []
 
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"
 reboot_schedule: "*-*-* 02:00:00 UTC"
 backup_local_retention_days: 7
 backup_remote_enabled: false   # push the archive to the backup host; false keeps the local copy and drill only
-backup_remote_user: edge-backup
-backup_remote_path: headscale
 backup_age_recipients:
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDr33Ez55V5NCcvbhVT7AxWn1qWA/djZs4HugmfaNXZg backup@offline"
-backup_host_known_hosts: "backup.ts.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEwORkiTgD8hodTNeyskze4h4obD2/cVn53vFglzUjhO"
 
 # ---------- pgBackRest offsite repo ----------
 pgbackrest_repo_enabled: false   # the edge's pgBackRest repository for the database host
-pgbackrest_tls_port: 8432
-pgbackrest_stanza: main
-pgbackrest_repo_path: /var/lib/pgbackrest
-pgbackrest_client_cn: db-pgbackrest
-pgbackrest_edge_client_cn: edge-pgbackrest
-pgbackrest_retention_full: 2
-pgbackrest_retention_diff: 6
-pgbackrest_backups_enabled: true
-pgbackrest_full_schedule: "Sun *-*-* 03:00:00 UTC"
-pgbackrest_diff_schedule: "Mon..Sat *-*-* 03:00:00 UTC"
-
-# ---------- Database host (tag:db) ----------
-db_tailnet_hostname: db
-db_tailnet_host: "{{ db_tailnet_hostname }}.{{ magicdns_base_domain }}"
-db_postgres_major: 18
-db_data_dir: "/var/lib/postgresql/{{ db_postgres_major }}/main"
-db_archive_enabled: true
-db_cluster_locale: C.UTF-8
-db_workload_locale: C.UTF-8
-db_pgbouncer_pool_size: 20
-db_admin_tailnet_hosts: []
-db_superadmin_tailnet_hosts: [laptop]
-db_admin_connection_limit: 3
-db_superadmin_connection_limit: 3
-db_workloads:
-  - env: production
-    database: app-production
-    role: app_production
-    password_key: db_role_app_production_password
-    tailnet_host: "{{ app_tailnet_host.split('.')[0] }}"
-    connection_limit: 40
-    settings: {idle_in_transaction_session_timeout: 10min}
-  - env: staging
-    database: app-staging
-    role: app_staging
-    password_key: db_role_app_staging_password
-    tailnet_host: "{{ staging_tailnet_host.split('.')[0] }}"
-    connection_limit: 40
-    settings: {idle_in_transaction_session_timeout: 10min}
 
 # ---------- Paths ----------
 edge_root: /opt/edge

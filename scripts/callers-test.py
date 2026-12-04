@@ -226,7 +226,7 @@ class Confirm(unittest.TestCase):
         example = instance.instance_dir()
         hosts = yaml.safe_load(instance.inventory_file(example).read_text())["all"]["children"]
         (edge,) = hosts["edge"]["hosts"]
-        other = next(iter(hosts["database"]["hosts"]))
+        other = next(iter(hosts.get("database", {}).get("hosts", {"db": None})))  # any name but the edge host's
         for mode in MODES:
             r = self.confirm(example, edge, mode)
             self.assertEqual((r.returncode, r.stdout), (0, ""), (mode, r.stderr))

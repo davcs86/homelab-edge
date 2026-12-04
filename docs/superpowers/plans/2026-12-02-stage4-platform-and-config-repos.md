@@ -84,7 +84,7 @@ def test_mismatched_pins_fail_check_instance(self): ... # fixture instance with 
 
 **Files (in `davcs86/homelab-node-edge`):** everything in `homelab-edge` except `instance/`, the home-side paths (`roles/db_host`, `roles/app_host`, `playbooks/db.yml`, `playbooks/app.yml`, `tools/`, `templates/app-deploy`, their workflows, tests and runbooks) and `.git`. Plus:
 - Create: `scripts/export-platform.sh` (in `homelab-edge`), `scripts/history-scan.sh`, `.github/workflows/release.yml`, `.github/dependabot.yml`
-- Modify: `README.md` (what the platform is, how to create an instance), `ci.yml` (jobs `platform` and `platform-home-on` only)
+- Modify: `README.md` (what the platform is, how to create an instance), `ci.yml` (job `platform` only: `platform-home-on` and `examples/instance-home/` go to the home repo, stage 6)
 
 **Interfaces:**
 - `scripts/export-platform.sh <target dir>`: copies the platform tree by an explicit include list, then runs `scripts/history-scan.sh <target dir> <instance dir>/owner-strings.txt` and fails on any hit.

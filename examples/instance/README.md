@@ -7,17 +7,18 @@ whose private halves were never kept, and `secrets/` is encrypted to a committed
 
 Validate any instance, this one included, with `scripts/check-instance.sh <instance dir>`.
 
-## Entries Task 4 removes
+## This example has no home peers
 
-Until the home-facing features become switches (stage 3, Task 4), today's code renders them unconditionally, so this
-example carries invented home peers for them. Task 4 turns them off here and moves them to a vars file for the
-`platform-home-on` job:
+The home-facing features are switches (stage 3, Task 4), all off here: no `database` or `apps` host group, no
+`tag:app`, `tag:app-staging`, `tag:db`, `tag:backup` or `tag:pve`, no app site, OIDC client or SSO group, no `db_*`,
+`pgbackrest_*` or backup-host variable, no `edge_monitors`, and none of the secrets only those read. A test of one of
+them is skipped here with its reason and runs on [`../instance-home`](../instance-home), the same instance with the home
+peers and every switch on (`backup_remote_enabled`, `pgbackrest_repo_enabled`, `edge_sites`, `edge_monitors`). CI runs
+that one as `platform-home-on`.
 
-- `inventory/hosts.yml`: the `database` group (`db`) and the `apps` group (`app`, `app-staging`); their `known_hosts` lines;
-  `inventory/group_vars/apps/main.yml`.
-- `inventory/group_vars/all/main.yml`: `app_tailnet_host`, `staging_tailnet_host`, `staging_public_hostname`,
-  `public_app_hostname`, `pve_tailnet_host`, the backup host (`backup_tailnet_*`, `backup_host_known_hosts`,
-  `backup_remote_*`), `edge_sites`, `edge_monitors` (now `[]`; the probes and heartbeats are in `home-on.yml`), the app OIDC clients and SSO groups (`app`, `app-staging`), `db_*` and `pgbackrest_*`.
-- `policy/policy.hujson`: the tags `tag:app`, `tag:app-staging`, `tag:db`, `tag:backup`, `tag:pve` with their grants and tests.
-- `secrets/edge.sops.yaml`: the keys only those features read (`db_*`, `pgbackrest_*`, `app_gate_*`, the app clients'
-  `authelia_client_secret_app*`, `gatus_heartbeat_pve_token`, `gatus_heartbeat_db_token`).
+Turning a feature on in an instance means adding what the trimmed example lacks: the vars above, and `fill_missing`
+creates the feature's secrets. `EDGE_EXTRA_VARS` (a vars file, relative to the repository root) layers values over the
+inventory for the platform's tests only.
+
+The test key exists once, here (`secrets/test-age-key.txt`); `../instance-home` is encrypted to it and holds no private
+key. `scripts/example-secrets.py` regenerates this example's secrets, and `--home` the other's.

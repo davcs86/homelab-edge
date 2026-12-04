@@ -35,6 +35,14 @@ mk; mkdir -p "$tmp/t/examples/instance/inventory"; echo "v: $enc" > "$tmp/t/exam
 check "ciphertext in the example instance outside secrets/ is not exempt" 1 "$tmp/t" "" "sops-ciphertext"
 mk; mkdir -p "$tmp/t/examples/instance/inventory"; echo "planted-domain.example" > "$tmp/t/examples/instance/inventory/x.yml"
 check "an owner string in the example instance is not exempt" 1 "$tmp/t" "$tmp/owner.txt" "owner-string"
+mk; mkdir -p "$tmp/t/examples/instance-home/secrets"; echo "v: $enc" > "$tmp/t/examples/instance-home/secrets/edge.sops.yaml"
+check "the home example's secrets directory is exempt" 0 "$tmp/t" "$tmp/owner.txt"
+mk; mkdir -p "$tmp/t/examples/instance-home/inventory"; echo "k: $ssh" > "$tmp/t/examples/instance-home/inventory/x.yml"
+check "a throwaway key in the home example is exempt" 0 "$tmp/t"
+mk; mkdir -p "$tmp/t/examples/instance-home/inventory"; echo "planted-domain.example" > "$tmp/t/examples/instance-home/inventory/x.yml"
+check "an owner string in the home example is not exempt" 1 "$tmp/t" "$tmp/owner.txt" "owner-string"
+mk; mkdir -p "$tmp/t/examples/instance-other/inventory"; echo "k: $ssh" > "$tmp/t/examples/instance-other/inventory/x.yml"
+check "a throwaway key in any other examples directory is not exempt" 1 "$tmp/t" "" "ssh-public-key"
 mk; echo "token: ghp_$(printf 'aZ3kQ9xLm2Rt7vB5nC8wD1eF4gH6jK0pSyUq' | cut -c1-36)" > "$tmp/t/docs/b.md"; check "a credential gitleaks knows fails" 1 "$tmp/t" "" "gitleaks"
 mk; "$scan" 2>/dev/null; rc=$?; [ "$rc" -eq 2 ] && echo "PASS: no tree is a usage error" || { echo "FAIL: no tree gave rc $rc"; fails=$((fails + 1)); }
 mk; "$scan" "$tmp/t" "$tmp/missing.txt" >/dev/null 2>&1; rc=$?; [ "$rc" -eq 2 ] && echo "PASS: a named owner file that is missing is an error" || { echo "FAIL: missing owner file gave rc $rc"; fails=$((fails + 1)); }

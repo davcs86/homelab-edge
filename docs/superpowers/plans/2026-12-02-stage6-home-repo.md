@@ -18,6 +18,17 @@
 - One private config repo serves both sides. EDGE-01 holds for the home pins file; EDGE-10 holds for the Gatus heartbeat keys the home pushers use.
 - Nothing changes on the DB host, the app VMs or the Proxmox node.
 
+## Inputs from stages 3 and 4 (owner's answers, 2026-12-04)
+
+Settled while building stage 3 Task 4e and exporting the platform; stage 6 starts from them. Nothing here is built in this stage's repo yet.
+
+- **Where the home pieces live.** The home example, the `platform-home-on` CI job and the tests of home features belong to `homelab-node-home`, not to the platform. The platform export (stage 4 Task 3) leaves out `examples/instance-home/` and the job; the platform keeps only the `platform` job.
+- **What exists.** `examples/instance-home/` is built in `homelab-edge` as a full example instance, not a fragment: the platform's `examples/instance/` plus the home peers (groups `database` and `apps`, the home tags in its policy, the app sites, OIDC clients and SSO groups, `db_*`, `pgbackrest_*`, the backup host, `edge_monitors`) with `backup_remote_enabled` and `pgbackrest_repo_enabled` on. Its secrets are made by `scripts/example-secrets.py --home` and encrypted to the platform's test key. Task 1's "fragment overlaid on the example" text predates this: decide at Task 1 whether to keep it full (no overlay logic) or reduce it to a fragment.
+- **The home-bound tests.** Tests with `tenant_test_vars.home_only` are skipped on the platform's example and run on the home example. They stay in the platform's `scripts/`; the home repo's CI runs them from the platform checkout against its own example. Open: `tenant_test_vars.require_example()` and `scripts/caddy-routing-test.sh` accept only the two examples inside the platform tree, so one of them changes to accept an example outside it (an environment variable naming it), or the platform keeps a copy of the home example for tests.
+- **The secret guards follow the example.** Today `history-scan.sh`, its test and the test-key recipient check in `ci.yml` exempt `examples/instance-home/` by name. When it leaves the platform, the platform drops that exemption; the home repo's scan and CI carry the equivalent for its own example, and read the test key from the platform checkout (`platform/examples/instance/secrets/test-age-key.txt`): the private half exists once.
+- **Tests that read the DB host's roles.** The export excludes `roles/db_host`, so tests that need those roles fail in the exported platform (seen: `secrets-keys`' pgBackRest switch test). They move with the home side or run only when the role is present.
+- **No silent skips.** The home CI fails when a home-bound suite runs with its `home_only` tests skipped.
+
 ## Review Focus
 
 1. The home workflows run with a platform commit that lacks a role they need: they fail at checkout or syntax check, before touching a host. (Task 1)
