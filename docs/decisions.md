@@ -196,8 +196,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS
   ciphertext, outside `examples/instance/secrets/`; throwaway public keys under `examples/instance/` are exempt, owner
   patterns and ciphertext are not. `docs/superpowers/plans` and `handoffs` stay behind: they name the owner's setup.
-  Not done: the plan's "secret scanner the repo already uses" (the repo has none; adding one is a new pin), and the
-  export is not pushed anywhere until stage 3 task 3 (owner literals out of code) and task 4 (home switches) are merged.
+  The scan also runs gitleaks (pinned in `versions.yml`, installed and checksum-verified by
+  `scripts/install-gitleaks.sh`, rules `scripts/gitleaks.toml`: its defaults, minus the example's test key and the
+  public `*_sha256` pin lines). It is required, not optional: a scan without it on PATH exits 2. `git-secret` was not
+  chosen because it encrypts files and scans nothing. The export is not pushed anywhere until stage 3 task 3 (owner literals out of code) and task 4 (home switches) are merged.
   The committed `instance/owner-strings.txt` was derived from the instance's own domain, email and keys; the owner extends it.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any

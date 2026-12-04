@@ -51,3 +51,6 @@ sops_linux_amd64_sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25f
 
 # Throwaway tailnet test node for verification; same client version as the edge.
 tailscale_image: "tailscale/tailscale:v1.98.10@sha256:cdf5612ded5be1344f1a704b8c5e53496db97376bb533e5e15f141e48bf60cc0"
+
+gitleaks_version: "8.30.1"
+gitleaks_linux_x64_sha256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
