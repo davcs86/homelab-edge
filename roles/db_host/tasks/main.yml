@@ -28,6 +28,7 @@
 
 - name: Backups with pgBackRest
   ansible.builtin.import_tasks: pgbackrest.yml
+  when: pgbackrest_repo_enabled | bool
 
 - name: Archiving only once the stanza exists
   ansible.builtin.import_tasks: archive.yml

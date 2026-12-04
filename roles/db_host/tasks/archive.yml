@@ -7,12 +7,12 @@
   register: _stanza_info
   changed_when: false
   failed_when: false
-  when: db_archive_enabled
+  when: db_archive_enabled and pgbackrest_repo_enabled | bool
 
 - name: Archiving is on only when the stanza exists (status 1 is "missing stanza path")
   ansible.builtin.set_fact:
     db_archive_effective: >-
-      {{ db_archive_enabled and _stanza_info.rc == 0 and (_stanza_info.stdout | from_json | length) > 0
+      {{ db_archive_enabled and pgbackrest_repo_enabled | bool and _stanza_info.rc == 0 and (_stanza_info.stdout | from_json | length) > 0
          and (_stanza_info.stdout | from_json)[0].status.code != 1 }}
 
 - name: Say why archiving is off
@@ -20,4 +20,4 @@
     msg: >-
       Archiving stays off: stanza {{ pgbackrest_stanza }} does not exist on the edge (or the edge cannot be reached).
       On the edge run: sudo -u pgbackrest pgbackrest --stanza={{ pgbackrest_stanza }} stanza-create, then run db-host again.
-  when: db_archive_enabled and not db_archive_effective
+  when: db_archive_enabled and pgbackrest_repo_enabled | bool and not db_archive_effective

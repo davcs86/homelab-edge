@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -121,9 +122,23 @@ class Extraction(unittest.TestCase):
         self.assertEqual(secret_keys.used_keys(d, d), set())
 
 
+def repo_on():
+    """The example leaves the pgBackRest repository off; its keys are read only with the switch on."""
+    overlay = Path(tempfile.mkdtemp()) / "on.yml"
+    overlay.write_text("pgbackrest_repo_enabled: true\n")
+    return mock.patch.object(instance, "extra_vars_file", return_value=overlay)
+
+
 class Repository(unittest.TestCase):
+    def test_the_pgbackrest_keys_are_used_only_while_the_repository_is_on(self):
+        pgbackrest = set(core_secret_keys.PKI_KEYS + core_secret_keys.PGBACKREST_DB_KEYS + core_secret_keys.PGBACKREST_REPO_KEYS)
+        self.assertEqual(secret_keys.used_keys() & pgbackrest, set())
+        with repo_on():  # the CA key only signs; no role reads it
+            self.assertEqual(secret_keys.used_keys() & pgbackrest, pgbackrest - {"pgbackrest_tls_ca_key"})
+
     def test_the_extractor_still_sees_every_form_in_the_real_roles(self):
-        used = secret_keys.used_keys()
+        with repo_on():
+            used = secret_keys.used_keys()
         self.assertIn("gatus_heartbeat_backup_token", used)   # dotted
         self.assertTrue({"pgbackrest_tls_ca_crt", "pgbackrest_tls_server_crt", "pgbackrest_tls_server_key"} <= used)  # edge_secrets[item.key]
         self.assertIn("db_role_app_production_password", used)  # password_key in group_vars

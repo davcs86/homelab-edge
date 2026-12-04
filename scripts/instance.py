@@ -55,6 +55,12 @@ def tenant_versions_doc(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "docs" / "tenant-versions.md"
 
 
+def extra_vars_file() -> Path | None:
+    """EDGE_EXTRA_VARS, relative to the repo root: a vars file the platform's tests and CI layer over the inventory's (home-on.yml)."""
+    name = os.environ.get("EDGE_EXTRA_VARS")
+    return (ROOT / name).resolve() if name else None
+
+
 def edge_vars_files(inst: Path | None = None) -> list[Path]:
-    """What the edge play sees as variables: the core pins, the inventory's group `all` in name order, the registry."""
-    return [core_versions(), *sorted(vars_dir(inst).glob("*.yml")), registry_file(inst)]
+    """What the edge play sees as variables: the core pins, the inventory's group `all` in name order, the test overlay, the registry."""
+    return [core_versions(), *sorted(vars_dir(inst).glob("*.yml")), *filter(None, [extra_vars_file()]), registry_file(inst)]

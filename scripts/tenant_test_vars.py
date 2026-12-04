@@ -44,7 +44,8 @@ def require_example() -> None:
 
 def instance_env(extra: dict | None = None) -> dict:
     """child_env for a child that resolves the instance itself: the resolved one, made absolute."""
-    return child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), **(extra or {})})
+    overlay = instance.extra_vars_file()
+    return child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), **({"EDGE_EXTRA_VARS": str(overlay)} if overlay else {}), **(extra or {})})
 
 
 def registry_vars(registry: Path) -> dict:

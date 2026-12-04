@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import atexit
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -30,6 +31,12 @@ from child_env import child_env, isolate, flag  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
+
+_overlay = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
+_overlay.write("pgbackrest_repo_enabled: true\n")
+_overlay.close()
+atexit.register(Path(_overlay.name).unlink, True)
+REPO_ON = {"EDGE_EXTRA_VARS": _overlay.name}  # the example leaves the repository off; these tests need it on
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_backup_token
@@ -83,8 +90,9 @@ class FillMissing(unittest.TestCase):
     def read(self):
         return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", self.file))
 
-    def fill(self):
-        return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.file], cwd=self.tmp, env=self.env, capture_output=True, text=True, check=False)
+    def fill(self, repo_on=False):
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **(REPO_ON if repo_on else {})})
+        return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.file], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
 
     def test_adds_only_the_missing_token_and_changes_nothing_else(self):
         self.write(OLD)
@@ -140,14 +148,47 @@ class FillMissing(unittest.TestCase):
         self.assertTrue(got["ntfy_alerts_password_bcrypt"].startswith("$2b$10$"))
         self.assertRegex(got["gatus_heartbeat_backup_token"], r"^[A-Za-z0-9_-]{43}$")
 
-    def test_refuses_when_an_operator_value_or_the_pki_is_missing_and_leaves_the_file_alone(self):
-        for dropped in ("desec_token", "pgbackrest_tls_client_key"):
+    def test_refuses_when_an_operator_value_or_part_of_the_pki_is_missing_and_leaves_the_file_alone(self):
+        for dropped, repo_on, said in (("desec_token", False, "desec_token"),
+                                       ("pgbackrest_tls_client_key", True, "part of the pgBackRest certificate set")):
             self.write({k: v for k, v in OLD.items() if k != dropped})
             before = (self.tmp / self.file).read_bytes()
-            r = self.fill()
+            r = self.fill(repo_on)
             self.assertNotEqual(r.returncode, 0, dropped)
-            self.assertIn(dropped, r.stderr)
+            self.assertIn(said, r.stderr)
             self.assertEqual((self.tmp / self.file).read_bytes(), before, dropped)
+
+    def test_fill_missing_skips_a_disabled_feature(self):
+        pgbackrest = set(init_secrets.PKI_KEYS + init_secrets.PGBACKREST_DB_KEYS + init_secrets.PGBACKREST_REPO_KEYS)
+        self.write({k: v for k, v in OLD.items() if k not in pgbackrest})
+        r = self.fill()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(set(self.read()) & pgbackrest, set())
+
+    def test_fill_missing_creates_the_set_when_the_feature_is_enabled(self):
+        pgbackrest = set(init_secrets.PKI_KEYS + init_secrets.PGBACKREST_DB_KEYS + init_secrets.PGBACKREST_REPO_KEYS)
+        old = {k: v for k, v in OLD.items() if k not in pgbackrest}
+        self.write(old)
+        r = self.fill(repo_on=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = self.read()
+        self.assertEqual({k: got[k] for k in old}, old)  # nothing existing changed
+        self.assertLessEqual(pgbackrest, set(got))
+        for leaf in ("pgbackrest_tls_server_crt", "pgbackrest_tls_client_crt", "pgbackrest_db_server_crt", "pgbackrest_edge_client_crt"):
+            self.assertTrue(self.verify(got["pgbackrest_tls_ca_crt"], got[leaf]), leaf)
+        self.assertIn("DNS:edge.ts.example.com", self.openssl("x509", "-noout", "-text", stdin=got["pgbackrest_tls_server_crt"]))
+        self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
+        before = (self.tmp / self.file).read_bytes()
+        self.assertEqual(self.fill(repo_on=True).stdout.strip(), "nothing to add")
+        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+
+    def test_the_pgbackrest_leaves_without_their_ca_are_refused(self):
+        self.write({k: v for k, v in OLD.items() if k not in init_secrets.PKI_KEYS})  # the DB leaves stay, the CA is gone
+        before = (self.tmp / self.file).read_bytes()
+        r = self.fill(repo_on=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("part of the pgBackRest certificate set", r.stderr)
+        self.assertEqual((self.tmp / self.file).read_bytes(), before)
 
     def openssl(self, *args, stdin=None):
         return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=True, env=child_env()).stdout
@@ -163,12 +204,12 @@ class FillMissing(unittest.TestCase):
         old = {k: v for k, v in OLD.items() if k not in init_secrets.DB_TLS_KEYS + init_secrets.PGBACKREST_DB_KEYS
                and not k.startswith("db_role_") and k != "gatus_heartbeat_pgbackrest_token"}
         self.write({**old, **base})
-        r = self.fill()
+        r = self.fill(repo_on=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.read()
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
-                         {"gatus_heartbeat_backup_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
+                         {"gatus_heartbeat_backup_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", "db_role_xstockstrat_production_password", "db_role_xstockstrat_staging_password",
                           *APP_KEYS, *OK_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
         host = init_secrets.db_host()
         self.assertEqual(host, "db.ts.example.com")
@@ -197,7 +238,7 @@ class FillMissing(unittest.TestCase):
         for group in (init_secrets.DB_TLS_KEYS, init_secrets.PGBACKREST_DB_KEYS):
             self.write({k: v for k, v in OLD.items() if k != group[0]})
             before = (self.tmp / self.file).read_bytes()
-            r = self.fill()
+            r = self.fill(repo_on=True)
             self.assertNotEqual(r.returncode, 0, group)
             self.assertIn("only part of the set", r.stderr)
             self.assertEqual((self.tmp / self.file).read_bytes(), before)
@@ -355,7 +396,7 @@ class Registry(unittest.TestCase):
     def test_the_full_generator_writes_every_certificate_set(self):
         src = SCRIPT.read_text()
         self.assertIn("**db_tls_pki()", src)
-        self.assertIn("**pgbackrest_db_pki(", src)
+        self.assertIn("pgbackrest_db_pki(base[", src)
 
     @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's tenant keys until the tenant names leave it; "
                      "scripts/check-instance.sh runs this on the owner's instance")

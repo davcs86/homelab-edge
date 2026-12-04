@@ -211,6 +211,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `init_secrets` generates a heartbeat token for each entry that names one, and `gatus_heartbeat_pgbackrest_token` only while
   `pgbackrest_repo_enabled`; `used_keys` drops that one key while the switch is off. The pgBackRest PKI is not gated here:
   `roles/db_host` reads it too, so it follows the database switch.
+- **The pgBackRest PKI and the DB host's pgBackRest side follow `pgbackrest_repo_enabled`** (stage 3, task 4d). Off: `roles/db_host`
+  skips `pgbackrest.yml`, the `pgbackrest-server` unit, the stanza check and archiving (`db_archive_effective` is false), and
+  `init_secrets` creates no `pgbackrest_*` certificate or key; `used_keys` drops them. The `pgbackrest` package stays installed
+  on the DB host (its pin is not a switch). With the PKI present and the DB keys absent, fill-missing creates only the DB keys;
+  a partial set is refused. `EDGE_EXTRA_VARS` (a path from the repo root, read only by `instance.extra_vars_file`) layers a
+  vars file over the inventory for tests and CI, never for a deploy. `edge_sites` is already data: no switch was added, and the
+  `edge-verify` app checks still name the owner's hosts (left for a later change).
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches; Markdown joins the search in task 6. The patterns cover the domain, the e-mail address, the host and
