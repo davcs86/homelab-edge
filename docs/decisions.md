@@ -191,6 +191,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
     before any setup step. A5, `job.workflow_sha` holds the commit of the called workflow file in a reusable workflow; GitHub's contexts page
     names it for this use, and an empty value fails the checkout, so a wrong value cannot run silently.
+- **The platform export is scanned before it leaves** (stage 4, task 3, part 1). `scripts/export-platform.sh` copies the
+  tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
+  instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS
+  ciphertext, outside `examples/instance/secrets/`; throwaway public keys under `examples/instance/` are exempt, owner
+  patterns and ciphertext are not. `docs/superpowers/plans` and `handoffs` stay behind: they name the owner's setup.
+  Not done: the plan's "secret scanner the repo already uses" (the repo has none; adding one is a new pin), and the
+  export is not pushed anywhere until stage 3 task 3 (owner literals out of code) and task 4 (home switches) are merged.
+  The committed `instance/owner-strings.txt` was derived from the instance's own domain, email and keys; the owner extends it.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's

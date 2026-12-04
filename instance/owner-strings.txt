@@ -1,0 +1,12 @@
+# Candidate list, derived from this instance's own files; the owner reviews and extends it.
+# One extended regular expression per line, matched in any case: scripts/history-scan.sh.
+AAAAC3NzaC1lZDI1NTE5AAAAIAbEf8vXuLKuRSinLD9qcKHbGY1y0BwugODhjLGsLEG6
+AAAAC3NzaC1lZDI1NTE5AAAAIEqBsXrwbXd1UNK8E5jQ9RH4HyvUgg1/3JW8omlZkEVq
+AAAAC3NzaC1lZDI1NTE5AAAAIGOuroREm2DF2lSNSCIX5dUsHdhR2Yk3pPWJ79E45zZR
+AAAAC3NzaC1lZDI1NTE5AAAAIGS\+hqiCe8p1bBHpacrmWYsupw5vesU8h039/LY3c22u
+AAAAC3NzaC1lZDI1NTE5AAAAIGeuIlI039KbXrVS1w7FJHHbig7uL8/vqK97pYuFZy8y
+AAAAC3NzaC1lZDI1NTE5AAAAIIrDsv6GcL1wCdPefViU8Z66MHJn5Sz9lZ8AfNY0HLfZ
+AAAAC3NzaC1lZDI1NTE5AAAAIKApHPR1HHqSoai6FXgCUwxfeeDChmSuhagQGqcsILm/
+AAAAC3NzaC1lZDI1NTE5AAAAIN21srcsY4UllBLYaaR\+VvAyqHJ4xH\+yhzmRMZx8bhwa
+davcs86@gmail\.com
+natanddavehouse\.com
