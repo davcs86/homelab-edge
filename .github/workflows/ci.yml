@@ -83,8 +83,8 @@ jobs:
             echo "::error::an age identity is committed; only examples/instance/secrets/test-age-key.txt may hold one"; exit 1
           fi
           test_recipient=$(EDGE_INSTANCE_DIR=examples/instance; . scripts/instance.sh; grep -oE 'age1[0-9a-z]{58}' "$EDGE_SOPS_CONFIG")
-          if git grep -lF "$test_recipient" -- . ':!examples/instance'; then
-            echo "::error::the example's test key is a recipient outside examples/instance; it protects fake values only"; exit 1
+          if git grep -lF "$test_recipient" -- . ':!examples/instance' ':!examples/instance-home'; then
+            echo "::error::the example's test key is a recipient outside examples/instance and examples/instance-home; it protects fake values only"; exit 1
           fi
 
   policy:
@@ -137,6 +137,38 @@ jobs:
         run: python3 scripts/sops-call-sites-test.py
       - name: check-instance on the example, its secrets decrypted with the committed test key
         run: scripts/check-instance.sh examples/instance --key examples/instance/secrets/test-age-key.txt --require-docker --require-key
+
+  # The tests whose subject is a home-facing feature run on the example that has the home peers and the switches on;
+  # on examples/instance they are skipped with their reason.
+  platform-home-on:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Headscale policy with the home tags
+        run: scripts/policy-test.sh
+      - name: Suites with tests of the home peers and switches
+        env:
+          INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
+        run: |
+          for t in gatus-config portal-zones tenant-manifest secrets-keys authelia-config init-secrets; do
+            python3 "scripts/$t-test.py"
+          done
+      - name: Backup scripts with the remote copy on, as root
+        env:
+          EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" EDGE_INSTANCE_DIR="$EDGE_INSTANCE_DIR" \
+            python3 scripts/edge-backup-test.py
+      - name: SSO stack with an app group and its web client
+        env:
+          SSO_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/sso-stack-test.py
+      - name: check-instance on the home example, its secrets decrypted with the committed test key
+        run: scripts/check-instance.sh examples/instance-home --key examples/instance/secrets/test-age-key.txt --require-docker --require-key
 
   # The owner's instance: validated, never asserted. CI holds no production key, so its secret values are not checked.
   instance:
@@ -216,7 +248,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, policy, tools, secrets, caddy, sso, instance]
+    needs: [lint, policy, tools, secrets, caddy, sso, platform-home-on, instance]
     runs-on: ubuntu-24.04
     steps:
       - name: Evaluate upstream results
@@ -227,6 +259,7 @@ jobs:
           echo "secrets: ${{ needs.secrets.result }}"
           echo "caddy:   ${{ needs.caddy.result }}"
           echo "sso:     ${{ needs.sso.result }}"
+          echo "home-on: ${{ needs.platform-home-on.result }}"
           echo "instance: ${{ needs.instance.result }}"
       - name: Fail on upstream failure or cancellation
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

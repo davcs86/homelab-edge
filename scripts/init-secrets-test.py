@@ -32,11 +32,18 @@ isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
-_overlay = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
-_overlay.write("pgbackrest_repo_enabled: true\n")
-_overlay.close()
-atexit.register(Path(_overlay.name).unlink, True)
-REPO_ON = {"EDGE_EXTRA_VARS": _overlay.name}  # the example leaves the repository off; these tests need it on
+def _overlay(text):
+    f = tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False)
+    f.write(text)
+    f.close()
+    atexit.register(Path(f.name).unlink, True)
+    return {"EDGE_EXTRA_VARS": f.name}
+
+
+# The examples differ in the switch and the trimmed one holds no CN: each fill states both.
+REPO_ON = _overlay("edge_monitors: []\npgbackrest_repo_enabled: true\npgbackrest_client_cn: db-pgbackrest\npgbackrest_edge_client_cn: edge-pgbackrest\n")
+REPO_OFF = _overlay("edge_monitors: []\npgbackrest_repo_enabled: false\n")
+OFF_VARS = {**init_secrets.VARS, "edge_monitors": [], "pgbackrest_repo_enabled": False}
 
 PEM = "-----BEGIN CERTIFICATE-----\nAAAA\nBBBB\n-----END CERTIFICATE-----\n"
 OLD = {  # what the 2026-10-15 file held: no gatus_heartbeat_backup_token
@@ -91,7 +98,7 @@ class FillMissing(unittest.TestCase):
         return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", self.file))
 
     def fill(self, repo_on=False):
-        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **(REPO_ON if repo_on else {})})
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **(REPO_ON if repo_on else REPO_OFF)})
         return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.file], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
 
     def test_adds_only_the_missing_token_and_changes_nothing_else(self):
@@ -230,7 +237,8 @@ class FillMissing(unittest.TestCase):
 
     def test_leaf_serials_are_distinct(self):
         base = init_secrets.pki("edge.ts.example.test", "db-pgbackrest")
-        a = init_secrets.pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"])
+        with mock.patch.dict(init_secrets.VARS, {"pgbackrest_edge_client_cn": "edge-pgbackrest"}):
+            a = init_secrets.pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"])
         serials = [self.openssl("x509", "-noout", "-serial", stdin=a[k]) for k in ("pgbackrest_db_server_crt", "pgbackrest_edge_client_crt")]
         self.assertEqual(len(set(serials)), 2)
 
@@ -574,11 +582,13 @@ class TenantSecrets(unittest.TestCase):
         return {**OLD, **{k: "fake" for k in [*init_secrets.CORE_GENERATED, *core_pairs]}}
 
     def fill(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)):
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, OFF_VARS)), \
+                mock.patch.object(init_secrets, "PGBACKREST_REPO", False):
             return fill_in_memory(held)
 
     def refused(self, held):
-        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, init_secrets.VARS)), \
+        with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, OFF_VARS)), \
+                mock.patch.object(init_secrets, "PGBACKREST_REPO", False), \
                 mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(held).encode()), \
                 mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
             init_secrets.fill_missing("unused.sops.yaml")

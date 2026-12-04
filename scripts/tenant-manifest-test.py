@@ -1430,6 +1430,8 @@ class CheckInstanceRules(unittest.TestCase):
         self.assertNotIn(self.CANARY, r.stdout + r.stderr)
 
     def test_the_rules_moved_from_the_owners_values_fail_a_broken_instance(self):
+        shutil.rmtree(self.inst)
+        shutil.copytree(tenant_test_vars.EXAMPLE_HOME, self.inst)  # the rules read the home peers' values
         main, policy = instance.vars_dir(self.inst) / "main.yml", instance.policy_file(self.inst)
         cases = ((main, 'backup_host_known_hosts: "backup.ts.', 'backup_host_known_hosts: "other.ts.',
                   "edge-backup-test.py", "Structure.test_known_hosts_is_pinned"),

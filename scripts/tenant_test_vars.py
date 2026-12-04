@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 import yaml
@@ -26,13 +27,26 @@ isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples/instance"
+EXAMPLE_HOME = ROOT / "examples/instance-home"  # the example plus the home peers, switches on
 FIXTURE_REGISTRY = instance.registry_file(EXAMPLE)
 FIXTURES_DIR = ROOT / "scripts/tenant-fixtures"  # fixtures used beside an instance: the LDAP tenant ok-ldap
 LDAP_FIXTURE_REGISTRY = FIXTURES_DIR / "registry-ldap.yml"
 
 
 def is_example() -> bool:
-    return instance.instance_dir() == EXAMPLE.resolve()
+    return instance.instance_dir() in (EXAMPLE.resolve(), EXAMPLE_HOME.resolve())
+
+
+def _home_switch() -> bool:
+    """The inventory's (and the overlay's) pgbackrest_repo_enabled: a literal, read without the registry some trees lack."""
+    v = {}
+    for f in (*sorted(instance.vars_dir().glob("*.yml")), *filter(None, [instance.extra_vars_file()])):
+        v.update(yaml.safe_load(f.read_text()) or {})
+    return bool(v.get("pgbackrest_repo_enabled"))
+
+
+HOME = _home_switch()  # the home switches are on
+home_only = unittest.skipUnless(HOME, "needs the home peers: runs on examples/instance-home")
 
 
 def require_example() -> None:

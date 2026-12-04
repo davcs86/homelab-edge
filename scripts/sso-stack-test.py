@@ -169,8 +169,8 @@ SERVICES = ("lldap", "authelia")
 SMTP_SERVER_NAME = RV["sso_smtp"]["tls_server_name"]
 SMTP_TLS = next(base for base, name in init_secrets.TENANT_TLS_SETS.items() if name == SMTP_SERVER_NAME)
 SMTP_PASSWORD_KEY = re.fullmatch(r"\{\{\s*edge_secrets\.(\w+)\s*\}\}", cfg.load_raw()["sso_smtp"]["password"])[1]
-CORE_GROUP = next(g for g in RV["sso_groups"] if g != "sso_people")  # a group no tenant client asks about
-PLAIN_WEB = next(c for c in RV["authelia_oidc_clients"] if c["kind"] == "web")  # a web client that does not ask for groups
+CORE_GROUP = next((g for g in RV["sso_groups"] if g != "sso_people"), None)  # a group no tenant client asks about; the trimmed example has none
+PLAIN_WEB = next((c for c in RV["authelia_oidc_clients"] if c["kind"] == "web"), None)  # a web client that does not ask for groups
 _ENSURE = cfg.ENV.compile_expression(cfg.find_task(cfg.TASKS, cfg.SYNC["ensure"][0])["ansible.builtin.command"]["argv"].strip()[2:-2])(**RV)
 SSO_GROUPS = _ENSURE[_ENSURE.index("--groups") + 1:_ENSURE.index("--bind-user")]  # the deploy's --groups, fixtures included
 ROLE_GROUPS = [g["name"] for g in RV["edge_tenant_model"]["role_groups"]]
@@ -493,6 +493,7 @@ class HardenedStart(SsoStack):
         for name in SERVICES:
             self.assertEqual(self.get(HEALTH_URLS[name]), 200, name)
 
+    @tenant_test_vars.home_only
     def test_role_groups_exist_after_the_sync_and_only_clients_that_ask_receive_groups(self):
         r = self.compose("up", "-d", "--wait", "--wait-timeout", "120", *SERVICES, check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -533,6 +534,7 @@ class HardenedStart(SsoStack):
         self.assertNotIn("groups", jwt_claims(self.authorize(browser, clients["ok-mcp-claude"], "ok-mcp")["access_token"]))
         print("\ngroups claim: released to ok (ID token, userinfo) and ok-mcp-claude-roles (access token) only", file=sys.stderr)
 
+    @tenant_test_vars.home_only
     def test_the_sync_ensures_lldap_and_reconciles_each_sub_on_the_live_pair(self):
         self.assertEqual(self.up.returncode, 0, self.up.stdout + self.up.stderr)
         self.assertSummary(self.ensure_first, {"created_groups": SSO_GROUPS, "created_attribute": True,

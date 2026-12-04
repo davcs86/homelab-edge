@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Writes the example instance's SOPS files from fake values, encrypted to its committed test key (secrets/test-age-key.txt).
 
-  example-secrets.py [--rotate KEY]...
+  example-secrets.py [--home] [--rotate KEY]...
+
+--home writes examples/instance-home (the home peers and switches on) with the same test key; the key file exists once.
 
 The edge file holds exactly the keys the example needs (what the roles and its tenant model read), generated with
 scripts/init_secrets.py's own generators so each has the shape a deploy reads. A value already in the file is kept unless
@@ -21,8 +23,8 @@ import instance  # noqa: E402
 import child_env as _child_env  # noqa: E402
 from child_env import child_env, isolate  # noqa: E402
 
-EXAMPLE = ROOT / "examples/instance"
-KEY_FILE = instance.secrets_dir(EXAMPLE) / "test-age-key.txt"
+EXAMPLE = ROOT / ("examples/instance-home" if "--home" in sys.argv else "examples/instance")
+KEY_FILE = instance.secrets_dir(ROOT / "examples/instance") / "test-age-key.txt"
 
 _child_env.rerun(sys.argv, {"EDGE_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FILE": str(KEY_FILE)})  # the example, its key only
 

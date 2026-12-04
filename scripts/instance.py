@@ -56,7 +56,7 @@ def tenant_versions_doc(inst: Path | None = None) -> Path:
 
 
 def extra_vars_file() -> Path | None:
-    """EDGE_EXTRA_VARS, relative to the repo root: a vars file the platform's tests and CI layer over the inventory's (home-on.yml)."""
+    """EDGE_EXTRA_VARS, relative to the repo root: a vars file the platform's tests layer over the inventory's."""
     name = os.environ.get("EDGE_EXTRA_VARS")
     return (ROOT / name).resolve() if name else None
 

@@ -129,7 +129,7 @@ def oidc_client_pairs(keys: list[str] | None = None) -> dict:
 
 
 def inventory_var(name: str) -> str:
-    return str(yaml.safe_load((instance.vars_dir() / "main.yml").read_text())[name])
+    return str(VARS[name])
 
 
 def encrypt_to(doc: dict, out: str) -> None:
