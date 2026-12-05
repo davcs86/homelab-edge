@@ -255,6 +255,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   public `*_sha256` pin lines). It is required, not optional: a scan without it on PATH exits 2. `git-secret` was not
   chosen because it encrypts files and scans nothing. The export is not pushed anywhere until stage 3 task 3 (owner literals out of code) and task 4 (home switches) are merged.
   The committed `instance/owner-strings.txt` was derived from the instance's own domain, email and keys; the owner extends it.
+- **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
+  to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
+  example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when
+  it is absent; the owner's repo still runs it in full. The export's own `ci.yml` is stage 4, task 4.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's
