@@ -192,7 +192,9 @@ NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no envir
 # Dispatch inputs the old workflow did not have, and inputs whose form changed.
 NEW_INPUTS = {"deploy": {"confirm": "the edge host's name, typed; anything else stops the run before a secret is read"}}
 # Optional dispatch inputs the old workflow did not have: the boolean's name and why.
-NEW_OPTIONAL_INPUTS = {"init-secrets": {"split": "moves the old edge.sops.yaml into the owners' files (stage 3 task 5)"}}
+NEW_OPTIONAL_INPUTS = {"init-secrets": {"split": "moves the old edge.sops.yaml into the owners' files (stage 3 task 5)"},
+                       "check-instance": {"start_images": "the template's images are placeholders (stage 4 task 4)",
+                                          "require_rules": "the template has no home peers (stage 4 task 4)"}}
 # Dispatch inputs that changed: (what the old one held, what the caller's holds now, why).
 PLAN_LINE = " plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing."
 CHANGED_INPUTS = {"deploy": {"mode": (

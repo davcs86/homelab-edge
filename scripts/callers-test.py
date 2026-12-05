@@ -187,7 +187,11 @@ class Callers(unittest.TestCase):
         check = workflow("edge-check-instance.yml")
         self.assertEqual(check["permissions"], {"contents": "read"})
         self.assertFalse(reads_a_secret("edge-check-instance.yml"))
-        self.assertIn("--require-docker --require-rules", check["jobs"]["check"]["steps"][-1]["run"])
+        run = check["jobs"]["check"]["steps"][-1]["run"]
+        for flag in ("--require-docker", "--require-rules", "--start-images"):
+            self.assertIn(flag, run)
+        inputs = check[True]["workflow_call"]["inputs"]  # the owner's callers pass neither, so both stay on
+        self.assertEqual((inputs["start_images"]["default"], inputs["require_rules"]["default"]), (True, True))
 
 
 class Confirm(unittest.TestCase):
@@ -353,6 +357,9 @@ class Pins(unittest.TestCase):
         good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A)),
                 "verify.yml": caller_text(remote.format("verify", SHA_A))}
         self.assertEqual(self.problems(good), (0, f"2 caller(s) at o/platform@{SHA_A}"))
+        sha256 = "c" * 64  # a SHA-256 repository's commit
+        self.assertEqual(self.problems({"deploy.yml": caller_text(remote.format("deploy", sha256))}), (0, f"1 caller(s) at o/platform@{sha256}"))
+        self.assertEqual(self.problems({"deploy.yml": caller_text(remote.format("deploy", "c" * 50))})[0], 1)
         self.assertEqual(self.problems({"other.yml": yaml.safe_dump({"on": "push", "jobs": {"a": {"steps": []}}})}),
                          (3, "no caller workflows in this instance"))
         cases = {
