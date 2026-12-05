@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "instance.schema.json",
+  "title": "The values an instance sets for the platform",
+  "description": "Every value the platform reads from an instance's inventory group_vars with no default of its own: roles define none, so an instance must set each. The example instance sets them all.",
+  "type": "object",
+  "required": [
+    "acme_email",
+    "acme_zone",
+    "admin_ssh_public_keys",
+    "admin_user",
+    "app_agent_port",
+    "app_ui_port",
+    "authelia_ldap_bind_email",
+    "authelia_ldap_bind_user",
+    "authelia_oidc_clients",
+    "authelia_port",
+    "authelia_public_hostname",
+    "backup_age_recipients",
+    "backup_local_retention_days",
+    "backup_remote_enabled",
+    "backup_schedule",
+    "body_limits",
+    "deploy_ssh_public_key",
+    "deploy_user",
+    "do_backups",
+    "do_droplet_name",
+    "do_firewall_name",
+    "do_ipv6",
+    "do_monitoring",
+    "do_region",
+    "do_size",
+    "do_tag",
+    "domain",
+    "edge_monitors",
+    "edge_root",
+    "edge_sites",
+    "edge_tailnet_hostname",
+    "ephemeral_inactivity_timeout",
+    "gatus_port",
+    "headscale_hostname",
+    "headscale_users",
+    "heartbeat_backup_interval",
+    "heartbeat_pgbackrest_interval",
+    "lldap_base_dn",
+    "lldap_ui_port",
+    "lldap_ui_private_hostname",
+    "magicdns_base_domain",
+    "ntfy_admin_user",
+    "ntfy_alert_topic",
+    "ntfy_private_hostname",
+    "pgbackrest_repo_enabled",
+    "private_zone",
+    "public_app_hostname",
+    "public_zone",
+    "ratelimit",
+    "reboot_schedule",
+    "ssh_public_allow_cidrs",
+    "sso_groups",
+    "sso_smtp",
+    "staging_vm_ips",
+    "status_private_hostname",
+    "tailnet_v4_prefix",
+    "tailnet_v6_prefix"
+  ],
+  "properties": {
+    "acme_email": {
+      "type": "string"
+    },
+    "acme_zone": {
+      "type": "string"
+    },
+    "admin_ssh_public_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "admin_user": {
+      "type": "string"
+    },
+    "app_agent_port": {
+      "type": "integer"
+    },
+    "app_ui_port": {
+      "type": "integer"
+    },
+    "authelia_ldap_bind_email": {
+      "type": "string"
+    },
+    "authelia_ldap_bind_user": {
+      "type": "string"
+    },
+    "authelia_oidc_clients": {
+      "type": "array"
+    },
+    "authelia_port": {
+      "type": "integer"
+    },
+    "authelia_public_hostname": {
+      "type": "string"
+    },
+    "backup_age_recipients": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "backup_local_retention_days": {
+      "type": "integer"
+    },
+    "backup_remote_enabled": {
+      "type": "boolean"
+    },
+    "backup_schedule": {
+      "type": "string"
+    },
+    "body_limits": {
+      "type": "object"
+    },
+    "deploy_ssh_public_key": {
+      "type": "string"
+    },
+    "deploy_user": {
+      "type": "string"
+    },
+    "do_backups": {
+      "type": "boolean"
+    },
+    "do_droplet_name": {
+      "type": "string"
+    },
+    "do_firewall_name": {
+      "type": "string"
+    },
+    "do_ipv6": {
+      "type": "boolean"
+    },
+    "do_monitoring": {
+      "type": "boolean"
+    },
+    "do_region": {
+      "type": "string"
+    },
+    "do_size": {
+      "type": "string"
+    },
+    "do_tag": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "edge_monitors": {
+      "type": "array"
+    },
+    "edge_root": {
+      "type": "string"
+    },
+    "edge_sites": {
+      "type": "array"
+    },
+    "edge_tailnet_hostname": {
+      "type": "string"
+    },
+    "ephemeral_inactivity_timeout": {
+      "type": "string"
+    },
+    "gatus_port": {
+      "type": "integer"
+    },
+    "headscale_hostname": {
+      "type": "string"
+    },
+    "headscale_users": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "heartbeat_backup_interval": {
+      "type": "string"
+    },
+    "heartbeat_pgbackrest_interval": {
+      "type": "string"
+    },
+    "lldap_base_dn": {
+      "type": "string"
+    },
+    "lldap_ui_port": {
+      "type": "integer"
+    },
+    "lldap_ui_private_hostname": {
+      "type": "string"
+    },
+    "magicdns_base_domain": {
+      "type": "string"
+    },
+    "ntfy_admin_user": {
+      "type": "string"
+    },
+    "ntfy_alert_topic": {
+      "type": "string"
+    },
+    "ntfy_private_hostname": {
+      "type": "string"
+    },
+    "pgbackrest_repo_enabled": {
+      "type": "boolean"
+    },
+    "private_zone": {
+      "type": "string"
+    },
+    "public_app_hostname": {
+      "type": "string"
+    },
+    "public_zone": {
+      "type": "string"
+    },
+    "ratelimit": {
+      "type": "object"
+    },
+    "reboot_schedule": {
+      "type": "string"
+    },
+    "ssh_public_allow_cidrs": {
+      "type": "array"
+    },
+    "sso_groups": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sso_smtp": {
+      "type": "object"
+    },
+    "staging_vm_ips": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status_private_hostname": {
+      "type": "string"
+    },
+    "tailnet_v4_prefix": {
+      "type": "string"
+    },
+    "tailnet_v6_prefix": {
+      "type": "string"
+    }
+  }
+}
