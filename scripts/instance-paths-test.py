@@ -223,7 +223,9 @@ class Paths(unittest.TestCase):
                 self.assertNotIn("Ran ", r.stderr)
         suites = [p for p in sorted(ROOT.glob("scripts/*-test.py")) if re.search(r"^import (?:instance|tenant_test_vars)\b", p.read_text(), re.M)]
         self.assertEqual([str(p.relative_to(ROOT)) for p in suites if "\ntenant_test_vars.require_example()\n" not in p.read_text()],
-                         [OWNER_BOUND])
+                         [OWNER_BOUND] if (ROOT / OWNER_BOUND).exists() else [])
+        if not (ROOT / OWNER_BOUND).exists():
+            return  # the platform's own tree: the owner's repo holds that suite
         # The stated exception (it names the owner's commsgun and happybabytracker): it refuses the example.
         r = subprocess.run([sys.executable, str(ROOT / OWNER_BOUND)], capture_output=True, text=True,
                            env=child_env({"EDGE_INSTANCE_DIR": str(ROOT / "examples/instance"), "EDGE_CHECK_INSTANCE": "1"}))
@@ -246,6 +248,8 @@ class Paths(unittest.TestCase):
             try:
                 for value in (None, "", rel.name, d):
                     with self.subTest(value=value):
+                        if value in (None, "") and not (ROOT / instance.DEFAULT).is_dir():
+                            continue  # the default place holds the owner's instance, which the platform's tree lacks
                         env = child_env()
                         if value is not None:
                             env["EDGE_INSTANCE_DIR"] = value
@@ -651,6 +655,7 @@ LIMIT_HOST = STAGING_APP or next(iter(_GROUPS["edge"]["hosts"]))  # the trimmed 
 WARNING = "[WARNING]"
 
 
+@unittest.skipUnless((ROOT / instance.DEFAULT / "inventory/hosts.yml").exists(), "the owner's instance is the default inventory")
 class Plays(unittest.TestCase):
     """Every playbook loads the instance without a warning, and refuses an inventory that is not the instance's under any
     --limit and --tags, before any play reaches a host. Runs in a throwaway checkout whose inventories reach no real host."""

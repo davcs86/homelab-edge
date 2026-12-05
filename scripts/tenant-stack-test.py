@@ -905,7 +905,8 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
         with os.fdopen(os.open(d / "vars.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             json.dump({"tenant_inputs": mt.VARS, "fixture_root": str(d / "fixtures"), "control": JINJA,
                        "edge_secrets": FIXTURE_VALUES, "ansible_python_interpreter": sys.executable}, f)
-        env = child_env({"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
+        env = child_env({"ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_INVENTORY": str(instance.inventory_file()),
+                         "ANSIBLE_FILTER_PLUGINS": f"{ROOT / 'filter_plugins'}:{d / 'filters'}",
                          "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         r = run(ansible_playbook(), "-c", "local", str(d / "play.yml"), "-e", f"@{d / 'vars.json'}", env=env, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

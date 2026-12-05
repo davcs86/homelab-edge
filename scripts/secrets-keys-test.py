@@ -139,7 +139,9 @@ class Repository(unittest.TestCase):
         with repo_switch(False):
             self.assertEqual(secret_keys.used_keys() & pgbackrest, set())
         with repo_on():  # the CA key only signs; no role reads it
-            self.assertEqual(secret_keys.used_keys() & pgbackrest, pgbackrest - {"pgbackrest_tls_ca_key"})
+            unread = {"pgbackrest_tls_ca_key"} | (set() if (Path(__file__).resolve().parent.parent / "roles/db_host").is_dir() else {  # the DB host, the home side's, reads these
+                "pgbackrest_db_server_crt", "pgbackrest_db_server_key", "pgbackrest_tls_client_crt", "pgbackrest_tls_client_key"})
+            self.assertEqual(secret_keys.used_keys() & pgbackrest, pgbackrest - unread)
 
     def test_the_extractor_still_sees_every_form_in_the_real_roles(self):
         with repo_on():

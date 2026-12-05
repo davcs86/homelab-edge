@@ -86,6 +86,8 @@ class CallSites(unittest.TestCase):
         for co in self.checkouts():
             co.write("edge.sops.yaml", {"probe_value": "decrypted-TEST"})
             for path in ("playbooks/site.yml", "playbooks/app.yml", "playbooks/db.yml", "playbooks/bootstrap-users.yml"):
+                if not (ROOT / path).exists():
+                    continue  # the home side's play, held by the home repo
                 load = task(path, "Load secrets")
                 check = {"name": "Decrypted", "ansible.builtin.assert": {"that": "edge_secrets.probe_value == 'decrypted-TEST'"}}
                 self.play(co, [load, check], {})
@@ -164,7 +166,7 @@ class ExampleSecrets(unittest.TestCase):
 
     def flat(self):
         names = ("platform.sops.yaml", "home.sops.yaml", "tenants/ok.sops.yaml", "tenants/ok-files.sops.yaml")
-        return {k: v for n in names for k, v in init_secrets.flatten(n, self.decrypt(n)).items()}
+        return {k: v for n in names if (self.secrets / n).exists() for k, v in init_secrets.flatten(n, self.decrypt(n)).items()}
 
     def test_an_unchanged_run_writes_nothing_and_a_rotation_rewrites_that_key_only(self):
         files = {str(p.relative_to(self.secrets)): p.read_bytes() for p in self.secrets.rglob("*") if p.is_file()}
