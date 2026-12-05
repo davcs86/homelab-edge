@@ -96,7 +96,7 @@ def standin_fixtures(dest: Path, broken=(), registry_edit=None):
     shutil.copytree(FIXTURES, dest, dirs_exist_ok=True)
     v = {**PLATFORM, **tenant_test_vars.registry_vars(tenant_test_vars.FIXTURE_REGISTRY)}
     for entry in v["edge_tenants"]:
-        path = dest / entry["manifest"]
+        path = dest / tenant_model.manifest_path(entry)
         manifest = yaml.safe_load(path.read_text())
         for image in manifest["images"].values():
             image["repository"] = STANDIN_REPO

@@ -431,13 +431,19 @@ def _strings(value, where: str):
             yield from _strings(v, f"{where}[{i}]")
 
 
+def manifest_path(entry: dict) -> str:
+    """The registry's `manifest` is a path, or a record {path, source, commit} once a bump has vendored it."""
+    manifest = entry["manifest"]
+    return manifest["path"] if isinstance(manifest, dict) else manifest
+
+
 def _build_tenant(entry: dict, root: Path, vars: dict, links: dict, directory_link: dict | None) -> dict:
     name = entry["name"]
 
     def fail(message: str):
         return TenantError(name, message)
 
-    manifest = yaml.safe_load((root / entry["manifest"]).read_text())
+    manifest = yaml.safe_load((root / manifest_path(entry)).read_text())
     _validate("tenant-manifest.schema.json", manifest, name)
     for where, pattern in _patterns(manifest, ""):
         if len(pattern) > MAX_PATTERN_LENGTH:
@@ -1008,7 +1014,7 @@ def bump_matrix(vars: dict, root: Path) -> list[dict]:
         if e["name"] in skipped:
             continue
         images = []
-        for key, image in yaml.safe_load((Path(root) / e["manifest"]).read_text())["images"].items():
+        for key, image in yaml.safe_load((Path(root) / manifest_path(e)).read_text())["images"].items():
             repository = e["images"][key]["repository"]
             if repository != image["repository"]:
                 raise TenantError(e["name"], f"images.{key}.repository {repository} is not the manifest's {image['repository']}")

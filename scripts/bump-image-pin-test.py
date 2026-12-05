@@ -22,7 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bump_image_pin as bump  # noqa: E402
 import instance  # noqa: E402
+import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
+import vendor_manifest  # noqa: E402
 from child_env import child_env, isolate, caller_path, patched_environ  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
@@ -385,10 +387,10 @@ class Workflow(unittest.TestCase):
         self.assertEqual({k: job["with"][k] for k in ("tenant", "digests")}, {"tenant": "${{ inputs.tenant }}", "digests": "${{ inputs.digests }}"})
 
     @unittest.skipUnless(HAS_CALLER, "the caller is the owner's")
-    def test_the_caller_grants_exactly_what_the_bump_job_asks_for_and_passes_no_secret(self):
+    def test_the_caller_grants_exactly_what_the_bump_job_asks_for_and_inherits_its_secrets(self):
         (job,) = yaml.safe_load(CALLER.read_text())["jobs"].values()
         self.assertEqual(job["permissions"], bump_job()["permissions"])
-        self.assertNotIn("secrets", job)  # the workflow token reaches a called workflow by itself
+        self.assertEqual(job["secrets"], "inherit")  # the optional TENANT_READ_TOKEN; the workflow token reaches it by itself
         self.assertNotIn("secrets.", CALLER.read_text())
 
     def test_permissions_are_read_by_default_and_write_only_in_bump(self):
@@ -417,7 +419,8 @@ class Workflow(unittest.TestCase):
         for name, job in jobs().items():
             self.assertNotIn("environment", job, name)
         text = WF.read_text()
-        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GITHUB_TOKEN"})
+        # TENANT_READ_TOKEN is optional and only reads a private tenant repository's edge-tenant.yml
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GITHUB_TOKEN", "TENANT_READ_TOKEN"})
         self.assertNotIn("PUSH_TOKEN", text)
         holders = [s for job in jobs().values() for s in job["steps"] if "secrets." in yaml.safe_dump(s)]
         self.assertEqual(holders, [script_step()])
@@ -452,7 +455,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(matrix_step()["env"], {"TENANT": "${{ inputs.tenant }}", "DIGESTS": "${{ inputs.digests }}"})
         self.assertEqual(script_step()["run"], "scripts/bump-tenant.sh")
         self.assertEqual(script_step()["env"], {"TENANT_JSON": "${{ toJSON(matrix) }}", "DIGESTS": "${{ inputs.digests }}",
-                                                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}", "GH_REPO": "${{ github.repository }}"})
+                                                "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}", "GH_REPO": "${{ github.repository }}",
+                                                "TENANT_READ_TOKEN": "${{ secrets.TENANT_READ_TOKEN }}"})
         ran = [s.get("name", s.get("uses", s.get("run"))) for s in bump_job()["steps"]][2:]
         self.assertEqual(ran, ["./platform/.github/actions/instance", script_step()["name"], "The platform's tree is unchanged"])
         self.assertIn("./platform/.github/actions/instance", [s.get("uses") for s in jobs()["matrix"]["steps"]])  # the instance, resolved once
@@ -617,6 +621,34 @@ sys.exit(rc)
 """
 
 
+VENDOR_SHIM = """import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("vendor_manifest", os.environ["VENDOR_REAL"])
+vm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vm)
+
+
+def fake(url, token):
+    with open(os.environ["FAKE_LOG"], "a") as f:
+        f.write(json.dumps({"cmd": "vendor_manifest.py", "argv": sys.argv[1:], "url": url, "token": token}) + "\\n")
+    mode = os.environ["FAKE_MANIFEST_MODE"]
+    if mode == "absent":
+        return None
+    return open(os.environ["FAKE_MANIFEST_FILE"], "rb").read() if mode == "present" else mode.encode()
+
+
+sys.exit(vm.main(sys.argv[1:], fetch=fake))
+"""
+
+
+TENANTS = instance.tenants_dir(Path()).as_posix()
+
+
+def manifest_text(tenant):
+    """A manifest the platform's schema accepts: the example's own."""
+    entry = next(e for e in yaml.safe_load(instance.registry_file().read_text())["edge_tenants"] if e["name"] == tenant)
+    return (instance.instance_dir() / tenant_model.manifest_path(entry)).read_text()
+
+
 @functools.cache
 def matrix():
     out = subprocess.run([sys.executable, str(ROOT / "scripts/tenant_model.py"), "bump-matrix"], cwd=ROOT,
@@ -655,7 +687,7 @@ def new_paths(d):
 
 def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs=None, ci_runs=None, behind="0",
              digests=None, digests_raw=None, tenant_json=None, forged_revision=None,
-             forged_previous=None, fail=None, extra_docs="", all_pins=False):
+             forged_previous=None, fail=None, extra_docs="", all_pins=False, manifest="present", read_token=None, vendored_before=False):
     """Runs scripts/bump-tenant.sh on a fake registry, git and gh."""
     item = item or matrix()[tenant]
     n = len(item["images"])
@@ -669,6 +701,16 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
             p.parent.mkdir(parents=True, exist_ok=True)
         Path(d, "scripts").mkdir()
         Path(d, "scripts/bump_image_pin.py").write_text(SHIM)
+        Path(d, "scripts/vendor_manifest.py").write_text(VENDOR_SHIM)
+        entry_path = f"{TENANTS}/{item['tenant']}/manifest.yml"
+        Path(d, INST, entry_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(d, INST, entry_path).write_text("old: true\n")
+        instance.registry_file(Path(d, INST)).write_text(
+            f"---\n# kept\nedge_tenants:\n  - name: other\n    source: example/other\n    manifest: {TENANTS}/other/manifest.yml\n"
+            f"  - name: {item['tenant']}\n    source: {item['source']}\n    manifest: {entry_path}\n    # kept too\n    subnet: 172.16.200.0/28\n")
+        Path(d, "manifest.yml").write_text(manifest_text(item["tenant"]))
+        if vendored_before:
+            Path(d, INST, entry_path).write_text(manifest_text(item["tenant"]))
         versions.write_text(
             "".join(f'{i["pin"]}: "{i["repository"]}@{OLDS[k]}"\n' for k, i in enumerate(item["images"]))
             + "".join(other_pin_line(i) for i in others))
@@ -686,7 +728,11 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
                          "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
                          "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
                          "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
-                         "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST))})
+                         "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST)),
+                         "VENDOR_REAL": str(ROOT / "scripts/vendor_manifest.py"), "FAKE_MANIFEST_FILE": str(Path(d, "manifest.yml")),
+                         "FAKE_MANIFEST_MODE": manifest})
+        if read_token:
+            env["TENANT_READ_TOKEN"] = read_token
         if forged_revision is not None:
             env["FAKE_OUTPUT_REVISION"] = forged_revision
         if forged_previous is not None:
@@ -705,7 +751,9 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
                 c["in"], c["argv"] = (c["argv"][1], c["argv"][2:]) if c["argv"][:1] == ["-C"] else (None, c["argv"])
         return {"rc": r.returncode, "out": r.stdout + r.stderr, "summary": summary.read_text() if summary.exists() else "",
                 "calls": calls,
-                "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists()}
+                "versions": versions.read_text(), "docs": docs.read_text(), "pwned": Path(d, "pwned").exists(),
+                "registry": instance.registry_file(Path(d, INST)).read_text(),
+                "manifest": Path(d, INST, entry_path).read_text(), "manifest_expected": Path(d, "manifest.yml").read_text()}
 
 
 def other_pin_line(image):
@@ -723,6 +771,42 @@ def calls_of(run, cmd, verb=None):
 def created_pr(run):
     prs = calls_of(run, "gh", "create")
     return prs[0] if prs else None
+
+
+class VendorRecord(unittest.TestCase):
+    TEXT = "edge_tenants:\n  - name: a\n    manifest: m/a.yml\n  - name: b\n    manifest: {path: m/b.yml, source: o/b, commit: " + "1" * 40 + "}\n"
+
+    def test_a_string_becomes_a_record_and_a_record_is_updated(self):
+        out = vendor_manifest.with_record(self.TEXT, "a", "m/a.yml", "o/a", "2" * 40)
+        self.assertIn("    manifest: {path: m/a.yml, source: o/a, commit: " + "2" * 40 + "}\n", out)
+        self.assertIn("    manifest: {path: m/b.yml, source: o/b, commit: " + "1" * 40 + "}\n", out)
+        out = vendor_manifest.with_record(out, "b", "m/b.yml", "o/b", "3" * 40)
+        self.assertEqual(out.count("3" * 40), 1)
+        self.assertEqual(out.count("1" * 40), 0)
+
+    def test_an_unknown_tenant_or_a_block_manifest_is_refused(self):
+        with self.assertRaises(vendor_manifest.Refused):
+            vendor_manifest.with_record(self.TEXT, "c", "m/c.yml", "o/c", "2" * 40)
+        with self.assertRaises(vendor_manifest.Refused):
+            vendor_manifest.with_record("edge_tenants:\n  - name: a\n    manifest:\n      path: m/a.yml\n", "a", "m/a.yml", "o/a", "2" * 40)
+
+
+class RegistrySchema(unittest.TestCase):
+    def errors(self, manifest):
+        from jsonschema import Draft202012Validator
+        schema = json.loads((ROOT / "schemas/tenant-registry.schema.json").read_text())
+        entry = {"name": "t", "manifest": manifest, "images": {}, "subnet": "172.16.200.0/28"}
+        return list(Draft202012Validator({"$ref": "#/$defs/tenant", "$defs": schema["$defs"]}).iter_errors(entry))
+
+    def test_a_path_and_a_record_are_both_a_manifest(self):
+        self.assertEqual(self.errors(f"{TENANTS}/t/manifest.yml"), [])
+        self.assertEqual(self.errors({"path": f"{TENANTS}/t/manifest.yml", "source": "o/t", "commit": "a" * 40}), [])
+
+    def test_a_record_needs_its_three_fields_in_shape(self):
+        good = {"path": f"{TENANTS}/t/manifest.yml", "source": "o/t", "commit": "a" * 40}
+        for bad in ({**good, "commit": "a" * 7}, {**good, "commit": "A" * 40}, {**good, "path": "../x.yml"},
+                    {k: v for k, v in good.items() if k != "source"}, {**good, "extra": 1}):
+            self.assertNotEqual(self.errors(bad), [], bad)
 
 
 class Tenant(unittest.TestCase):
@@ -850,6 +934,7 @@ class Tenant(unittest.TestCase):
                 newer = "newer images are"
             self.assertEqual(pr["body"], digests + (
                 f"\nSource commit, as labelled by the image (not verified): https://github.com/{item['source']}/commit/{COMMIT}\n"
+                f"Manifest: edge-tenant.yml at `{COMMIT}`, changed.\n"
                 "\nMerging this deploys nothing: run deploy (tailnet) afterwards.\n"
                 "CI for this PR was started by the bump-tenants workflow (PRs opened with the workflow token do not trigger it).\n"
                 f"This branch is rebuilt by that workflow when {newer} published; commits added to it by hand are lost.\n"))
@@ -970,12 +1055,65 @@ class Tenant(unittest.TestCase):
             self.assertEqual(run["rc"], 0, run["out"])
             self.assert_rebuilt(run, tenant)
             self.assertEqual([c["argv"] for c in calls_of(run, "git", "add")],
-                             [["add", *map(str, new_paths("<tmp>"))]])
+                             [["add", *map(str, new_paths("<tmp>")), f"<tmp>/{INST}/{TENANTS}/{tenant}/manifest.yml", str(instance.registry_file(Path(f"<tmp>/{INST}")))]])
             for other in (i for t in matrix().values() if t["tenant"] != tenant for i in t["images"]):
                 self.assertIn(other_pin_line(other), run["versions"])
                 self.assertIn(other_docs_row(other), run["docs"])
             for k, i in enumerate(item["images"]):
                 self.assertIn(f'{i["pin"]}: "{i["repository"]}@{NEWS[k]}"\n', run["versions"])
+
+    def test_manifest_is_vendored_from_the_image_commit(self):
+        run = run_bump("ok-mcp")
+        self.assertEqual(run["rc"], 0, run["out"])
+        (call,) = calls_of(run, "vendor_manifest.py")
+        self.assertEqual(call["argv"], ["--tenant", "ok-mcp", "--source", "example/ok-mcp", "--commit", COMMIT])
+        self.assertEqual(call["url"], f"https://raw.githubusercontent.com/example/ok-mcp/{COMMIT}/edge-tenant.yml")
+        self.assertEqual(run["manifest"], run["manifest_expected"])
+        record = f"    manifest: {{path: {TENANTS}/ok-mcp/manifest.yml, source: example/ok-mcp, commit: {COMMIT}}}\n"
+        self.assertIn(record, run["registry"])
+        self.assertIn("# kept\n", run["registry"])
+        self.assertIn(f"    manifest: {TENANTS}/other/manifest.yml\n", run["registry"])  # another tenant's line is not touched
+        self.assertIn("    # kept too\n    subnet: 172.16.200.0/28\n", run["registry"])
+
+    def test_missing_manifest_proposes_nothing(self):
+        run = run_bump("ok-mcp", manifest="absent")
+        self.assertEqual(run["rc"], 0, run["out"])
+        message = f"ok-mcp has no edge-tenant.yml at {COMMIT}; nothing proposed."
+        self.assertIn(f"::warning::{message}", run["out"])
+        self.assertEqual(run["summary"], f"ok-mcp has no edge-tenant.yml at `{COMMIT}`; nothing proposed.\n")
+        self.assert_nothing_written(run)
+        self.assertEqual(run["manifest"], "old: true\n")
+        self.assertNotIn("commit:", run["registry"])
+
+    def test_invalid_manifest_is_refused_and_nothing_proposed(self):
+        run = run_bump("ok-mcp", manifest="not: a manifest\n")
+        self.assertEqual(run["rc"], 1, run["out"])
+        self.assertIn("does not match schemas/tenant-manifest.schema.json", run["out"])
+        self.assertIn("ok-mcp: its edge-tenant.yml at", run["out"])
+        self.assert_nothing_written(run)
+        self.assertEqual(run["manifest"], "old: true\n")
+
+    def test_manifest_change_appears_in_the_pr_diff(self):
+        changed = run_bump("ok-mcp")
+        self.assertIn("Manifest: edge-tenant.yml at `" + COMMIT + "`, changed.\n", created_pr(changed)["body"])
+        same = run_bump("ok-mcp", vendored_before=True)
+        self.assertEqual(same["rc"], 0, same["out"])
+        self.assertIn("Manifest: edge-tenant.yml at `" + COMMIT + "`, unchanged.\n", created_pr(same)["body"])
+        self.assertEqual([c["argv"][0] for c in calls_of(same, "git", "add")], ["add"])  # the record is staged even when the file is not new
+
+    def test_private_source_uses_the_read_token(self):
+        run = run_bump("ok-mcp", read_token="tok_PRIVATE")
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual(calls_of(run, "vendor_manifest.py")[0]["token"], "tok_PRIVATE")
+        self.assertNotIn("tok_PRIVATE", run["out"] + run["summary"] + created_pr(run)["body"])
+        self.assertIsNone(calls_of(run_bump("ok-mcp"), "vendor_manifest.py")[0]["token"])
+
+    def test_an_unlabelled_image_keeps_its_manifest(self):
+        run = run_bump("ok-mcp", labels=[None])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertEqual(calls_of(run, "vendor_manifest.py"), [])
+        self.assertIn("Manifest: not vendored (the images carry no source commit).\n", created_pr(run)["body"])
+        self.assertEqual(run["manifest"], "old: true\n")
 
     def test_an_unanswered_compare_leaves_the_pr_as_is_and_fails(self):
         title = title_for(matrix()["ok-mcp"], NEWS)

@@ -118,6 +118,7 @@ jobs:
           TENANT_JSON: ${{ toJSON(matrix) }}
           DIGESTS: ${{ inputs.digests }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TENANT_READ_TOKEN: ${{ secrets.TENANT_READ_TOKEN }}
           GH_REPO: ${{ github.repository }}   # gh must not infer the repository from the platform's tree
         shell: bash
         run: scripts/bump-tenant.sh

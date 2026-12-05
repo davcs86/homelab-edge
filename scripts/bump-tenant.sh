@@ -208,9 +208,38 @@ if [ -n "$rejected" ] && [ "$behind" = 0 ]; then
   echo "${rejected_md} rejected (PR closed without merging: ${rejected}); not proposed again." >>"$GITHUB_STEP_SUMMARY"
   exit 0
 fi
+# The tenant's manifest is vendored from the commit its images were built from; an unlabelled image keeps the one in place.
+vendored=()
+manifest_line="Manifest: not vendored (the images carry no source commit)."
+if [[ "$REVISION" =~ $revision_re ]]; then
+  vout="${RUNNER_TEMP}/vendor-manifest.out"
+  status=0
+  python3 scripts/vendor_manifest.py --tenant "$tenant" --source "$source_repo" --commit "$REVISION" >"$vout" || status=$?
+  case "$status" in
+    0) ;;
+    3)
+      echo "::warning::${tenant} has no edge-tenant.yml at ${REVISION}; nothing proposed."
+      echo "${tenant} has no edge-tenant.yml at \`${REVISION}\`; nothing proposed." >>"$GITHUB_STEP_SUMMARY"
+      exit 0
+      ;;
+    *) refuse "${tenant}: its edge-tenant.yml at ${REVISION} could not be vendored" ;;
+  esac
+  manifest_changed=""
+  while IFS='=' read -r key value; do
+    case "$key" in
+      manifest | registry) vendored+=("$value") ;;
+      manifest_changed) manifest_changed="$value" ;;
+      *) refuse "${tenant}: vendor_manifest.py wrote an unexpected output line" ;;
+    esac
+  done <"$vout"
+  if [ "${#vendored[@]}" != 2 ] || ! [[ "$manifest_changed" =~ ^(true|false)$ ]]; then
+    refuse "${tenant}: vendor_manifest.py reported no manifest and registry"
+  fi
+  manifest_line="Manifest: edge-tenant.yml at \`${REVISION}\`, $([ "$manifest_changed" = true ] && echo changed || echo unchanged)."
+fi
 # The instance may sit outside the directory this runs in: git works in the repository that holds it.
 git -C "$EDGE_INSTANCE_DIR" checkout -B "$branch"
-git -C "$EDGE_INSTANCE_DIR" add "$versions" "$docs"
+git -C "$EDGE_INSTANCE_DIR" add "$versions" "$docs" "${vendored[@]}"
 git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
   commit -m "$title"
 # One branch, rebuilt from main each time: the force push is what lets the open PR be reused.
@@ -232,6 +261,7 @@ fi
   fi
   echo
   echo "$source"
+  echo "$manifest_line"
   echo
   echo "Merging this deploys nothing: run deploy (tailnet) afterwards."
   echo "CI for this PR was started by the bump-tenants workflow (PRs opened with the workflow token do not trigger it)."

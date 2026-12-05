@@ -298,6 +298,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   shape check stays as an early, readable refusal of the common forms. `mem_limit` stays unbounded: its ceiling is the
   droplet's, an owner decision the registry review makes.
 
+- **A tenant's manifest is the tenant repository's, vendored by the bump.** The registry's `manifest` is a path or a
+  record `{path, source, commit}` (both read, so an instance migrates when its first bump lands). The bump copies
+  `edge-tenant.yml` from the images' labelled commit, so the contract and the image that implements it move in one pull
+  request; a tenant without the file at that commit is not bumped, and an unlabelled image keeps its manifest, because
+  the commit is the only thing tying the two together.
+
 ## Known traps
 
 - **sops finds `.sops.yaml` by walking up from its working directory, not from the file.** With `.sops.yaml` in
