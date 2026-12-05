@@ -1345,7 +1345,7 @@ class InstanceRules(RealModel):
         smtp = self.v["sso_smtp"]
         self.assertEqual(smtp["address"], link["address"])
         entry = next(e for e in self.v["edge_tenants"] if e["name"] == link["tenant"])
-        manifest = yaml.safe_load((instance.instance_dir() / entry["manifest"]).read_text())
+        manifest = yaml.safe_load((instance.instance_dir() / tenant_model.manifest_path(entry)).read_text())
         self.assertEqual(smtp["port"], manifest["provides"][link["provides"]]["port"])
         names = [d["server_name"] for d in tenant["secrets"].values() if d.get("kind") == "tls_set"]
         self.assertIn(smtp["tls_server_name"], names)
