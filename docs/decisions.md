@@ -261,6 +261,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   it is absent; the owner's repo still runs it in full. The export carries its own `ci.yml` and `release.yml` from `scripts/export/`
   (the owner's callers, `caddy-routing-test.sh` and the export tool itself stay behind); `scripts/platform-ci-test.py` keeps that
   CI to the owner's `ci.yml` less the home side, so the two cannot drift. `release.yml` tags a version once CI Gate is green on `main`.
+- **An instance's required values are a schema** (stage 4, task 4, step 1). Roles define no defaults for the values an instance
+  sets in `inventory/group_vars/all/main.yml`, so `schemas/instance.schema.json` requires all of them (the example's) with their
+  types; `scripts/instance_schema.py` runs from `check-instance.sh` and names a missing or mistyped key, never a value. It imports
+  nothing that builds the model, which would stop with a traceback holding the value.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's

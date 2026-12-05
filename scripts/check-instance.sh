@@ -110,6 +110,7 @@ else
   skipped "policy tests" "no Docker daemon" "$require_docker"
 fi
 
+run "the instance sets every value the platform needs, of the right type (schemas/instance.schema.json)" python3 scripts/instance_schema.py
 run "fake secrets of a usable shape for every key of the core SOPS files" python3 scripts/check_instance.py fakes "$work/fake-secrets.json"
 run "the tenant model as the edge play builds it" python3 scripts/tenant_test_vars.py --out "$work/model.json"
 mkdir -p "$work/render"
