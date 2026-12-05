@@ -135,7 +135,7 @@ def test_mismatched_pins_fail_check_instance(self): ... # fixture instance with 
 - Modify: `playbooks/db.yml`, `playbooks/app.yml` (shared roles come from the platform tree), home tests
 
 **Interfaces:**
-- The home workflows check out three trees: the caller (instance) at `.`, `davcs86/homelab-edge` at `home_ref` into `home/`, and `davcs86/homelab-node-edge` at `platform_ref` into `platform/`. `ANSIBLE_ROLES_PATH` is `home/roles:platform/roles`; the setup action, `scripts/runner-tailnet.sh` and the sops and tailscale pins come from `platform/`.
+- The home workflows check out three trees: the caller (instance) at `.`, the home repo at `home_ref` into `home/` (`davcs86/homelab-edge` until stage 6's cutover, then `davcs86/homelab-node-home`), and `davcs86/homelab-node-edge` at `platform_ref` into `platform/`. `ANSIBLE_ROLES_PATH` is `home/roles:platform/roles`; the setup action, `scripts/runner-tailnet.sh` and the sops and tailscale pins come from `platform/`.
 - Inputs `home_ref` and `platform_ref`; secrets inherited from the config repo.
 
 - [ ] **Step 1: Write the failing test** `scripts/home-callers-test.py`: three checkouts, the roles path, no copy of `roles/tailnet_host` or `roles/docker` left in the home tree after Task 7.

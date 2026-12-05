@@ -29,6 +29,11 @@ Settled while building stage 3 Task 4e and exporting the platform; stage 6 start
 - **Tests that read the DB host's roles.** The export excludes `roles/db_host`, so tests that need those roles fail in the exported platform (seen: `secrets-keys`' pgBackRest switch test). They move with the home side or run only when the role is present.
 - **No silent skips.** The home CI fails when a home-bound suite runs with its `home_only` tests skipped.
 
+- **Home workflows' checkouts.** `home_ref` is a commit of `davcs86/homelab-node-home` and `platform_ref` one of `davcs86/homelab-node-edge`. Platform workflows differ: they check the platform out at `job.workflow_sha` and take no `platform_ref` input (stage 4 Task 4), so Task 1 decides whether the home workflows follow that shape (own commit from `job.workflow_sha`, platform commit from an input) or keep both inputs.
+- **Platform code that names the owner's home keys.** `CORE_OIDC_CLIENT_KEYS` (xstockstrat), `db_role_xstockstrat_*` and `app_gate_xstockstrat_*` in `scripts/core_secret_keys.py` and `scripts/init_secrets.py` still sit in the platform. Task 1 moves them to the home side or makes them data in `home.sops.yaml`'s owner list.
+- **Secrets and the schema.** The home side's secrets are `home.sops.yaml` (stage 3 Task 5); the platform's `edge.sops.yaml` fallback goes away in Task 5 part 3, before the home callers repoint. The home instance values validate against `schemas/instance.schema.json` plus `schemas/instance-home.schema.json`.
+- **The callers.** `db-host.yml` and `app-host.yml` callers (stage 4 Task 6) are created in the private config repo against `davcs86/homelab-node-home` directly once it exists; until then they pin a `homelab-edge` commit.
+
 ## Review Focus
 
 1. The home workflows run with a platform commit that lacks a role they need: they fail at checkout or syntax check, before touching a host. (Task 1)
@@ -59,7 +64,7 @@ Settled while building stage 3 Task 4e and exporting the platform; stage 6 start
 
 **Files (in `homelab-node-edge-config-private`):** `.github/workflows/db-host.yml`, `.github/workflows/app-host.yml`, `.github/dependabot.yml`
 
-**Interfaces:** each caller's `uses:` changes from `davcs86/homelab-edge/.github/workflows/home-<name>.yml@<sha>` to `davcs86/homelab-node-home/.github/workflows/home-<name>.yml@<sha>`, with `home_ref` equal to that commit and `platform_ref` unchanged. The platform's `check-instance` already requires each caller's inputs to match its pin.
+**Interfaces:** each caller's `uses:` changes from `davcs86/homelab-edge/.github/workflows/home-<name>.yml@<sha>` to `davcs86/homelab-node-home/.github/workflows/home-<name>.yml@<sha>`, with `home_ref` equal to that commit: `home_ref` names `davcs86/homelab-node-home` from here on, and the home workflows check that repository out into `home/` (no `davcs86/homelab-edge` checkout remains). `platform_ref` is unchanged. The platform's `check-instance` already requires each caller's inputs to match its pin.
 
 - [ ] **Step 1: Change the two callers;** `check-instance` green.
 - [ ] **Step 2: Owner runs** `db-host` and `app-host` in their verify modes. Expected: green.
