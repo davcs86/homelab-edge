@@ -187,7 +187,11 @@ class Callers(unittest.TestCase):
         check = workflow("edge-check-instance.yml")
         self.assertEqual(check["permissions"], {"contents": "read"})
         self.assertFalse(reads_a_secret("edge-check-instance.yml"))
-        self.assertIn("--require-docker --require-rules", check["jobs"]["check"]["steps"][-1]["run"])
+        run = check["jobs"]["check"]["steps"][-1]["run"]
+        for flag in ("--require-docker", "--require-rules", "--start-images"):
+            self.assertIn(flag, run)
+        inputs = check[True]["workflow_call"]["inputs"]  # the owner's callers pass neither, so both stay on
+        self.assertEqual((inputs["start_images"]["default"], inputs["require_rules"]["default"]), (True, True))
 
 
 class Confirm(unittest.TestCase):

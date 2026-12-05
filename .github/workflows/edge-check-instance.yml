@@ -14,6 +14,14 @@ on:
         description: One tenant whose images are not started, as <tenant>=<reason>; empty starts every tenant
         type: string
         default: ""
+      start_images:
+        description: Start each tenant's pinned images on fake secrets; false for an instance whose images are placeholders (the template)
+        type: boolean
+        default: true
+      require_rules:
+        description: Count a rule that needs the home peers as failed, not skipped; false for an instance without them (the template)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -49,8 +57,12 @@ jobs:
       - name: check-instance on the caller's instance (secret values skipped without a key; tenant images started)
         env:
           START_SKIP: ${{ inputs.start_skip }}
+          START_IMAGES: ${{ inputs.start_images }}
+          REQUIRE_RULES: ${{ inputs.require_rules }}
         shell: bash
         run: |
-          skip=()
-          if [ -n "$START_SKIP" ]; then skip=(--start-skip "$START_SKIP"); fi
-          scripts/check-instance.sh "$EDGE_INSTANCE_DIR" --caddy-image edge-caddy:ci --start-images --require-docker --require-rules "${skip[@]}"
+          args=(--caddy-image edge-caddy:ci --require-docker)
+          [ "$START_IMAGES" = true ] && args+=(--start-images)
+          [ "$REQUIRE_RULES" = true ] && args+=(--require-rules)
+          if [ -n "$START_SKIP" ]; then args+=(--start-skip "$START_SKIP"); fi
+          scripts/check-instance.sh "$EDGE_INSTANCE_DIR" "${args[@]}"
