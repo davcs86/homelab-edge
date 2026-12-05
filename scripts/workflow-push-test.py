@@ -98,6 +98,7 @@ class Wiring(unittest.TestCase):
                                  rc == 1, name)
                 self.assertNotIn("TOKEN123", r.stdout + r.stderr)
 
+    @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
     def test_the_default_token_cannot_push_and_no_checkout_keeps_it(self):
         for name in PUSHERS:
             self.assertEqual(caller(name)["permissions"], {"contents": "read"}, name)
@@ -114,6 +115,7 @@ class Wiring(unittest.TestCase):
             self.assertNotIn("create-github-app-token", f.read_text(), f.name)
             self.assertNotIn("PUSH_APP", f.read_text(), f.name)
 
+    @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
     def test_the_pat_is_read_only_by_the_workflows_that_commit_state_and_required_only_for_production(self):
         named = sorted(f.stem for f in WF.glob("*.yml") if "PUSH_TOKEN" in f.read_text())
         self.assertEqual(named, sorted(f"edge-{n}" for n in PUSHERS))

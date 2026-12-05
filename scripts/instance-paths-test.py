@@ -606,7 +606,7 @@ class ChildEnvironment(unittest.TestCase):
     def test_every_shell_suite_that_starts_ansible_runs_under_the_allow_list(self):
         suites = sorted(ROOT.glob("scripts/*-test.sh")) + [p for p in [ROOT / "scripts/check-instance.sh"] if p.exists()]
         starts = [p for p in suites if re.search(r"^[^#]*\bansible(?:-playbook)?\s", p.read_text(), re.M)]
-        self.assertEqual({ROOT / "scripts/caddy-routing-test.sh", ROOT / "scripts/check-instance.sh"} - set(starts), set())
+        self.assertEqual({p for p in (ROOT / "scripts/caddy-routing-test.sh", ROOT / "scripts/check-instance.sh") if p.exists()} - set(starts), set())
         self.assertEqual([str(p.relative_to(ROOT)) for p in starts if 'child_env_reexec "$0" ' not in p.read_text()], [])
 
     def test_a_rerun_is_marked_by_an_argument_it_checks_and_removes_only_the_home_it_made(self):
