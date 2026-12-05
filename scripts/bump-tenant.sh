@@ -232,7 +232,9 @@ if [[ "$REVISION" =~ $revision_re ]]; then
       *) refuse "${tenant}: vendor_manifest.py wrote an unexpected output line" ;;
     esac
   done <"$vout"
-  [ "${#vendored[@]}" = 2 ] && [[ "$manifest_changed" =~ ^(true|false)$ ]] || refuse "${tenant}: vendor_manifest.py reported no manifest and registry"
+  if [ "${#vendored[@]}" != 2 ] || ! [[ "$manifest_changed" =~ ^(true|false)$ ]]; then
+    refuse "${tenant}: vendor_manifest.py reported no manifest and registry"
+  fi
   manifest_line="Manifest: edge-tenant.yml at \`${REVISION}\`, $([ "$manifest_changed" = true ] && echo changed || echo unchanged)."
 fi
 # The instance may sit outside the directory this runs in: git works in the repository that holds it.
