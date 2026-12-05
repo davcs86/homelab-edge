@@ -240,6 +240,11 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   every value, and deletes the old file last; a key no rule places stops it before it writes. `roles/secrets_load` merges
   the files into `edge_secrets` and refuses an instance that holds both layouts, so a deploy works before and after the split.
   The old fallback and layout go in the last part, once the owner has run `split`.
+- **A tenant's own secrets live in `secrets/tenants/<name>.sops.yaml`** (stage 3, task 5, part 2). The file holds the keys of the
+  manifest's `secrets` section (`tenant_model.owned_keys`) without the `<tenant>_` prefix; the model keeps the flat names, and
+  `flat_secrets` merges the file over `edge_secrets`, so a key absent from the file still reads from the platform file and an
+  unsplit instance renders as before. Keys of the core's own links (`oidc.web`, `ldap.bind_password`) stay in the platform file.
+  `roles/secrets_load` sets `tenant_secrets` by tenant name; `init_secrets.py` places, splits and fills them like the core files.
 - **The platform export is scanned before it leaves** (stage 4, task 3, part 1). `scripts/export-platform.sh` copies the
   tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS

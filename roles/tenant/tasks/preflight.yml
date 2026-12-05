@@ -16,7 +16,8 @@
   ansible.builtin.set_fact:
     _tenant_preflight: "{{ (_tenant_preflight | default([])) + ([item.item.name ~ ': ' ~ (_problems | join(', '))] if _problems else []) }}"
   vars:
-    _problems: "{{ item.item | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+    _flat: "{{ item.item | tenant_flat_secrets(tenant_secrets[item.item.name] | default({}), edge_secrets) }}"
+    _problems: "{{ item.item | tenant_secret_problems(_flat, {'authelia_public_hostname': authelia_public_hostname}) }}"
   loop: "{{ _tenant_dirs_now.results }}"
   loop_control:
     label: "{{ item.item.name }}"

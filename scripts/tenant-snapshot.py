@@ -49,7 +49,10 @@ def fake_secrets() -> FakeSecrets:
         if isinstance(value, list):
             return [leaf(v, f"{path}[{i}]") for i, v in enumerate(value)]
         return f"{fake(path)}@example.com" if "." in path else fake(path)
-    doc = {k: v for f in instance.secret_files() for k, v in yaml.safe_load(f.read_text()).items()}
+    core = {k: v for f in instance.secret_files() for k, v in yaml.safe_load(f.read_text()).items()}
+    vars_ = tenant_model.load_vars(*instance.edge_vars_files())
+    doc = tenant_model.flatten_files(tenant_model.build(vars_, instance.instance_dir()), core,
+                                     {n: yaml.safe_load(f.read_text()) for n, f in instance.tenant_secret_files().items()})
     return FakeSecrets({k: leaf(v, k) for k, v in doc.items() if k != "sops"})
 
 

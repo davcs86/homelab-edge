@@ -115,7 +115,8 @@ def key_sets(model: dict, vars: dict) -> dict:
 
 VARS = tenant_model.load_vars(*instance.edge_vars_files())
 PGBACKREST_REPO = bool(VARS["pgbackrest_repo_enabled"])  # the repository on the edge and the DB host's side of it
-_KEY_SETS = key_sets(tenant_model.build(VARS, instance.instance_dir()), VARS)
+MODEL = tenant_model.build(VARS, instance.instance_dir())
+_KEY_SETS = key_sets(MODEL, VARS)
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 
@@ -129,16 +130,33 @@ OWNER_OF = {
 RENAMED = {"ntfy_david_password_bcrypt": "ntfy_admin_password_bcrypt"}
 
 
+# A tenant's own keys: flat key -> (tenant, name in its file); the platform keeps the directory's and Authelia's.
+TENANT_OWNED = {flat: (t["name"], name) for t in MODEL["tenants"] for flat, name in tenant_model.owned_keys(t).items()}
+TENANT_FLAT = {v: k for k, v in TENANT_OWNED.items()}
+
+
+def tenant_file(tenant: str) -> str:
+    return f"tenants/{tenant}.sops.yaml"
+
+
 def owner_file(key: str) -> str:
+    if key in TENANT_OWNED:
+        return tenant_file(TENANT_OWNED[key][0])
     return next((f for pattern, f in OWNER_OF.items() if re.fullmatch(pattern, key)), PLATFORM_FILE)
 
 
 def place(doc: dict) -> dict[str, dict]:
-    """The document divided by owner; a file with no key is not part of the result."""
+    """The document (flat key names) divided by owner, a tenant's keys under their names in its file; a file with no key is not part of the result."""
     out: dict[str, dict] = {}
     for k, v in doc.items():
-        out.setdefault(owner_file(k), {})[k] = v
+        out.setdefault(owner_file(k), {})[TENANT_OWNED[k][1] if k in TENANT_OWNED else k] = v
     return out
+
+
+def flatten(name: str, doc: dict) -> dict:
+    """What `place` divided, put back under flat key names."""
+    tenant = Path(name).name.split(".")[0] if name.startswith("tenants/") else None
+    return {TENANT_FLAT.get((tenant, k), k) if tenant else k: v for k, v in doc.items()}
 
 
 def digest(value) -> str:
@@ -165,6 +183,7 @@ def inventory_var(name: str) -> str:
 def encrypt_to(doc: dict, out: str) -> None:
     # sops looks for .sops.yaml upwards from its working directory: the file's own, as community.sops runs it.
     plaintext, target = yaml.safe_dump(doc, sort_keys=True).encode(), Path(out).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
     encrypted = run("sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml",
                     "--filename-override", str(target), "/dev/stdin", stdin=plaintext, cwd=target.parent)
     tmp = out + ".tmp"
@@ -182,14 +201,17 @@ def decrypt(path: str | Path) -> dict:
 
 
 def split_files(secrets_dir: Path) -> list[Path]:
-    return [f for f in (secrets_dir / PLATFORM_FILE, secrets_dir / HOME_FILE) if f.is_file()]
+    return [f for f in (secrets_dir / PLATFORM_FILE, secrets_dir / HOME_FILE, *sorted((secrets_dir / "tenants").glob("*.sops.yaml"))) if f.is_file()]
+
+
+def read_flat(secrets_dir: Path) -> dict:
+    return {k: v for f in split_files(secrets_dir) for k, v in flatten(str(f.relative_to(secrets_dir)), decrypt(f)).items()}
 
 
 def fill_missing(path: str) -> None:
     """`path` is a secrets directory in the split layout or one SOPS file in the old one."""
     target = Path(path)
-    existing = split_files(target) if target.is_dir() else [target]
-    current = {k: v for f in existing for k, v in decrypt(f).items()}
+    current = read_flat(target) if target.is_dir() else decrypt(target)
     cannot = [k for k in OPERATOR_KEYS if k not in current and LEGACY_KEYS.get(k) not in current]
     if cannot:
         sys.exit(f"{path} lacks keys this mode cannot create: {', '.join(cannot)} "
@@ -258,11 +280,12 @@ def split(secrets_dir: str) -> None:
         back = decrypt(d / name)
         if {k: digest(v) for k, v in back.items()} != {k: digest(v) for k, v in doc.items()}:
             sys.exit(f"{d / name} does not decrypt to what was written; {old_file} is kept")
-        written |= back
+        written |= flatten(name, back)
     if {k: digest(v) for k, v in written.items()} != {k: digest(v) for k, v in renamed.items()}:
         sys.exit(f"the new files do not hold every value of {old_file}; it is kept")
     old_file.unlink()
-    counts = [f"{n} ({len(docs[n])} keys)" for n in (HOME_FILE, PLATFORM_FILE) if n in docs]  # file names are constants, never read from a secret
+    names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()}))]  # constants, never read from a secret
+    counts = [f"{n} ({len(docs[n])} keys)" for n in names if n in docs]
     print(f"split {LEGACY_FILE} ({len(old)} keys): " + ", ".join(counts))
 
 
@@ -381,7 +404,8 @@ def main() -> None:
     parts = place(doc)
     for name, part in parts.items():
         encrypt_to(part, str(Path(out) / name))
-    counts = [f"{n} {len(parts[n])}" for n in (HOME_FILE, PLATFORM_FILE) if n in parts]  # file names are constants, never read from a secret
+    names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()}))]  # constants, never read from a secret
+    counts = [f"{n} {len(parts[n])}" for n in names if n in parts]
     print(f"wrote {out} ({len(doc)} keys: " + ", ".join(counts) + ")")
 
 

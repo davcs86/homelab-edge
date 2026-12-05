@@ -16,6 +16,10 @@ def tenant_model(variables, root):
         raise AnsibleFilterError(f"tenant model: {e}") from None
 
 
+def tenant_flat_secrets(tenant, tenant_file, secrets):
+    return _model.flat_secrets(tenant, tenant_file or {}, secrets)
+
+
 def tenant_render(tenant, secrets, variables):
     try:
         return _model.render(tenant, secrets, variables)
@@ -29,4 +33,4 @@ def tenant_secret_problems(tenant, secrets, variables):
 
 class FilterModule:
     def filters(self):
-        return {"tenant_model": tenant_model, "tenant_render": tenant_render, "tenant_secret_problems": tenant_secret_problems}
+        return {"tenant_model": tenant_model, "tenant_flat_secrets": tenant_flat_secrets, "tenant_render": tenant_render, "tenant_secret_problems": tenant_secret_problems}
