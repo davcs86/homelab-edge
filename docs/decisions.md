@@ -258,7 +258,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when
-  it is absent; the owner's repo still runs it in full. The export's own `ci.yml` is stage 4, task 4.
+  it is absent; the owner's repo still runs it in full. The export carries its own `ci.yml` and `release.yml` from `scripts/export/`
+  (the owner's callers, `caddy-routing-test.sh` and the export tool itself stay behind); `scripts/platform-ci-test.py` keeps that
+  CI to the owner's `ci.yml` less the home side, so the two cannot drift. `release.yml` tags a version once CI Gate is green on `main`.
 - **The platform's tests run on an example instance; the owner's is validated, never asserted** (stage 3, task 2).
   `examples/instance/` is complete on `example.com` with fake secrets under a committed test key; every suite refuses any
   other instance, so a test cannot pass by reading the owner's values. The one stated exception, pending the owner's

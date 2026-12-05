@@ -362,7 +362,11 @@ def script_step():
     return next(s for s in bump_job()["steps"] if "bump-tenant.sh" in s.get("run", ""))
 
 
+HAS_CALLER = CALLER.exists()  # the owner's caller stays out of the platform's tree
+
+
 class Workflow(unittest.TestCase):
+    @unittest.skipUnless(HAS_CALLER, "the caller is the owner's")
     def test_triggers_are_schedule_and_dispatch_only(self):
         caller = yaml.safe_load(CALLER.read_text())
         on = caller[True]  # PyYAML reads the key `on` as True
@@ -380,6 +384,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(job["uses"], f"./.github/workflows/{WF.name}")
         self.assertEqual({k: job["with"][k] for k in ("tenant", "digests")}, {"tenant": "${{ inputs.tenant }}", "digests": "${{ inputs.digests }}"})
 
+    @unittest.skipUnless(HAS_CALLER, "the caller is the owner's")
     def test_the_caller_grants_exactly_what_the_bump_job_asks_for_and_passes_no_secret(self):
         (job,) = yaml.safe_load(CALLER.read_text())["jobs"].values()
         self.assertEqual(job["permissions"], bump_job()["permissions"])
@@ -459,7 +464,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["bump-tenants.yml", "edge-bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), (["bump-tenants.yml"] if HAS_CALLER else []) + ["edge-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):

@@ -1,0 +1,201 @@
+---
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:   # the bump workflow starts CI on its branch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
+      - name: yamllint
+        run: yamllint -s .
+      - name: ansible-lint
+        run: ansible-lint
+      - name: Syntax check every playbook
+        run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+      - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
+        run: python3 scripts/instance-paths-test.py
+      - name: Workflows that commit state (the token the caller names, checked first, pushed in the instance's repository)
+        run: python3 scripts/workflow-push-test.py
+      - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
+        run: python3 scripts/bump-image-pin-test.py
+      - name: Every secret key the roles read exists in the example's edge.sops.yaml
+        run: python3 scripts/secrets-keys-test.py
+      - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (the example's tenants)
+        run: python3 scripts/tenant-manifest-test.py
+      - name: Tenant snapshot tool - dotenv parser, Caddy per-host view, renames, diff, files from roles/tenant
+        run: python3 scripts/tenant-snapshot-test.py
+      - name: Gatus config renders with the expected probes (the example's sites and tenants)
+        run: python3 scripts/gatus-config-test.py
+      - name: Dead-man and boot diagnosis cover the core and every tenant project (fake docker)
+        run: python3 scripts/monitoring-test.py
+      - name: Portal zones (*.public, *.private) - names, tenant routes, tailnet DNS route
+        run: python3 scripts/portal-zones-test.py
+      - name: Authelia configuration renders to the SSO spec (portal, limits, LDAP, the example's OIDC clients)
+        run: python3 scripts/authelia-config-test.py
+      - name: SSO sync - lldap ensure and sub reconcile (fake lldap GraphQL, fake docker)
+        run: python3 scripts/sso-sync-test.py
+      - name: Backup scripts and units; a tenant's snapshot under writes, as root in a Docker-like tree
+        env:
+          EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" EDGE_INSTANCE_DIR="$EDGE_INSTANCE_DIR" \
+            python3 scripts/edge-backup-test.py
+      - name: No plaintext secrets in the instance's secrets; no age identity but the example's test key, used nowhere else
+        run: |
+          . scripts/instance.sh
+          for f in "$EDGE_SECRETS_DIR"/*.sops.yaml; do
+            [ -e "$f" ] || continue
+            grep -q '^sops:' "$f" || { echo "::error file=$f::not SOPS-encrypted"; exit 1; }
+          done
+          if git grep -lE 'AGE-SECRET-KEY-1[0-9A-Z]{58}' -- . ':!examples/instance/secrets/test-age-key.txt'; then
+            echo "::error::an age identity is committed; only examples/instance/secrets/test-age-key.txt may hold one"; exit 1
+          fi
+          test_recipient=$(EDGE_INSTANCE_DIR=examples/instance; . scripts/instance.sh; grep -oE 'age1[0-9a-z]{58}' "$EDGE_SOPS_CONFIG")
+          if git grep -lF "$test_recipient" -- . ':!examples/instance'; then
+            echo "::error::the example's test key is a recipient outside examples/instance; it protects fake values only"; exit 1
+          fi
+
+  policy:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Headscale policy parses, and its tests block passes against fake tagged nodes
+        run: scripts/policy-test.sh
+
+  tools:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: History scan and platform export, on throwaway trees
+        run: |
+          scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
+          export PATH="$RUNNER_TEMP/gitleaks-bin:$PATH"
+          scripts/history-scan-test.sh
+
+  secrets:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: init-secrets fill-missing and its workflow steps on the instance (pinned sops, throwaway ssh key)
+        env:
+          INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
+        run: python3 scripts/init-secrets-test.py
+      - name: SOPS call sites against the instance, at the default place and outside the checkout (pinned sops, throwaway key)
+        env:
+          SOPS_CALL_SITES_TEST_REQUIRE: "1"
+        run: python3 scripts/sops-call-sites-test.py
+      - name: check-instance on the example, its secrets decrypted with the committed test key
+        run: scripts/check-instance.sh examples/instance --key examples/instance/secrets/test-age-key.txt --require-docker --require-key
+
+  caddy:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
+      - name: Build Caddy with pinned plugins
+        run: |
+          v=versions.yml
+          docker build \
+            --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_VERSION="$(grep '^caddy_version:' $v | cut -d'"' -f2)" \
+            --build-arg CADDY_GO_TOOLCHAIN="$(grep '^caddy_go_toolchain:' $v | awk '{print $2}')" \
+            --build-arg CADDY_DNS_DESEC_VERSION="$(grep '^caddy_dns_desec_version:' $v | awk '{print $2}')" \
+            --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
+            -t edge-caddy:ci roles/stack/files/caddy
+      - name: Validate rendered Caddyfile
+        run: |
+          python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"
+          ansible localhost -c local -m template -a "src=roles/stack/templates/Caddyfile.j2 dest=$RUNNER_TEMP/Caddyfile" \
+            -e "@$RUNNER_TEMP/model.json"
+          docker run --rm -e DESEC_TOKEN=validate -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" edge-caddy:ci \
+            caddy validate --config /etc/caddy/Caddyfile
+
+  sso:
+    runs-on: ubuntu-24.04
+    env:
+      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
+      - name: Pinned Authelia validates the rendered config and the generated client hashes
+        env:
+          SSO_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/sso-stack-test.py
+      - name: Tenant role - compose template, a broken tenant beside healthy ones, restart on a secret-file change, pinned images
+        env:
+          TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/tenant-stack-test.py
+      - name: Plan mode - what runs for real under --check is reviewed read-only; the tenant role, retire and pre-flight in check mode
+        env:
+          TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/check-mode-test.py
+      - name: Plan report - diffs without values, tasks that would run, the allow-list
+        run: python3 scripts/plan-report-test.py
+
+  # The only check the `main` ruleset should require; skipped upstream jobs count as passing.
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [lint, policy, tools, secrets, caddy, sso]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate upstream results
+        run: |
+          echo "lint:    ${{ needs.lint.result }}"
+          echo "policy:  ${{ needs.policy.result }}"
+          echo "tools:   ${{ needs.tools.result }}"
+          echo "secrets: ${{ needs.secrets.result }}"
+          echo "caddy:   ${{ needs.caddy.result }}"
+          echo "sso:     ${{ needs.sso.result }}"
+      - name: Fail on upstream failure or cancellation
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::One or more CI jobs failed or were cancelled"
+          exit 1
