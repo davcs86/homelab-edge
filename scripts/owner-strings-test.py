@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fails when a tracked platform file matches a pattern of <instance>/owner-strings.txt (one regular expression a line, any
-case). Not searched: instance/, the home side (code and its runbooks) and scripts/owner-instance-test.py. Names
+case). Not searched: instance/, LICENSE (its holder is the owner), the home side (code and its runbooks) and scripts/owner-instance-test.py. Names
 file and line, never the match. An instance with no such file skips: scripts/check-instance.sh runs it on the owner's."""
 import re
 import shutil
@@ -22,7 +22,7 @@ HOME_SIDE = (
     "roles/db_host/", "roles/app_host/", "playbooks/db.yml", "playbooks/app.yml", "tools/", "templates/app-deploy/",
     "docs/runbooks/db-host.md", "docs/runbooks/home-side.md", "docs/runbooks/deploy-compose-app.md", "docs/runbooks/proxmox-setup.md",
 )
-EXCLUDED = ("instance/", "scripts/owner-instance-test.py", *HOME_SIDE)
+EXCLUDED = ("instance/", "LICENSE", "scripts/owner-instance-test.py", *HOME_SIDE)
 
 
 def patterns(owner_file: Path) -> list[re.Pattern]:
@@ -70,7 +70,7 @@ class Search(unittest.TestCase):
         self.assertEqual(hits(root, o), ["a/x.yml:2"])
 
     def test_the_instance_and_home_side_are_not_searched(self):
-        root, o = self.tree({p: "host-1\n" for p in ("instance/a.yml", "instance/a.md", "roles/db_host/a.yml", "tools/a.py", "playbooks/db.yml", "docs/runbooks/db-host.md")})
+        root, o = self.tree({p: "host-1\n" for p in ("instance/a.yml", "instance/a.md", "LICENSE", "roles/db_host/a.yml", "tools/a.py", "playbooks/db.yml", "docs/runbooks/db-host.md")})
         self.assertEqual(hits(root, o), [])
 
     def test_markdown_is_searched(self):
