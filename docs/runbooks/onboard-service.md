@@ -129,6 +129,9 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    of image bumps the `bump-tenants` workflow runs (`docs/versions.md` § Tenant image bumps). A tenant with neither
    field is not bumped automatically (its pins are edited by hand); one with some but not all of them, or with another
    shape, is refused there, naming the tenant and the field.
+   `manifest` is the path, or the record `{path, source, commit}` once a bump has vendored the tenant's own
+   `edge-tenant.yml` (`docs/versions.md` § Tenant image bumps); both forms are read. A tenant whose repository has no
+   `edge-tenant.yml` at its images' commit is not bumped until it has one.
 4. **Check.** Run `scripts/check-instance.sh instance` (after `pip install -r requirements.txt`): it builds the model
    from the instance's registry, so an overlap, a taken port, an unknown reference or a forbidden field fails there,
    naming the tenant and the field; it renders and validates the edge's files, and `--start-images` starts the tenant's

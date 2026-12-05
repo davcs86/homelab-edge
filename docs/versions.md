@@ -76,6 +76,16 @@ and the image, and that tenant's pins are edited by hand. Each tenant's images m
 nothing is proposed for it; titles, branches and the rejected and already-proposed checks are as the instance's
 `docs/tenant-versions.md` rows say.
 
+**The manifest travels with the image.** When a bump knows the images' source commit (the
+`org.opencontainers.image.revision` label), `scripts/vendor_manifest.py` fetches `edge-tenant.yml` at that commit from
+`https://raw.githubusercontent.com/<source>/<commit>/edge-tenant.yml`, validates it against
+`schemas/tenant-manifest.schema.json`, writes it to the registry's manifest path and sets the entry's `manifest` to
+`{path, source, commit}`; the pull request carries the pins, the manifest and the registry, and says whether the manifest
+changed. With no such file at that commit the bump proposes nothing (`<tenant> has no edge-tenant.yml at <commit>;
+nothing proposed.`); an invalid one fails the tenant's job. An image with no revision label keeps the manifest in place.
+A private source needs the optional secret `TENANT_READ_TOKEN` (read access to that repository), which the caller passes
+with `secrets: inherit`.
+
 ## Dependabot
 
 `.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub Actions

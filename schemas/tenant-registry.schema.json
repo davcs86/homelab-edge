@@ -15,6 +15,17 @@
     "source": {"type": "string", "pattern": "^(?=[A-Za-z0-9-]{1,39}/)[A-Za-z0-9](-?[A-Za-z0-9])*/(?!\\.\\.?$)(?!.*\\.[Gg][Ii][Tt]$)[A-Za-z0-9._-]{1,100}$"},
     "image_repository": {"type": "string", "maxLength": 255,
                          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+$"},
+    "manifest_path": {"type": "string", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.yml$", "not": {"pattern": "(^|/)\\.\\.(/|$)"}},
+    "manifest_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "source", "commit"],
+      "properties": {
+        "path": {"$ref": "#/$defs/manifest_path"},
+        "source": {"$ref": "#/$defs/source"},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
     "tenant": {
       "type": "object",
       "additionalProperties": false,
@@ -22,7 +33,7 @@
       "properties": {
         "name": {"$ref": "#/$defs/tenant_name"},
         "source": {"$ref": "#/$defs/source"},
-        "manifest": {"type": "string", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.yml$", "not": {"pattern": "(^|/)\\.\\.(/|$)"}},
+        "manifest": {"oneOf": [{"$ref": "#/$defs/manifest_path"}, {"$ref": "#/$defs/manifest_record"}]},
         "images": {
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/key"},

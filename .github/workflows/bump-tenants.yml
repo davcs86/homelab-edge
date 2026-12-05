@@ -27,3 +27,4 @@ jobs:
       instance_path: instance
       tenant: ${{ inputs.tenant }}
       digests: ${{ inputs.digests }}
+    secrets: inherit

@@ -145,6 +145,12 @@ def gh_names_the_caller(job, new):
     s["env"] = {**s["env"], "GH_REPO": "${{ github.repository }}"}
 
 
+def tenant_read_token(job, new):
+    """A private tenant repository's edge-tenant.yml is read with this optional secret (stage 4 task 5)."""
+    s = step(job, "Pin the newest digests and open the pull request")
+    s["env"] = {**s["env"], "TENANT_READ_TOKEN": "${{ secrets.TENANT_READ_TOKEN }}"}
+
+
 def not_in_plan_mode(job, new):
     """Mode plan runs the plan job instead, which holds no token that could change anything outside the droplet's check run."""
     job["if"] = "inputs.mode != 'plan'"
@@ -184,7 +190,7 @@ DELTAS = {
     "verify": {"external": [two_trees, where_the_workflow_lives],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
     "bump-tenants": {"matrix": [two_trees, platform_actions],
-                     "bump": [two_trees, platform_actions, gh_names_the_caller, guard]},
+                     "bump": [two_trees, platform_actions, gh_names_the_caller, tenant_read_token, guard]},
 }
 # Jobs the old workflow did not have.
 NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no environment and no secret (scripts/callers-test.py)",
