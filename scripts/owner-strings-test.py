@@ -49,7 +49,7 @@ class Platform(unittest.TestCase):
     def test_no_owner_string_outside_the_instance_and_the_home_side(self):
         owner_file = instance.instance_dir() / "owner-strings.txt"
         if not owner_file.is_file():
-            self.skipTest(f"{owner_file.relative_to(ROOT)} does not exist")
+            self.skipTest(f"{owner_file.name} does not exist in the instance")
         self.assertEqual(hits(ROOT, owner_file), [])
 
 

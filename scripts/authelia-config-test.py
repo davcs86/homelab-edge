@@ -234,8 +234,9 @@ class Clients(unittest.TestCase):
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
         self.assertEqual({c["authorization_policy"] for c in CLIENTS.values()}, apps)
 
-    @unittest.skipIf(tenant_test_vars.is_example(), "init_secrets names the owner's core web clients until stage 3 Task 3; "
-                     "scripts/check-instance.sh runs this on the owner's instance")
+    @unittest.skipIf(tenant_test_vars.is_example() or not any(c["kind"] == "web" for c in V["authelia_oidc_clients"]),
+                     "init_secrets names the owner's core web clients until stage 3 Task 3; "
+                     "scripts/check-instance.sh runs this on an instance that has them")
     def test_the_client_keys_match_init_secrets(self):
         self.assertEqual(sorted(CLIENT_KEYS), sorted(f"{k}_pbkdf2" for k in init_secrets.OIDC_CLIENT_KEYS))
         self.assertEqual({c["id"] for c in V["authelia_oidc_clients"] if "key" in c},

@@ -263,7 +263,7 @@ def caller_pins(directory):
     if not calls and not problems:
         return [], None
     for name, repo, ref, given in calls:
-        if repo and not re.fullmatch(r"[0-9a-f]{40}", ref):
+        if repo and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", ref):  # 64: a SHA-256 repository
             problems.append(f"{name}: pins {repo}@{ref}, which is not a full commit SHA")
         for gone in ("platform_ref", "platform_repository"):
             if gone in given:
