@@ -3,10 +3,11 @@
 - name: Deploy the tenant
   vars:
     _dir: "{{ edge_root }}/tenants/{{ tenant.name }}"
+    _flat: "{{ tenant | tenant_flat_secrets(tenant_secrets[tenant.name] | default({}), edge_secrets) }}"
   block:
     - name: Secret problems
       ansible.builtin.set_fact:
-        _tenant_secret_problems: "{{ tenant | tenant_secret_problems(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+        _tenant_secret_problems: "{{ tenant | tenant_secret_problems(_flat, {'authelia_public_hostname': authelia_public_hostname}) }}"
       no_log: true
 
     # The list names keys and setting paths only, so it is shown.
@@ -26,7 +27,7 @@
 
     - name: Render env values and secret files
       ansible.builtin.set_fact:
-        _tenant_rendered: "{{ tenant | tenant_render(edge_secrets, {'authelia_public_hostname': authelia_public_hostname}) }}"
+        _tenant_rendered: "{{ tenant | tenant_render(_flat, {'authelia_public_hostname': authelia_public_hostname}) }}"
       no_log: true
 
     # Compose recreates the container when its env file's content changes (EDGE-04); single quotes, as render() requires.

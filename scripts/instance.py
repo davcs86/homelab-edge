@@ -36,6 +36,12 @@ def secret_files(inst: Path | None = None) -> list[Path]:
     return split or [old]
 
 
+def tenant_secret_files(inst: Path | None = None) -> dict[str, Path]:
+    """Each tenant's own SOPS file by tenant name (secrets/tenants/<name>.sops.yaml); none before the split."""
+    d = secrets_dir(inst) / "tenants"
+    return {f.name.removesuffix(".sops.yaml"): f for f in sorted(d.glob("*.sops.yaml"))} if d.is_dir() else {}
+
+
 def sops_config(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / ".sops.yaml"
 

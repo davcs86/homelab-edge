@@ -48,8 +48,9 @@ def model():
 
 
 def file_keys():
-    docs = [yaml.safe_load(f.read_text()) or {} for f in instance.secret_files()]
-    return {k: v for doc in docs for k, v in doc.items() if k != "sops"}
+    core = {k: v for f in instance.secret_files() for k, v in (yaml.safe_load(f.read_text()) or {}).items() if k != "sops"}
+    files = {n: {k: v for k, v in (yaml.safe_load(f.read_text()) or {}).items() if k != "sops"} for n, f in instance.tenant_secret_files().items()}
+    return tenant_model.flatten_files(model()[1], core, files)
 
 
 def fake_value(key, held, m):
@@ -104,16 +105,19 @@ def fakes(out):
     print(f"fake secrets: {len(s)} keys, the names of the instance's core SOPS files")
 
 
+def decrypted(f, env):
+    r = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(f)], capture_output=True, env=env)
+    if r.returncode:
+        sys.exit(f"{f.name}: sops could not decrypt it with the given key")
+    return yaml.safe_load(r.stdout) or {}
+
+
 def secrets(key):
     v, m = model()
     age = "AGE-SECRET-KEY-1" in Path(key).read_text(errors="replace")[:4096]
     env = child_env({"SOPS_AGE_KEY_FILE" if age else "SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(Path(key).resolve())})
-    real = {}
-    for f in instance.secret_files():
-        r = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(f)], capture_output=True, env=env)
-        if r.returncode:
-            sys.exit(f"{f.name}: sops could not decrypt it with the given key")
-        real |= yaml.safe_load(r.stdout) or {}
+    core = {k: v for f in instance.secret_files() for k, v in decrypted(f, env).items()}
+    real = tenant_model.flatten_files(m, core, {n: decrypted(f, env) for n, f in instance.tenant_secret_files().items()})
     failing = [(t["name"], named(t, tenant_model.secret_problems(t, real, v))) for t in m["tenants"]]
     failing = [(name, keys) for name, keys in failing if keys]
     for name, keys in failing:

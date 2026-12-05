@@ -954,6 +954,28 @@ def build(vars: dict, root: Path) -> dict:
     }
 
 
+def owned_keys(tenant: dict) -> dict[str, str]:
+    """The SOPS keys that belong to the tenant's own file, each with its name there: the flat key without the tenant's
+    prefix. The directory's and Authelia's keys for the tenant (client secret, bind password) stay the platform's."""
+    prefix = f"{tenant['name']}_".replace("-", "_")
+    return {key: key.removeprefix(prefix) for logical, key in tenant["secret_keys"].items()
+            if logical.split(".")[0] in tenant["secrets"]}
+
+
+def flat_secrets(tenant: dict, file: Mapping, secrets: Mapping) -> dict:
+    """The secrets the renderer reads: the platform's, with the tenant's own file under its flat key names. A key the file
+    lacks is the platform's, so an instance before the split renders as before."""
+    return {**secrets, **{flat: file[name] for flat, name in owned_keys(tenant).items() if name in file}}
+
+
+def flatten_files(model: dict, core: Mapping, tenant_files: Mapping[str, Mapping]) -> dict:
+    """Every secret under its flat key name: the core files' and each tenant file's, by `owned_keys`."""
+    out = dict(core)
+    for t in model["tenants"]:
+        out |= flat_secrets(t, tenant_files.get(t["name"], {}), {})
+    return out
+
+
 def secret_keys(root: Path, vars: dict) -> set[str]:
     model = build(vars, root)
     keys = {k for t in model["tenants"] for k in t["secret_keys"].values()}

@@ -16,6 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
@@ -161,17 +162,21 @@ class ExampleSecrets(unittest.TestCase):
         return yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(self.secrets / name)], check=True,
                                              capture_output=True, env=child_env({"SOPS_AGE_KEY_FILE": str(self.key)})).stdout)
 
+    def flat(self):
+        names = ("platform.sops.yaml", "home.sops.yaml", "tenants/ok.sops.yaml", "tenants/ok-files.sops.yaml")
+        return {k: v for n in names for k, v in init_secrets.flatten(n, self.decrypt(n)).items()}
+
     def test_an_unchanged_run_writes_nothing_and_a_rotation_rewrites_that_key_only(self):
-        files = {p.name: p.read_bytes() for p in self.secrets.iterdir()}
+        files = {str(p.relative_to(self.secrets)): p.read_bytes() for p in self.secrets.rglob("*") if p.is_file()}
         r = self.run_it()
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertEqual(r.stdout, "platform.sops.yaml: unchanged\nhome.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
-        self.assertEqual({p.name: p.read_bytes() for p in self.secrets.iterdir()}, files)
-        before = self.decrypt("platform.sops.yaml") | self.decrypt("home.sops.yaml")
+        self.assertEqual(r.stdout, "platform.sops.yaml: unchanged\nhome.sops.yaml: unchanged\ntenants/ok.sops.yaml: unchanged\ntenants/ok-files.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        self.assertEqual({str(p.relative_to(self.secrets)): p.read_bytes() for p in self.secrets.rglob("*") if p.is_file()}, files)
+        before = self.flat()
         r = self.run_it("--rotate", "ok_internal_api_token")
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertEqual(r.stdout, "platform.sops.yaml: rewritten\nhome.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
-        after = self.decrypt("platform.sops.yaml") | self.decrypt("home.sops.yaml")
+        self.assertEqual(r.stdout, "platform.sops.yaml: unchanged\nhome.sops.yaml: unchanged\ntenants/ok.sops.yaml: rewritten\ntenants/ok-files.sops.yaml: unchanged\nci-authkey.sops.yaml: unchanged\ndeploy-authkey.sops.yaml: unchanged\n")
+        after = self.flat()
         self.assertEqual({k for k in after if after[k] != before[k]}, {"ok_internal_api_token"})
         for value in (*before.values(), *after.values(), "ok_internal_api_token"):
             self.assertNotIn(str(value), r.stdout + r.stderr)
@@ -196,11 +201,11 @@ class CheckInstanceSecrets(unittest.TestCase):
                               env=env, timeout=300, cwd=ROOT)
 
     def test_a_bad_secret_is_named_by_key_and_its_value_never_printed(self):
-        path = instance.secrets_dir(self.inst) / "platform.sops.yaml"
+        path = instance.secrets_dir(self.inst) / "tenants" / "ok.sops.yaml"
         env = child_env({"SOPS_AGE_KEY_FILE": str(self.key)})
         doc = yaml.safe_load(subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(path)], capture_output=True,
                                             check=True, env=env).stdout)
-        doc["ok_admin_login"] = self.CANARY
+        doc["admin_login"] = self.CANARY
         path.write_bytes(subprocess.run(["sops", "encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override",
                                          str(path), "/dev/stdin"], input=yaml.safe_dump(doc).encode(), capture_output=True,
                                         check=True, env=env, cwd=path.parent).stdout)

@@ -75,7 +75,8 @@ layout() {
 run "layout: inventory, registry, policy, SOPS rule, secrets and tenant pins exist" layout
 encrypted() {
   local f n=0
-  for f in "$EDGE_SECRETS_DIR"/*.sops.yaml; do
+  for f in "$EDGE_SECRETS_DIR"/*.sops.yaml "$EDGE_SECRETS_DIR"/tenants/*.sops.yaml; do
+    [ -e "$f" ] || continue
     grep -q '^sops:' "$f" || { echo "not SOPS-encrypted: ${f#"$EDGE_INSTANCE_DIR"/}"; return 1; }
     n=$((n + 1))
   done

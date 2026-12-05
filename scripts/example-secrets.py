@@ -120,7 +120,7 @@ def wanted_keys(model: dict) -> set[str]:
 def write(label: str, wanted: set[str], fresh, rotate: set[str]) -> None:
     # label is a literal file name; prints carry it and a fixed word only.
     path = instance.secrets_dir(EXAMPLE) / label
-    current = yaml.safe_load(init_secrets.run("sops", "decrypt", "--output-type", "yaml", str(path))) if path.exists() else {}
+    current = init_secrets.flatten(label, init_secrets.decrypt(path)) if path.exists() else {}
     kept = {k: v for k, v in (current or {}).items() if k in wanted and k not in rotate}
     new = fresh(wanted - kept.keys()) if wanted - kept.keys() else {}
     doc = {**kept, **new}
@@ -129,7 +129,7 @@ def write(label: str, wanted: set[str], fresh, rotate: set[str]) -> None:
     if doc == current:
         print(f"{label}: unchanged")
         return
-    init_secrets.encrypt_to(doc, str(path))
+    init_secrets.encrypt_to(init_secrets.place(doc)[label] if label.startswith("tenants/") else doc, str(path))
     print(f"{label}: rewritten")
 
 
@@ -139,7 +139,8 @@ def main(argv: list[str]) -> None:
         sys.exit("example-secrets.py writes only the example instance's files")
     v = tenant_model.load_vars(*instance.edge_vars_files())
     wanted = wanted_keys(tenant_model.build(v, instance.instance_dir()))
-    for label in ("platform.sops.yaml", "home.sops.yaml"):
+    labels = ["platform.sops.yaml", "home.sops.yaml", *(init_secrets.tenant_file(t) for t in sorted({t for t, _ in init_secrets.TENANT_OWNED.values()}))]
+    for label in labels:
         own = {k for k in wanted if init_secrets.owner_file(k) == label}
         write(label, own, lambda missing: generate(set(missing), wanted, v), rotate)
     for label in ("ci-authkey.sops.yaml", "deploy-authkey.sops.yaml"):

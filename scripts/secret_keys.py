@@ -58,5 +58,10 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
 
 
 def file_keys(path: Path | None = None) -> set[str]:
-    """The key names of one SOPS file, or of the instance's core files."""
-    return {k for f in ([path] if path else instance.secret_files()) for k in yaml.safe_load(f.read_text())} - {"sops"}
+    """The key names of one SOPS file, or of the instance's core files and its tenants' files (a tenant's under their flat names)."""
+    if path:
+        return set(yaml.safe_load(path.read_text())) - {"sops"}
+    core = {k for f in instance.secret_files() for k in yaml.safe_load(f.read_text())} - {"sops"}
+    files = {n: {k: None for k in yaml.safe_load(f.read_text()) if k != "sops"} for n, f in instance.tenant_secret_files().items()}
+    v = tenant_model.load_vars(*(f for f in instance.edge_vars_files() if f.is_file()))
+    return set(tenant_model.flatten_files(tenant_model.build(v, instance.instance_dir()), dict.fromkeys(core), files))

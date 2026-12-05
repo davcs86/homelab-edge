@@ -362,7 +362,9 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = self.step(co, "Generate and encrypt", **OPERATOR_ENV)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml", "tenants"])
+            self.assertEqual(sorted(p.name for p in (instance.secrets_dir(co.inst) / "tenants").iterdir()), ["ok-files.sops.yaml", "ok.sops.yaml"])
+            self.assertIn("internal_api_token", co.read("tenants/ok.sops.yaml"))
             for name in ("platform.sops.yaml", "home.sops.yaml"):
                 self.assertEqual(co.recipients(name), [co.recipient])  # found the instance's .sops.yaml
             doc = co.read("platform.sops.yaml")
@@ -390,10 +392,13 @@ class InstanceLayout(unittest.TestCase):
 
     def test_the_split_step_divides_an_old_file_and_removes_it(self):
         for co in self.checkouts():
-            co.write("edge.sops.yaml", {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin", "ntfy_admin_password_bcrypt": "$2b$10$admin"})
+            co.write("edge.sops.yaml", {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin", "ntfy_admin_password_bcrypt": "$2b$10$admin", "ok_internal_api_token": "tok-1"})
             r = self.step(co, "Split the old file by owner")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml"])
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml", "tenants"])
+            self.assertEqual(sorted(p.name for p in (instance.secrets_dir(co.inst) / "tenants").iterdir()), ["ok.sops.yaml"])
+            self.assertEqual(co.read("tenants/ok.sops.yaml"), {"internal_api_token": "tok-1"})
+            self.assertNotIn("ok_internal_api_token", co.read("platform.sops.yaml"))
             self.assertEqual(co.read("platform.sops.yaml")["ntfy_admin_password_bcrypt"], "$2b$10$admin")
             self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
 
@@ -408,6 +413,25 @@ class InstanceLayout(unittest.TestCase):
             r = co.sops("encrypt", "--filename-override", str(co.secrets("x.sops.yaml")), "/dev/stdin", stdin="a: 1\n", check=False)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("creation rules", r.stderr)
+
+
+class TenantFiles(unittest.TestCase):
+    """A tenant's own secrets live in its file under their short names; everything else stays flat in the core files."""
+
+    def test_place_puts_a_tenant_key_in_its_file_and_flatten_reverses_it(self):
+        doc = {"ok_internal_api_token": "t", "desec_token": "d"}
+        placed = init_secrets.place(doc)
+        self.assertEqual(placed["tenants/ok.sops.yaml"], {"internal_api_token": "t"})
+        self.assertEqual(placed["platform.sops.yaml"], {"desec_token": "d"})
+        flat = {k: v for n, d in placed.items() for k, v in init_secrets.flatten(n, d).items()}
+        self.assertEqual(flat, doc)
+
+    def test_a_tenant_file_overrides_the_platform_value_and_a_missing_key_falls_back(self):
+        tenant = next(t for t in tenant_model.build(tenant_model.load_vars(*instance.edge_vars_files()), instance.instance_dir())["tenants"] if t["name"] == "ok")
+        self.assertEqual(tenant_model.owned_keys(tenant)["ok_internal_api_token"], "internal_api_token")
+        merged = tenant_model.flat_secrets(tenant, {"internal_api_token": "new"}, {"ok_internal_api_token": "old", "x": 1})
+        self.assertEqual((merged["ok_internal_api_token"], merged["x"]), ("new", 1))
+        self.assertEqual(tenant_model.flat_secrets(tenant, {}, {"ok_internal_api_token": "old"})["ok_internal_api_token"], "old")
 
 
 class RequireSops(unittest.TestCase):

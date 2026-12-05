@@ -1,5 +1,6 @@
 ---
 # edge_secrets is the core's secrets: platform.sops.yaml and home.sops.yaml once split, else the one edge.sops.yaml.
+# tenant_secrets[<tenant>] is that tenant's own file, secrets/tenants/<tenant>.sops.yaml (none before the split).
 - name: Which SOPS files the instance holds
   ansible.builtin.stat:
     path: "{{ instance_secrets_dir }}/{{ item }}"
@@ -33,6 +34,36 @@
 - name: Merge them
   ansible.builtin.set_fact:
     edge_secrets: "{{ [_secrets_platform | default({}), _secrets_home | default({}), _secrets_edge | default({})] | combine }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: The tenants' own SOPS files
+  ansible.builtin.find:
+    paths: "{{ instance_secrets_dir }}/tenants"
+    patterns: "*.sops.yaml"
+  register: _tenant_files
+  delegate_to: localhost
+  become: false
+
+- name: Load the tenants' secrets
+  community.sops.load_vars:
+    file: "{{ item.path }}"
+    name: "_tenant_secrets_{{ idx }}"
+  loop: "{{ _tenant_files.files }}"
+  loop_control:
+    index_var: idx
+    label: "{{ item.path | basename }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Keep them by tenant
+  ansible.builtin.set_fact:
+    tenant_secrets: "{{ dict(_names | zip(query('ansible.builtin.vars', *_vars))) }}"
+  vars:
+    _names: "{{ _tenant_files.files | map(attribute='path') | map('basename') | map('regex_replace', '[.].*$', '') | list }}"
+    _vars: "{{ range(_names | length) | map('string') | map('regex_replace', '^', '_tenant_secrets_') | list }}"
   delegate_to: localhost
   become: false
   no_log: true
