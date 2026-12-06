@@ -94,7 +94,7 @@ class Wiring(unittest.TestCase):
                 r = subprocess.run(["bash", "-e", "-c", pre["run"]], capture_output=True, text=True, check=False,
                                    env=child_env({"STATE_TOKEN": token}))
                 self.assertEqual(r.returncode, rc, name)
-                self.assertEqual("::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)" in r.stdout,
+                self.assertEqual("::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md in the platform repository)" in r.stdout,
                                  rc == 1, name)
                 self.assertNotIn("TOKEN123", r.stdout + r.stderr)
 
