@@ -38,7 +38,7 @@ fi
 git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 """
 NEW_PUSH_BODY = """if [ "$STATE_TOKEN_REQUIRED" = true ] && [ -z "$STATE_TOKEN" ]; then
-  echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
+  echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md in the platform repository)"
   exit 1
 fi
 token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
