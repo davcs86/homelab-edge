@@ -77,7 +77,7 @@ this file adds the patterns *between* them.
 
 | What | Where |
 |---|---|
-| Never assume; public surface 80/443/3478; no secrets / `no_log`; pin everything + `docs/versions.md`; Ansible only; success shown; ≤2-line comments | `CLAUDE.md#Rules` |
+| Never assume; public surface 80/443/3478; no secrets / `no_log`; pin everything + `docs/versions.md`; Ansible, Terraform for Proxmox guests only; success shown; ≤2-line comments | `CLAUDE.md#Rules` |
 | Design decisions and Known traps (ACME, STUN, DNS, Caddy reload inode, staging isolation, body caps, commsgun env quoting, `{{ }}` in `when:`) | `docs/decisions.md` |
 | Firewall exactly 80/443/3478 | `.github/workflows/edge-verify.yml` ("Declared firewall = exactly 80/tcp, 443/tcp, 3478/udp") |
 | `tailnet_only`/`deny_staging_vm` first handle; routing tests | `scripts/caddy-routing-test.sh` |

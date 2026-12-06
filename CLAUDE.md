@@ -44,7 +44,8 @@ public entry point, Gatus, ntfy, twice-daily age backups, a pgBackRest repo. Hum
    the same change: core pins in `versions.yml` (rows in `docs/versions.md`), the database host's in
    `roles/db_host/versions.yml` (`docs/versions.md` § Home), tenant images in the instance's
    `instance/inventory/group_vars/all/tenant-versions.yml` (rows in `instance/docs/tenant-versions.md`).
-5. **Ansible only** — no second IaC tool; the DO API is driven through `uri`.
+5. **Ansible, plus Terraform for Proxmox guests only.** Terraform creates and destroys the Proxmox LXCs and VMs (stage 6);
+   Ansible configures every host, guests included, and drives the DO API through `uri`. No third IaC tool.
 6. **Success is shown, not claimed.** State the check before changing anything, run it (`ci`, `deploy`, `verify`,
    or the playbook), and report its output. A green lint is not a working edge.
 7. **Comments state constraints only, ≤ 2 lines.** How something works or why it got that way goes in the PR

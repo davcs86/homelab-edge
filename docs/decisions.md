@@ -304,6 +304,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   request; a tenant without the file at that commit is not bumped, and an unlabelled image keeps its manifest, because
   the commit is the only thing tying the two together.
 
+- **Terraform creates Proxmox guests; Ansible configures them** (owner, 2026-12-06). Which LXCs and VMs exist, with what
+  CPU, memory, disks and network, is declarative state that Terraform diffs and Ansible would re-derive on every run; it
+  replaces `tools/pve-setup.py`'s `vm-template`, `vm-create` and `lxc-create` in stage 6. Everything else stays Ansible:
+  the droplet (DO API through `uri`), the PVE host's own setup, and every guest once it exists. Terraform state holds
+  secrets, so it never enters a repository: Terraform runs on the PVE host and keeps the state on its local disk, where
+  the local backend's file lock holds (not over SSHFS, where it does not reach the server).
+
 ## Known traps
 
 - **sops finds `.sops.yaml` by walking up from its working directory, not from the file.** With `.sops.yaml` in
