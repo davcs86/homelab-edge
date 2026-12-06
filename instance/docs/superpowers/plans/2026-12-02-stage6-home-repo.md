@@ -72,7 +72,7 @@ both live on the PVE host (owner, 2026-12-06).
 | Tenants placed on a guest | config repo `tenants/registry.yml` | Needs a placement field; the platform's Caddy still serves the name and proxies to the guest (Rule 8). |
 | Callers (`proxmox-plan.yml`, `proxmox-apply.yml`, `db-host.yml`, `app-host.yml`) | config repo `.github/workflows/` | The thin-caller pattern of stage 4. |
 | Terraform code and its provider lock file | `homelab-proxmox` | Code, pinned there (Rule 4: provider by version and lock-file hashes). |
-| **Terraform state** | **the PVE host's local disk**, root-only | It holds every secret Terraform touched, so it is in no repository. Terraform runs on the host with the default `local` backend, whose file lock is reliable on a local disk. |
+| **Terraform state** | **each PVE host's local disk**, root-only, for that host's guests only | It holds every secret Terraform touched, so it is in no repository. Terraform runs on the host with the default `local` backend, whose file lock is reliable on a local disk. |
 | The PVE host's own setup (Tailscale join, heartbeat, the Terraform binary and provider) | `tools/pve-setup.py` by hand, or a later Ansible play | Terraform drives the PVE API; it does not configure the host it runs on. Binary pinned by checksum, provider by the lock file's hashes (Rule 4). |
 
 It adds about one file per node, one SOPS file and two callers to the config repo; nothing in it conflicts with the
@@ -80,11 +80,13 @@ platform side's layout.
 
 What has to be decided before Task 1 builds it:
 
-1. **How a run reaches the state (decided: on the host).** CI joins the tailnet (`scripts/runner-tailnet.sh`), copies the
+1. **How a run reaches the state (decided: on the host).** Nodes are standalone (owner, 2026-12-06): each host's
+   Terraform manages only its own guests, with its own state, from its own `nodes/<node>.yml`; a new node is a new file and
+   one more run of the same code, never a new repository. CI joins the tailnet (`scripts/runner-tailnet.sh`), copies the
    config repo's node files and `homelab-proxmox`'s Terraform code to the host over SSH, and runs `terraform plan` or
    `apply` there. A workflow `concurrency:` group keeps a second run from starting; the backend's file lock is the second
    guard. A state mounted into the runner over SSHFS is refused: the lock does not reach the server, and a dropped
-   connection can truncate the file. Losing the host loses its guests with the state, so recovery is a fresh apply; a
+   connection can truncate the file. Losing a host loses its guests with its state and leaves the other nodes' alone, so recovery is a fresh apply; a
    corrupt state beside live guests is covered by a ZFS snapshot of the state's directory before each apply and a copy
    on the home backup host. Task 1 checks that the plan output carries no secret: Terraform masks only values marked
    sensitive.
