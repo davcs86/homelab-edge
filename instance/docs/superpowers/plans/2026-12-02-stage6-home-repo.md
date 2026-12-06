@@ -34,6 +34,63 @@ Settled while building stage 3 Task 4e and exporting the platform; stage 6 start
 - **Secrets and the schema.** The home side's secrets are `home.sops.yaml` (stage 3 Task 5); the platform's `edge.sops.yaml` fallback goes away in Task 5 part 3, before the home callers repoint. The home instance values validate against `schemas/instance.schema.json` plus `schemas/instance-home.schema.json`.
 - **The callers.** `db-host.yml` and `app-host.yml` callers (stage 4 Task 6) are created in the private config repo against `davcs86/homelab-node-home` directly once it exists; until then they pin a `homelab-edge` commit.
 
+## Inputs from the rename (owner's answers, 2026-12-06)
+
+This plan's text still uses the old names; the rename sweep rewrites them.
+
+**Names.** The owner renames the repositories in one sitting; one sweep then updates every reference and the platform
+releases `v0.2.0`. `homelab-edge` keeps its name until it is archived (Task 4).
+
+| Before | After |
+|---|---|
+| `davcs86/homelab-node-edge` | `davcs86/homelab-platform` |
+| `davcs86/homelab-node-edge-config` | `davcs86/homelab-platform-config` |
+| `davcs86/homelab-node-edge-config-private` | `davcs86/homelab-platform-config-private` |
+| `davcs86/homelab-node-home` | `davcs86/homelab-proxmox` |
+| `davcs86/homelab-node-kit` | `davcs86/homelab-tenant-kit` |
+| `davcs86/homelab-node-tenant` | `davcs86/homelab-tenant-template` |
+| reusable workflows `edge-<name>.yml` | `platform-<name>.yml` |
+| `EDGE_INSTANCE_DIR` | `PLATFORM_INSTANCE_DIR` |
+| a tenant's `edge-tenant.yml`, `scripts/edge-manifest-test.sh` | `platform-tenant.yml`, `scripts/platform-manifest-test.sh` |
+| kit: `nodekit`, `nodekit.yaml`, `@hom3lab/node-kit-ui`, `-server`, module `.../homelab-node-kit/go` | `tenantkit`, `tenantkit.yaml`, `@hom3lab/tenant-kit-ui`, `-server`, `.../homelab-tenant-kit/go` |
+
+**What the Proxmox side becomes.** The platform is the DigitalOcean instance; Proxmox nodes join it over the tailnet.
+Terraform creates the nodes' LXCs and VMs (`docs/decisions.md`, Rule 5) and Ansible configures them. Both guest kinds can
+run Docker images or Compose, including tenants as the platform runs them. The home repo is `davcs86/homelab-proxmox` and
+holds the Terraform code next to the Ansible roles it already gets in Task 1.
+
+### Can all configuration live in `homelab-platform-config`? (assessment)
+
+Yes for everything that is configuration. Terraform state is the exception, and so is the PVE host's own bootstrap.
+
+| What | Where | Why |
+|---|---|---|
+| Nodes and guests: name, kind (`lxc` or `vm`), template, cores, memory, disks, network, tags, what each guest runs | config repo, one YAML file per node | Values, not code. `homelab-proxmox`'s Terraform reads them with `yamldecode`, the way the platform reads the inventory. |
+| Guest configuration (DB host, app VMs, Docker, Compose apps) | config repo `inventory/` | Already there for the DB host and app VMs; new guests are inventory entries. |
+| Proxmox API token, guest root keys, home service secrets | config repo `secrets/`, SOPS | Same as `home.sops.yaml` today; the workflow decrypts and passes them to Terraform as variables. |
+| Tenants placed on a guest | config repo `tenants/registry.yml` | Needs a placement field; the platform's Caddy still serves the name and proxies to the guest (Rule 8). |
+| Callers (`proxmox-plan.yml`, `proxmox-apply.yml`, `db-host.yml`, `app-host.yml`) | config repo `.github/workflows/` | The thin-caller pattern of stage 4. |
+| Terraform code and its provider lock file | `homelab-proxmox` | Code, pinned there (Rule 4: provider by version and lock-file hashes). |
+| **Terraform state** | **not a repository** | It holds every secret Terraform touched and needs locking against two concurrent applies. |
+| The PVE host's own setup (Tailscale join, heartbeat) | `tools/pve-setup.py` by hand, or a later Ansible play | Terraform drives the PVE API; it does not configure the host it runs against. |
+
+It adds about one file per node, one SOPS file and two callers to the config repo; nothing in it conflicts with the
+platform side's layout.
+
+What has to be decided before Task 1 builds it:
+
+1. **Where the state lives.** A PostgreSQL backend on the home DB host is circular: Terraform creates that host. An S3
+   backend on DigitalOcean Spaces survives the loss of the home site but adds a credential and a bucket. A SOPS-encrypted
+   state file committed to the config repo gives no locking. The DigitalOcean Spaces backend is the candidate.
+2. **Secret scope.** The `production` environment holds the platform's deploy secrets. A separate `proxmox` environment,
+   with its own reviewers, keeps the Proxmox token out of platform runs.
+3. **How CI reaches the PVE API.** The runner joins the tailnet (`scripts/runner-tailnet.sh`), and the policy grants the
+   CI tag port 8006 on the PVE host only.
+4. **Names for guests.** Ansible targets each guest by its tailnet name under `*.ts` (Rule 8), so the inventory never
+   depends on Terraform's outputs.
+5. **Tenants on guests.** The placement field, how the bump and `check-instance` treat a tenant that is not on the
+   platform host, and the Gatus probe through the tailnet. This is a platform feature, scheduled after Task 1.
+
 ## Review Focus
 
 1. The home workflows run with a platform commit that lacks a role they need: they fail at checkout or syntax check, before touching a host. (Task 1)
