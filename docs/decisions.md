@@ -237,8 +237,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **The core's secrets are one SOPS file an owner, read from either layout** (stage 3, task 5, part 1). `init_secrets.py --split`
   divides `edge.sops.yaml` by `OWNER_OF` (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`;
   the rest, tenant keys included for now: `platform.sops.yaml`), renames `ntfy_david_password_bcrypt`, compares a SHA-256 of
-  every value, and deletes the old file last; a key no rule places stops it before it writes. `roles/secrets_load` merges
-  the files into `edge_secrets` and refuses an instance that holds both layouts, so a deploy works before and after the split.
+  every value, and deletes the old file last; a key no rule places stops it before it writes, but the three retired env-admin
+  keys (`RETIRED`) it leaves out and names. `roles/secrets_load` merges the files into `edge_secrets` and refuses an instance
+  that holds both layouts, so a deploy works before and after the split.
   The old fallback and layout go in the last part, once the owner has run `split`.
 - **A tenant's own secrets live in `secrets/tenants/<name>.sops.yaml`** (stage 3, task 5, part 2). The file holds the keys of the
   manifest's `secrets` section (`tenant_model.owned_keys`) without the `<tenant>_` prefix; the model keeps the flat names, and
