@@ -198,7 +198,7 @@ class CheckInstanceSecrets(unittest.TestCase):
         self.key = instance.secrets_dir(self.inst) / "test-age-key.txt"
 
     def py(self, *args):
-        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
+        env = child_env({"PLATFORM_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
         return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), *args], capture_output=True, text=True,
                               env=env, timeout=300, cwd=ROOT)
 

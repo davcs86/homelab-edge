@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The home-side code lives in the public `davcs86/homelab-node-home` with clean history, the config template offers an optional home section, and `homelab-edge` is archived.
+**Goal:** The home-side code lives in the public `davcs86/homelab-proxmox` with clean history, the config template offers an optional home section, and `homelab-edge` is archived.
 
 **Architecture:** The same export-and-scan and thin-caller pattern as stage 4. The home repo depends on the platform as a checked-out tree for shared roles and tooling, and on the one private config repo for values and secrets.
 
@@ -12,9 +12,9 @@
 
 ## Global Constraints
 
-- Repository `davcs86/homelab-node-home`, public, MIT. No secret and no environment in it.
+- Repository `davcs86/homelab-proxmox`, public, MIT. No secret and no environment in it.
 - Its history starts from one commit; nothing of `homelab-edge`'s history is imported.
-- No copy of platform code: `roles/tailnet_host`, `roles/docker`, the setup action, `scripts/runner-tailnet.sh`, and the sops and tailscale pins come from `davcs86/homelab-node-edge` at a pinned commit.
+- No copy of platform code: `roles/tailnet_host`, `roles/docker`, the setup action, `scripts/runner-tailnet.sh`, and the sops and tailscale pins come from `davcs86/homelab-platform` at a pinned commit.
 - One private config repo serves both sides. EDGE-01 holds for the home pins file; EDGE-10 holds for the Gatus heartbeat keys the home pushers use.
 - Nothing changes on the DB host, the app VMs or the Proxmox node.
 
@@ -22,17 +22,17 @@
 
 Settled while building stage 3 Task 4e and exporting the platform; stage 6 starts from them. Nothing here is built in this stage's repo yet.
 
-- **Where the home pieces live.** The home example, the `platform-home-on` CI job and the tests of home features belong to `homelab-node-home`, not to the platform. The platform export (stage 4 Task 3) leaves out `examples/instance-home/` and the job; the platform keeps only the `platform` job.
+- **Where the home pieces live.** The home example, the `platform-home-on` CI job and the tests of home features belong to `homelab-proxmox`, not to the platform. The platform export (stage 4 Task 3) leaves out `examples/instance-home/` and the job; the platform keeps only the `platform` job.
 - **What exists.** `examples/instance-home/` is built in `homelab-edge` as a full example instance, not a fragment: the platform's `examples/instance/` plus the home peers (groups `database` and `apps`, the home tags in its policy, the app sites, OIDC clients and SSO groups, `db_*`, `pgbackrest_*`, the backup host, `edge_monitors`) with `backup_remote_enabled` and `pgbackrest_repo_enabled` on. Its secrets are made by `scripts/example-secrets.py --home` and encrypted to the platform's test key. Task 1's "fragment overlaid on the example" text predates this: decide at Task 1 whether to keep it full (no overlay logic) or reduce it to a fragment.
 - **The home-bound tests.** Tests with `tenant_test_vars.home_only` are skipped on the platform's example and run on the home example. They stay in the platform's `scripts/`; the home repo's CI runs them from the platform checkout against its own example. Open: `tenant_test_vars.require_example()` and `scripts/caddy-routing-test.sh` accept only the two examples inside the platform tree, so one of them changes to accept an example outside it (an environment variable naming it), or the platform keeps a copy of the home example for tests.
 - **The secret guards follow the example.** Today `history-scan.sh`, its test and the test-key recipient check in `ci.yml` exempt `examples/instance-home/` by name. When it leaves the platform, the platform drops that exemption; the home repo's scan and CI carry the equivalent for its own example, and read the test key from the platform checkout (`platform/examples/instance/secrets/test-age-key.txt`): the private half exists once.
 - **Tests that read the DB host's roles.** The export excludes `roles/db_host`, so tests that need those roles fail in the exported platform (seen: `secrets-keys`' pgBackRest switch test). They move with the home side or run only when the role is present.
 - **No silent skips.** The home CI fails when a home-bound suite runs with its `home_only` tests skipped.
 
-- **Home workflows' checkouts.** `home_ref` is a commit of `davcs86/homelab-node-home` and `platform_ref` one of `davcs86/homelab-node-edge`. Platform workflows differ: they check the platform out at `job.workflow_sha` and take no `platform_ref` input (stage 4 Task 4), so Task 1 decides whether the home workflows follow that shape (own commit from `job.workflow_sha`, platform commit from an input) or keep both inputs.
+- **Home workflows' checkouts.** `home_ref` is a commit of `davcs86/homelab-proxmox` and `platform_ref` one of `davcs86/homelab-platform`. Platform workflows differ: they check the platform out at `job.workflow_sha` and take no `platform_ref` input (stage 4 Task 4), so Task 1 decides whether the home workflows follow that shape (own commit from `job.workflow_sha`, platform commit from an input) or keep both inputs.
 - **Platform code that names the owner's home keys.** `CORE_OIDC_CLIENT_KEYS` (xstockstrat), `db_role_xstockstrat_*` and `app_gate_xstockstrat_*` in `scripts/core_secret_keys.py` and `scripts/init_secrets.py` still sit in the platform. Task 1 moves them to the home side or makes them data in `home.sops.yaml`'s owner list.
 - **Secrets and the schema.** The home side's secrets are `home.sops.yaml` (stage 3 Task 5); the platform's `edge.sops.yaml` fallback goes away in Task 5 part 3, before the home callers repoint. The home instance values validate against `schemas/instance.schema.json` plus `schemas/instance-home.schema.json`.
-- **The callers.** `db-host.yml` and `app-host.yml` callers (stage 4 Task 6) are created in the private config repo against `davcs86/homelab-node-home` directly once it exists; until then they pin a `homelab-edge` commit.
+- **The callers.** `db-host.yml` and `app-host.yml` callers (stage 4 Task 6) are created in the private config repo against `davcs86/homelab-proxmox` directly once it exists; until then they pin a `homelab-edge` commit.
 
 ## Inputs from the rename (owner's answers, 2026-12-06)
 
@@ -119,7 +119,7 @@ What has to be decided before Task 1 builds it:
 ### Task 1: Export and populate the home repo
 
 **Files (in `homelab-edge`):** create `scripts/export-home.sh`
-**Files (in `homelab-node-home`):** `roles/db_host`, `roles/app_host`, `playbooks/db.yml`, `playbooks/app.yml`, `tools/`, `templates/app-deploy/`, `versions.yml` (home-only pins), `.github/workflows/{home-db-host,home-app-host,ci}.yml`, `scripts/` (home tests, `history-scan.sh` fetched from the platform at the pinned commit), `examples/instance-home/`, `schemas/instance-home.schema.json`, `docs/runbooks/{db-host,home-side,deploy-compose-app,proxmox-setup}.md`, `README.md`, `AGENTS.md` with `CLAUDE.md` as a symlink, `.github/dependabot.yml`
+**Files (in `homelab-proxmox`):** `roles/db_host`, `roles/app_host`, `playbooks/db.yml`, `playbooks/app.yml`, `tools/`, `templates/app-deploy/`, `versions.yml` (home-only pins), `.github/workflows/{home-db-host,home-app-host,ci}.yml`, `scripts/` (home tests, `history-scan.sh` fetched from the platform at the pinned commit), `examples/instance-home/`, `schemas/instance-home.schema.json`, `docs/runbooks/{db-host,home-side,deploy-compose-app,proxmox-setup}.md`, `README.md`, `AGENTS.md` with `CLAUDE.md` as a symlink, `.github/dependabot.yml`
 
 **Interfaces:**
 - `scripts/export-home.sh <target dir>`: copies by an explicit include list, then runs the platform's `history-scan.sh <target dir> <owner-strings file>`; fails on any hit.
@@ -134,9 +134,9 @@ What has to be decided before Task 1 builds it:
 
 ### Task 2: Repoint the private config repo
 
-**Files (in `homelab-node-edge-config-private`):** `.github/workflows/db-host.yml`, `.github/workflows/app-host.yml`, `.github/dependabot.yml`
+**Files (in `homelab-platform-config-private`):** `.github/workflows/db-host.yml`, `.github/workflows/app-host.yml`, `.github/dependabot.yml`
 
-**Interfaces:** each caller's `uses:` changes from `davcs86/homelab-edge/.github/workflows/home-<name>.yml@<sha>` to `davcs86/homelab-node-home/.github/workflows/home-<name>.yml@<sha>`, with `home_ref` equal to that commit: `home_ref` names `davcs86/homelab-node-home` from here on, and the home workflows check that repository out into `home/` (no `davcs86/homelab-edge` checkout remains). `platform_ref` is unchanged. The platform's `check-instance` already requires each caller's inputs to match its pin.
+**Interfaces:** each caller's `uses:` changes from `davcs86/homelab-edge/.github/workflows/home-<name>.yml@<sha>` to `davcs86/homelab-proxmox/.github/workflows/home-<name>.yml@<sha>`, with `home_ref` equal to that commit: `home_ref` names `davcs86/homelab-proxmox` from here on, and the home workflows check that repository out into `home/` (no `davcs86/homelab-edge` checkout remains). `platform_ref` is unchanged. The platform's `check-instance` already requires each caller's inputs to match its pin.
 
 - [ ] **Step 1: Change the two callers;** `check-instance` green.
 - [ ] **Step 2: Owner runs** `db-host` and `app-host` in their verify modes. Expected: green.
@@ -146,7 +146,7 @@ What has to be decided before Task 1 builds it:
 ### Task 3: Optional home section in the config template
 
 **Files (platform):** `scripts/check-instance.sh`, its tests, `docs/` (how to enable a home side)
-**Files (`homelab-node-edge-config`):** `.github/workflows/refresh.yml`, `README.md`, the home section's files
+**Files (`homelab-platform-config`):** `.github/workflows/refresh.yml`, `README.md`, the home section's files
 
 **Interfaces:**
 - `check-instance.sh`: when the instance has a home section, download `schemas/instance-home.schema.json` from the home repo at the commit the home callers pin and validate against it; with no home section and no home callers, skip silently.
@@ -159,13 +159,13 @@ What has to be decided before Task 1 builds it:
 
 ### Task 4: Archive `homelab-edge`
 
-- [ ] **Step 1: Search for remaining references** to `davcs86/homelab-edge` across the platform, home, config, config template, kit, tenant template and the four app repos (`gh api -X GET search/code -f q='"davcs86/homelab-edge" user:davcs86'`). Expected: only historical docs in the private config repo. Fix anything else with a pull request in its repo; `davcs86/xstockstrat`'s deploy template reference moves to `davcs86/homelab-node-home`.
-- [ ] **Step 2: Replace `homelab-edge`'s README** with pointers to `homelab-node-edge`, `homelab-node-home`, `homelab-node-edge-config` and `homelab-node-kit`, and remove every remaining workflow.
+- [ ] **Step 1: Search for remaining references** to `davcs86/homelab-edge` across the platform, home, config, config template, kit, tenant template and the four app repos (`gh api -X GET search/code -f q='"davcs86/homelab-edge" user:davcs86'`). Expected: only historical docs in the private config repo. Fix anything else with a pull request in its repo; `davcs86/xstockstrat`'s deploy template reference moves to `davcs86/homelab-proxmox`.
+- [ ] **Step 2: Replace `homelab-edge`'s README** with pointers to `homelab-platform`, `homelab-proxmox`, `homelab-platform-config` and `homelab-tenant-kit`, and remove every remaining workflow.
 - [ ] **Step 3: Owner removes the repository and environment secrets** from `homelab-edge` and archives it.
 
 ## Pass conditions (spec section 6)
 
-1. The history scan finds nothing in `homelab-node-home`.
+1. The history scan finds nothing in `homelab-proxmox`.
 2. Its CI is green with no secret.
 3. `db-host` and `app-host` are green from the private config repo against the new repo, and a converge reports no change.
 4. A throwaway instance from the template passes `check-instance` with the home section empty and filled.
@@ -173,6 +173,6 @@ What has to be decided before Task 1 builds it:
 
 ## Steps only the owner can do
 
-- Attach `homelab-node-home` to the working session with write access.
+- Attach `homelab-proxmox` to the working session with write access.
 - Run and approve the home verify and converge workflows.
 - Remove secrets from `homelab-edge` and archive it.

@@ -22,7 +22,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-    uses: ./.github/workflows/edge-bump-tenants.yml
+    uses: ./.github/workflows/platform-bump-tenants.yml
     with:
       instance_path: instance
       tenant: ${{ inputs.tenant }}

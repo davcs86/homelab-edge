@@ -1,5 +1,5 @@
 ---
-name: edge-check-instance
+name: platform-check-instance
 
 # Called by an instance's check-instance workflow, and by the platform's CI for the instance it carries. It reads no
 # secret: without a decryption key the secret values are not checked.
@@ -33,7 +33,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -65,4 +65,4 @@ jobs:
           [ "$START_IMAGES" = true ] && args+=(--start-images)
           [ "$REQUIRE_RULES" = true ] && args+=(--require-rules)
           if [ -n "$START_SKIP" ]; then args+=(--start-skip "$START_SKIP"); fi
-          scripts/check-instance.sh "$EDGE_INSTANCE_DIR" "${args[@]}"
+          scripts/check-instance.sh "$PLATFORM_INSTANCE_DIR" "${args[@]}"

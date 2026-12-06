@@ -218,11 +218,11 @@ if [[ "$REVISION" =~ $revision_re ]]; then
   case "$status" in
     0) ;;
     3)
-      echo "::warning::${tenant} has no edge-tenant.yml at ${REVISION}; nothing proposed."
-      echo "${tenant} has no edge-tenant.yml at \`${REVISION}\`; nothing proposed." >>"$GITHUB_STEP_SUMMARY"
+      echo "::warning::${tenant} has no platform-tenant.yml at ${REVISION}; nothing proposed."
+      echo "${tenant} has no platform-tenant.yml at \`${REVISION}\`; nothing proposed." >>"$GITHUB_STEP_SUMMARY"
       exit 0
       ;;
-    *) refuse "${tenant}: its edge-tenant.yml at ${REVISION} could not be vendored" ;;
+    *) refuse "${tenant}: its platform-tenant.yml at ${REVISION} could not be vendored" ;;
   esac
   manifest_changed=""
   while IFS='=' read -r key value; do
@@ -235,15 +235,15 @@ if [[ "$REVISION" =~ $revision_re ]]; then
   if [ "${#vendored[@]}" != 2 ] || ! [[ "$manifest_changed" =~ ^(true|false)$ ]]; then
     refuse "${tenant}: vendor_manifest.py reported no manifest and registry"
   fi
-  manifest_line="Manifest: edge-tenant.yml at \`${REVISION}\`, $([ "$manifest_changed" = true ] && echo changed || echo unchanged)."
+  manifest_line="Manifest: platform-tenant.yml at \`${REVISION}\`, $([ "$manifest_changed" = true ] && echo changed || echo unchanged)."
 fi
 # The instance may sit outside the directory this runs in: git works in the repository that holds it.
-git -C "$EDGE_INSTANCE_DIR" checkout -B "$branch"
-git -C "$EDGE_INSTANCE_DIR" add "$versions" "$docs" "${vendored[@]}"
-git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+git -C "$PLATFORM_INSTANCE_DIR" checkout -B "$branch"
+git -C "$PLATFORM_INSTANCE_DIR" add "$versions" "$docs" "${vendored[@]}"
+git -C "$PLATFORM_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
   commit -m "$title"
 # One branch, rebuilt from main each time: the force push is what lets the open PR be reused.
-git -C "$EDGE_INSTANCE_DIR" push --force "$remote" "HEAD:refs/heads/${branch}"
+git -C "$PLATFORM_INSTANCE_DIR" push --force "$remote" "HEAD:refs/heads/${branch}"
 if [ "$REVISION" = unknown ]; then
   source="Source commit: unknown (this image has no org.opencontainers.image.revision label)."
 else

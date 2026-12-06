@@ -23,7 +23,7 @@ tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows"
 PUSHERS = {"deploy": "deploy", "init-secrets": "init", "node-admin": "run"}  # caller workflow -> the called workflow's job
-PUSH = 'git -C "$EDGE_INSTANCE_DIR" push '  # in the instance's repository, wherever the step runs
+PUSH = 'git -C "$PLATFORM_INSTANCE_DIR" push '  # in the instance's repository, wherever the step runs
 PREFLIGHT = "The state token is set"
 TOKEN = "${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}"
 # What may run before the pre-flight: the two checkouts, which change nothing.
@@ -32,7 +32,7 @@ CONDITIONS = {"deploy": "inputs.state_token_required", "init-secrets": "inputs.s
 
 
 def path(name):
-    return WF / f"edge-{name}.yml"
+    return WF / f"platform-{name}.yml"
 
 
 def load(name):
@@ -118,7 +118,7 @@ class Wiring(unittest.TestCase):
     @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
     def test_the_pat_is_read_only_by_the_workflows_that_commit_state_and_required_only_for_production(self):
         named = sorted(f.stem for f in WF.glob("*.yml") if "PUSH_TOKEN" in f.read_text())
-        self.assertEqual(named, sorted(f"edge-{n}" for n in PUSHERS))
+        self.assertEqual(named, sorted(f"platform-{n}" for n in PUSHERS))
         for name in PUSHERS:
             job = caller(name)
             self.assertIs(job["with"]["state_token_required"], True, name)
@@ -165,7 +165,7 @@ class PushStep(unittest.TestCase):
             log = Path(d, "log")
             env = child_env({"PATH": f"{d}:{caller_path()}", "FAKE_GIT_LOG": str(log), "STATE_TOKEN": token, "STATE_TOKEN_REQUIRED": required,
                              "WORKFLOW_TOKEN": "WORKFLOW456", "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main",
-                             "EDGE_INSTANCE_DIR": "/the/instance"})
+                             "PLATFORM_INSTANCE_DIR": "/the/instance"})
             r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
             return r, (log.read_text().split() if log.exists() else None)
 
@@ -223,7 +223,7 @@ class StageStep(unittest.TestCase):
             out = Path(d, "out")
             out.touch()
             r = subprocess.run(["bash", "-e", "-c", script], cwd=root,
-                               env=child_env({"GITHUB_OUTPUT": str(out), "EDGE_INSTANCE_DIR": str(inst), **(env or {})}),
+                               env=child_env({"GITHUB_OUTPUT": str(out), "PLATFORM_INSTANCE_DIR": str(inst), **(env or {})}),
                                capture_output=True, text=True, check=False)
             commits = sh("git", "rev-list", "--count", "HEAD").stdout.strip()
             if nested:

@@ -24,7 +24,7 @@ tenant_test_vars.require_example()
 ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
 OWN = {"ci.yml", "app-host.yml", "db-host.yml"}  # the platform's own workflows: neither a caller nor called
-CALLED = sorted(p.name for p in WF.glob("edge-*.yml"))
+CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
 CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED)
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 PLATFORM = {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}",
@@ -108,11 +108,11 @@ class Actions(unittest.TestCase):
                     out.write_text("")
                     env = child_env({"GITHUB_ACTION_PATH": str(where / ".github/actions/instance"), "GITHUB_ENV": str(out)})
                     if value is not None:
-                        env["EDGE_INSTANCE_DIR"] = value
+                        env["PLATFORM_INSTANCE_DIR"] = value
                     r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ws, env=env,
                                        capture_output=True, text=True, check=False)
                     self.assertEqual(r.returncode, 0, r.stderr)
-                    self.assertEqual(out.read_text(), f"EDGE_INSTANCE_DIR={want}\nANSIBLE_INVENTORY={instance.inventory_file(want)}\n")
+                    self.assertEqual(out.read_text(), f"PLATFORM_INSTANCE_DIR={want}\nANSIBLE_INVENTORY={instance.inventory_file(want)}\n")
 
 
 class Callers(unittest.TestCase):
@@ -125,9 +125,9 @@ class Callers(unittest.TestCase):
                 self.assertLessEqual(set(doc), {"name", True, "run-name", "concurrency", "jobs"})
                 (job,) = doc["jobs"].values()
                 self.assertLessEqual(set(job), {"uses", "with", "secrets", "permissions"})
-                self.assertEqual(job["uses"], f"./.github/workflows/edge-{name}")
+                self.assertEqual(job["uses"], f"./.github/workflows/platform-{name}")
                 self.assertIn("permissions", job)
-                self.assertEqual(job.get("secrets"), "inherit" if reads_a_secret(f"edge-{name}") else None)
+                self.assertEqual(job.get("secrets"), "inherit" if reads_a_secret(f"platform-{name}") else None)
 
     def test_the_callers_here_pin_their_own_commit(self):
         r = run_callers(WF)
@@ -139,7 +139,7 @@ class Callers(unittest.TestCase):
             self.assertEqual(job["with"]["instance_path"], instance.DEFAULT, name)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
-        self.assertEqual(CALLED, [f"edge-{n}" for n in CALLERS])
+        self.assertEqual(CALLED, [f"platform-{n}" for n in CALLERS])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
@@ -163,7 +163,7 @@ class Callers(unittest.TestCase):
                     self.assertEqual((second["uses"], second["with"]), (CHECKOUT, PLATFORM))
                     self.assertEqual([s.get("uses") for s in job["steps"]].count(CHECKOUT), 2)
                     self.assertEqual(job["defaults"], {"run": {"working-directory": "platform"}})
-                    self.assertEqual(job["env"]["EDGE_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
+                    self.assertEqual(job["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
                     for s in job["steps"]:
                         self.assertNotIn("working-directory", s)
                         uses = str(s.get("uses", ""))
@@ -176,7 +176,7 @@ class Callers(unittest.TestCase):
         ci = workflow("ci.yml")
         job = ci["jobs"]["instance"]
         self.assertEqual(set(job), {"permissions", "uses", "with"})
-        self.assertEqual(job["uses"], "./.github/workflows/edge-check-instance.yml")
+        self.assertEqual(job["uses"], "./.github/workflows/platform-check-instance.yml")
         self.assertEqual(job["with"], workflow("check-instance.yml")["jobs"]["check-instance"]["with"])
         gate = ci["jobs"]["ci-gate"]
         self.assertEqual(gate["name"], "CI Gate")
@@ -184,9 +184,9 @@ class Callers(unittest.TestCase):
         self.assertEqual(gate["if"], "always()")
         self.assertEqual(gate["steps"][-1]["if"], "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
         self.assertEqual(set(workflow("check-instance.yml")[True]), {"workflow_dispatch"})
-        check = workflow("edge-check-instance.yml")
+        check = workflow("platform-check-instance.yml")
         self.assertEqual(check["permissions"], {"contents": "read"})
-        self.assertFalse(reads_a_secret("edge-check-instance.yml"))
+        self.assertFalse(reads_a_secret("platform-check-instance.yml"))
         run = check["jobs"]["check"]["steps"][-1]["run"]
         for flag in ("--require-docker", "--require-rules", "--start-images"):
             self.assertIn(flag, run)
@@ -198,7 +198,7 @@ class Confirm(unittest.TestCase):
     """Review focus: a wrong or empty confirmation stops the run before any secret is used."""
 
     def test_deploy_confirms_before_any_secret(self):
-        jobs = workflow("edge-deploy.yml")["jobs"]
+        jobs = workflow("platform-deploy.yml")["jobs"]
         job = jobs["confirm"]
         self.assertEqual(list(jobs)[0], "confirm")
         self.assertNotIn("environment", job)
@@ -216,14 +216,14 @@ class Confirm(unittest.TestCase):
                 self.assertNotIn("always()", str(other.get("if", "")), name)
                 self.assertNotIn("cancelled()", str(other.get("if", "")), name)
                 self.assertNotIn("failure()", str(other.get("if", "")), name)
-        required = workflow("edge-deploy.yml")[True]["workflow_call"]["inputs"]["confirm"]
+        required = workflow("platform-deploy.yml")[True]["workflow_call"]["inputs"]["confirm"]
         self.assertEqual((required["type"], required["required"]), ("string", True))
         self.assertTrue(workflow("deploy.yml")[True]["workflow_dispatch"]["inputs"]["confirm"]["required"])
 
     def confirm(self, where, typed, mode="tailnet"):
-        script = workflow("edge-deploy.yml")["jobs"]["confirm"]["steps"][2]["run"]
+        script = workflow("platform-deploy.yml")["jobs"]["confirm"]["steps"][2]["run"]
         return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                              env=child_env({"EDGE_INSTANCE_DIR": str(where), "CONFIRM": typed, "MODE": mode}),
+                              env=child_env({"PLATFORM_INSTANCE_DIR": str(where), "CONFIRM": typed, "MODE": mode}),
                               capture_output=True, text=True, check=False)
 
     def test_only_the_edge_hosts_name_passes(self):
@@ -267,7 +267,7 @@ class Plan(unittest.TestCase):
     """Mode plan cannot change the droplet or a repository: check mode only, no token that could, nothing committed."""
 
     def setUp(self):
-        self.jobs = workflow("edge-deploy.yml")["jobs"]
+        self.jobs = workflow("platform-deploy.yml")["jobs"]
         self.job = self.jobs["plan"]
 
     def test_plan_changes_nothing_by_construction(self):
@@ -277,7 +277,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(set(self.jobs), {"confirm", "deploy", "plan"})
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertEqual(job["environment"], "${{ inputs.environment }}")
-        self.assertEqual(job["env"], {"EDGE_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
+        self.assertEqual(job["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
         names = [s.get("name", s.get("uses")) for s in job["steps"]]
         self.assertEqual(names, [CHECKOUT, CHECKOUT, "./platform/.github/actions/setup", "Credentials (files only, never echoed)",
                                  "Join tailnet as ephemeral tag:deploy", PLAN, "Leave tailnet", PLAN_GUARD])
@@ -323,7 +323,7 @@ class Plan(unittest.TestCase):
             (ws / write).parent.mkdir(parents=True, exist_ok=True)
             (ws / write).write_text("left behind\n")
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.job["steps"][7]["run"]], cwd=ws / "platform",
-                              env=child_env({"EDGE_INSTANCE_DIR": f"../{instance_path}"}), capture_output=True, text=True, check=False)
+                              env=child_env({"PLATFORM_INSTANCE_DIR": f"../{instance_path}"}), capture_output=True, text=True, check=False)
 
     def test_the_guard_fails_on_a_write_into_either_tree_and_names_only_the_path(self):
         self.assertEqual(self.job["steps"][7]["if"], "always()")
@@ -353,7 +353,7 @@ class Pins(unittest.TestCase):
             return r.returncode, (r.stdout + r.stderr).strip()
 
     def test_the_rule(self):
-        remote = "o/platform/.github/workflows/edge-{}.yml@{}"
+        remote = "o/platform/.github/workflows/platform-{}.yml@{}"
         good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A)),
                 "verify.yml": caller_text(remote.format("verify", SHA_A))}
         self.assertEqual(self.problems(good), (0, f"2 caller(s) at o/platform@{SHA_A}"))
@@ -372,7 +372,7 @@ class Pins(unittest.TestCase):
             "a short SHA": ({"deploy.yml": caller_text(remote.format("deploy", "a" * 7))}, ["not a full commit SHA"]),
             "a stale platform_repository input": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), {"platform_repository": "o/fork"})},
                                                   ["deploy.yml: platform_repository is not an input of the called workflow"]),
-            "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/edge-verify.yml@{SHA_A}")},
+            "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/platform-verify.yml@{SHA_A}")},
                                  ["more than one platform commit", "p/platform@"]),
         }
         for label, (files, wants) in cases.items():
@@ -384,7 +384,7 @@ class Pins(unittest.TestCase):
 
     def test_mismatched_pins_fail_check_instance(self):
         """Through scripts/check-instance.sh, on a copy of the example that calls the platform at two commits."""
-        remote = "o/platform/.github/workflows/edge-{}.yml@{}"
+        remote = "o/platform/.github/workflows/platform-{}.yml@{}"
         with tempfile.TemporaryDirectory() as d:
             copy = Path(d, "instance")
             shutil.copytree(instance.instance_dir(), copy)

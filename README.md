@@ -89,7 +89,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 
 | Path | What |
 |---|---|
-| `playbooks/instance-check.yml` | imported first by every playbook: fails unless the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`) |
+| `playbooks/instance-check.yml` | imported first by every playbook: fails unless the inventory in use is the instance's (`PLATFORM_INSTANCE_DIR` set without sourcing `scripts/instance.sh`) |
 | `playbooks/provision.yml` | DO droplet, reserved IPv4, Cloud Firewall (API via `uri`) |
 | `playbooks/bootstrap-users.yml` | admin + deploy users (as root on a fresh droplet; every tailnet deploy re-applies them) |
 | `playbooks/site.yml` | everything on the host: hardening, Docker, stack, tailscale, alerts, backups, pgBackRest repo, deploy key |
@@ -100,18 +100,18 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `playbooks/db.yml` | database host: PostgreSQL + TimescaleDB, PgBouncer, pgBackRest (`docs/runbooks/db-host.md`) |
 | `playbooks/app.yml` | Compose app VMs: users, Tailscale, pinned Docker, the app-deploy gate (`docs/runbooks/deploy-compose-app.md`) |
-| `scripts/` | `check-instance.sh` (validates an instance, the owner's in CI's `instance` job, without comparing its values with a literal); offline tests, run on `examples/instance` (`EDGE_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`; the one exception, `owner-instance-test.py` (SSO P5 through the commsgun images; happybabytracker's first start after its CLI step), runs on `instance/` until the owner keeps, retires or generalises it), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `scripts/` | `check-instance.sh` (validates an instance, the owner's in CI's `instance` job, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`; the one exception, `owner-instance-test.py` (SSO P5 through the commsgun images; happybabytracker's first start after its CLI step), runs on `instance/` until the owner keeps, retires or generalises it), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
 | `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
 | `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
 | `instance/policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
 | `roles/stack/templates/` | `Caddyfile`, headscale `config.yaml`, ntfy `server.yml`, Gatus `config.yaml`, Authelia `configuration.yml`, `compose.yml` |
 | `examples/instance/` | the example instance on `example.com` the platform's tests run on, its secrets encrypted to a committed test key (`examples/instance/README.md`) |
-| `instance/` | the owner's instance, every path into it resolved by `scripts/instance.py` (`EDGE_INSTANCE_DIR`, default `instance`; shell twin `scripts/instance.sh`, Ansible `playbooks/group_vars/all/instance.yml`) |
+| `instance/` | the owner's instance, every path into it resolved by `scripts/instance.py` (`PLATFORM_INSTANCE_DIR`, default `instance`; shell twin `scripts/instance.sh`, Ansible `playbooks/group_vars/all/instance.yml`) |
 | `instance/inventory/group_vars/all/` | `main.yml` (settings), `tenant-versions.yml` (tenant image pins; rationale in `instance/docs/tenant-versions.md`), `generated.yml` (reserved IP) |
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`, `app-host`, `db-host`; the reusable `edge-deploy`, `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants`, `edge-check-instance`, which hold every step; and this instance's callers `deploy`, `verify`, `init-secrets`, `node-admin`, `bump-tenants`, `check-instance`, which hold only triggers and one call (`docs/decisions.md`) |
+| `.github/workflows/` | `ci`, `app-host`, `db-host`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, which hold every step; and this instance's callers `deploy`, `verify`, `init-secrets`, `node-admin`, `bump-tenants`, `check-instance`, which hold only triggers and one call (`docs/decisions.md`) |
 
 ## Rebuild from scratch
 

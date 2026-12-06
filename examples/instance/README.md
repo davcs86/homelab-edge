@@ -1,6 +1,6 @@
 # The example instance
 
-A complete instance on `example.com` that the platform's tests run against (`EDGE_INSTANCE_DIR=examples/instance`). Every
+A complete instance on `example.com` that the platform's tests run against (`PLATFORM_INSTANCE_DIR=examples/instance`). Every
 name, address, key and secret here is invented: addresses are documentation ranges, the SSH keys are throwaway public halves
 whose private halves were never kept, and `secrets/` is encrypted to a committed test key that protects only fake values
 (`secrets/TEST-KEY.md`). Its tenants are the platform's fixture tenants: `ok`, `ok-mcp` and `ok-files`.

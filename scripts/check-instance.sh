@@ -7,7 +7,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/child_env.sh
 . "$repo_root/scripts/child_env.sh"
 # The instance and the key travel as arguments, never through the caller's environment.
-EDGE_INSTANCE_DIR="" ANSIBLE_INVENTORY="" child_env_reexec "$0" "$@"; shift
+PLATFORM_INSTANCE_DIR="" ANSIBLE_INVENTORY="" child_env_reexec "$0" "$@"; shift
 inst="" key="" start_images=0 caddy_image="" require_docker=0 require_key=0 require_rules=0 start_skip=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$key" ] || key="$(cd "$(dirname "$key")" && pwd)/$(basename "$key")"
 cd "$repo_root" || exit 2
-export EDGE_INSTANCE_DIR="${inst:-instance}"
+export PLATFORM_INSTANCE_DIR="${inst:-instance}"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh" || exit 2
 if [ ${#start_skip[@]} -gt 0 ]; then
@@ -62,12 +62,12 @@ rules() { # <check> <suite> <test ids...>: the suite's literal-free checks; any 
   esac
 }
 
-echo "instance: $EDGE_INSTANCE_DIR"
+echo "instance: $PLATFORM_INSTANCE_DIR"
 layout() {
   local f
   for f in "$ANSIBLE_INVENTORY" "$EDGE_VARS_DIR" "$EDGE_TENANTS_DIR/registry.yml" "$EDGE_POLICY_FILE" "$EDGE_SOPS_CONFIG" \
     "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"; do
-    [ -e "$f" ] || { echo "missing: ${f#"$EDGE_INSTANCE_DIR"/}"; return 1; }
+    [ -e "$f" ] || { echo "missing: ${f#"$PLATFORM_INSTANCE_DIR"/}"; return 1; }
   done
   [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] || [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ] || { echo "missing: the platform's SOPS file (or the old edge one) in the secrets directory"; return 1; }
   if [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] && [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ]; then echo "the secrets directory holds both layouts"; return 1; fi
@@ -77,7 +77,7 @@ encrypted() {
   local f n=0
   for f in "$EDGE_SECRETS_DIR"/*.sops.yaml "$EDGE_SECRETS_DIR"/tenants/*.sops.yaml; do
     [ -e "$f" ] || continue
-    grep -q '^sops:' "$f" || { echo "not SOPS-encrypted: ${f#"$EDGE_INSTANCE_DIR"/}"; return 1; }
+    grep -q '^sops:' "$f" || { echo "not SOPS-encrypted: ${f#"$PLATFORM_INSTANCE_DIR"/}"; return 1; }
     n=$((n + 1))
   done
   echo "$n SOPS files"

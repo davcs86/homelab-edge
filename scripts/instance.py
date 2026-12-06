@@ -1,14 +1,14 @@
-"""The owner's instance directory and the paths inside it: EDGE_INSTANCE_DIR, default `instance`, relative to the repo root.
+"""The owner's instance directory and the paths inside it: PLATFORM_INSTANCE_DIR, default `instance`, relative to the repo root.
 The only place they are spelled, with scripts/instance.sh (shell) and playbooks/group_vars/all/instance.yml (Ansible)."""
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT = "instance"  # the instance directory when EDGE_INSTANCE_DIR is unset or empty
+DEFAULT = "instance"  # the instance directory when PLATFORM_INSTANCE_DIR is unset or empty
 
 
 def instance_dir() -> Path:
-    return (ROOT / (os.environ.get("EDGE_INSTANCE_DIR") or DEFAULT)).resolve()
+    return (ROOT / (os.environ.get("PLATFORM_INSTANCE_DIR") or DEFAULT)).resolve()
 
 
 def inventory_dir(inst: Path | None = None) -> Path:

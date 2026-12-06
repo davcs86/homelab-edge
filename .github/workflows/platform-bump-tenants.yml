@@ -1,5 +1,5 @@
 ---
-name: edge-bump-tenants
+name: platform-bump-tenants
 
 # Called by an instance's bump-tenants workflow: one PR per tenant of the registry that pins its newest image digests;
 # merging deploys nothing. The digest lookup supports ghcr.io only; scripts/bump-tenant.sh refuses any other registry.
@@ -33,7 +33,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -101,7 +101,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

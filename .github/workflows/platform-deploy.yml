@@ -1,5 +1,5 @@
 ---
-name: edge-deploy
+name: platform-deploy
 
 # Called by an instance's deploy workflow. No job that reads a secret starts before `confirm` has passed.
 on:
@@ -41,7 +41,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -82,7 +82,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
       DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
       ANSIBLE_FORCE_COLOR: "1"
     steps:
@@ -201,10 +201,10 @@ jobs:
           # Add only paths that exist: one missing pathspec makes `git add` stage nothing at all.
           . scripts/instance.sh
           for f in "$EDGE_VARS_DIR/generated.yml" "$EDGE_INVENTORY_DIR/known_hosts" "$EDGE_SECRETS_DIR/deploy-authkey.sops.yaml"; do
-            if [ -e "$f" ]; then git -C "$EDGE_INSTANCE_DIR" add "$f"; fi
+            if [ -e "$f" ]; then git -C "$PLATFORM_INSTANCE_DIR" add "$f"; fi
           done
-          if git -C "$EDGE_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+          if git -C "$PLATFORM_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git -C "$PLATFORM_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "chore(deploy): record ${{ inputs.mode }} state [run ${{ github.run_id }}]"
           echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Push to ${{ github.ref_name }}
@@ -219,7 +219,7 @@ jobs:
             exit 1
           fi
           token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
-          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          git -C "$PLATFORM_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
       - name: The platform's tree is unchanged
         if: always()
         run: |
@@ -239,7 +239,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -287,5 +287,5 @@ jobs:
       - name: A plan leaves the platform's tree and the instance unchanged
         if: always()
         run: |
-          changed="$(git status --porcelain; git -C "$EDGE_INSTANCE_DIR" status --porcelain -- . ':(top,exclude)platform')"
+          changed="$(git status --porcelain; git -C "$PLATFORM_INSTANCE_DIR" status --porcelain -- . ':(top,exclude)platform')"
           [ -z "$changed" ] || { echo "::error::the plan wrote into a checkout; the paths follow"; echo "$changed"; exit 1; }

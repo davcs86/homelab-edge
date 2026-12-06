@@ -26,7 +26,7 @@ from child_env import child_env, isolate  # noqa: E402
 EXAMPLE = ROOT / ("examples/instance-home" if "--home" in sys.argv else "examples/instance")
 KEY_FILE = instance.secrets_dir(ROOT / "examples/instance") / "test-age-key.txt"
 
-_child_env.rerun(sys.argv, {"EDGE_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FILE": str(KEY_FILE)})  # the example, its key only
+_child_env.rerun(sys.argv, {"PLATFORM_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY_FILE": str(KEY_FILE)})  # the example, its key only
 
 import yaml  # noqa: E402
 

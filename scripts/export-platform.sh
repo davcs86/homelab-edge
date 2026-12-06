@@ -7,7 +7,7 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 source_root="${EDGE_EXPORT_SOURCE:-$(cd "$here/.." && pwd)}"
 target="$1"
-instance_dir="${EDGE_INSTANCE_DIR:-instance}"
+instance_dir="${PLATFORM_INSTANCE_DIR:-instance}"
 case "$instance_dir" in /*) ;; *) instance_dir="$source_root/$instance_dir" ;; esac
 owners="${2:-$instance_dir/owner-strings.txt}"
 [ -f "$owners" ] || { echo "export-platform: no owner strings at $owners; the scan must not run without them" >&2; exit 2; }

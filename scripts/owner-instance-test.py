@@ -6,7 +6,7 @@ example, kept until the owner keeps, retires or generalises it (docs/decisions.m
 - HappybabytrackerStart: the pinned happybabytracker images start on a fresh volume once its first administrator is made
   with the app's CLI, and answer health in each auth mode; check-instance --start-images cannot run that CLI step, so CI
   passes it --start-skip for this tenant.
-Run with EDGE_INSTANCE_DIR=instance EDGE_CHECK_INSTANCE=1; SSO_STACK_TEST_REQUIRE_DOCKER=1 makes a want of Docker a failure."""
+Run with PLATFORM_INSTANCE_DIR=instance EDGE_CHECK_INSTANCE=1; SSO_STACK_TEST_REQUIRE_DOCKER=1 makes a want of Docker a failure."""
 import base64
 import copy
 import importlib.util

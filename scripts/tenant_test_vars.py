@@ -53,13 +53,13 @@ def require_example() -> None:
     """The platform's tests assert the example instance's values: refuse any other instance, loudly."""
     if not is_example() and not flag("EDGE_CHECK_INSTANCE"):
         sys.exit(f"{Path(sys.argv[0]).name}: the platform's tests run on the example instance; set "
-                 "EDGE_INSTANCE_DIR=examples/instance (scripts/check-instance.sh validates any other instance)")
+                 "PLATFORM_INSTANCE_DIR=examples/instance (scripts/check-instance.sh validates any other instance)")
 
 
 def instance_env(extra: dict | None = None) -> dict:
     """child_env for a child that resolves the instance itself: the resolved one, made absolute."""
     overlay = instance.extra_vars_file()
-    return child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), **({"EDGE_EXTRA_VARS": str(overlay)} if overlay else {}), **(extra or {})})
+    return child_env({"PLATFORM_INSTANCE_DIR": str(instance.instance_dir()), **({"EDGE_EXTRA_VARS": str(overlay)} if overlay else {}), **(extra or {})})
 
 
 def registry_vars(registry: Path) -> dict:

@@ -33,7 +33,7 @@ jobs:
   node-admin:
     permissions:
       contents: read
-    uses: ./.github/workflows/edge-node-admin.yml
+    uses: ./.github/workflows/platform-node-admin.yml
     with:
       instance_path: instance
       environment: production

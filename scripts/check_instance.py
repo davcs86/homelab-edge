@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/check-instance.sh's Python steps, on the instance EDGE_INSTANCE_DIR names. Each compares the instance with
+"""scripts/check-instance.sh's Python steps, on the instance PLATFORM_INSTANCE_DIR names. Each compares the instance with
 itself or with the code, never with a literal value, and prints key names and counts, never a secret value.
 
   check_instance.py rules <suite> <id>...  the suite's selected tests on this instance: exit 0 all ran and passed, 3 some
@@ -82,7 +82,7 @@ def outcome(rc, out):
 
 def rules(suite, *ids):
     """A suite's literal-free checks on this instance; exit 0 PASS, 3 SKIP, 1 FAIL."""
-    env = child_env({"EDGE_INSTANCE_DIR": str(instance.instance_dir()), "EDGE_CHECK_INSTANCE": "1"})
+    env = child_env({"PLATFORM_INSTANCE_DIR": str(instance.instance_dir()), "EDGE_CHECK_INSTANCE": "1"})
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / suite), "-v", *ids], capture_output=True, text=True, env=env,
                        timeout=1800, cwd=ROOT)
     status, said = outcome(r.returncode, r.stdout + r.stderr)

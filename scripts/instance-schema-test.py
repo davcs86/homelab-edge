@@ -34,7 +34,7 @@ class InstanceSchema(unittest.TestCase):
 
     def check(self):
         r = subprocess.run([sys.executable, str(ROOT / "scripts/instance_schema.py")], capture_output=True, text=True,
-                           env=child_env({"EDGE_INSTANCE_DIR": str(self.inst)}), timeout=120, cwd=ROOT)
+                           env=child_env({"PLATFORM_INSTANCE_DIR": str(self.inst)}), timeout=120, cwd=ROOT)
         return r.returncode, r.stdout + r.stderr
 
     def edit(self, change):

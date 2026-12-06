@@ -1362,7 +1362,7 @@ class CheckInstanceRules(unittest.TestCase):
         shutil.copytree(tenant_test_vars.EXAMPLE, self.inst)
 
     def rules(self, suite, *ids):
-        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst)})
+        env = child_env({"PLATFORM_INSTANCE_DIR": str(self.inst)})
         return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), "rules", str(suite), *ids],
                               capture_output=True, text=True, env=env, timeout=300, cwd=ROOT)
 
@@ -1409,7 +1409,7 @@ class CheckInstanceRules(unittest.TestCase):
     CANARY = "CANARY-Not-A-Login"  # fails ok's admin_username pattern
 
     def py(self, *args):
-        env = child_env({"EDGE_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
+        env = child_env({"PLATFORM_INSTANCE_DIR": str(self.inst), "SOPS_AGE_KEY_FILE": str(self.key)})
         return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), *args], capture_output=True, text=True,
                               env=env, timeout=300, cwd=ROOT)
 

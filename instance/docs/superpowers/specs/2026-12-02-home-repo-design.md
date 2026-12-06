@@ -8,12 +8,12 @@ two reusable workflows called from the private config repo.
 ## 1. Intent
 
 Finish the split: the home-side code (DB host, app VMs, Proxmox tooling, the app-deploy template) moves to the public
-`davcs86/homelab-node-home` with clean history, `homelab-edge` is archived, and the config template gains an optional
+`davcs86/homelab-proxmox` with clean history, `homelab-edge` is archived, and the config template gains an optional
 home section so a new person can configure a home side too.
 
 ## 2. Decisions the owner made
 
-- The home side is its own repo, as stage 6, named `davcs86/homelab-node-home`, public, MIT.
+- The home side is its own repo, as stage 6, named `davcs86/homelab-proxmox`, public, MIT.
 - The config template covers home node configuration, as an optional section.
 - Repositories stay under `davcs86`.
 
@@ -24,7 +24,7 @@ changes on the DB host, the app VMs or the Proxmox node; `homelab-edge` ends arc
 
 Non-goals: any change to what the home side runs; the home-VM tenant kind (kit, stage 5 phase 2); moving xstockstrat.
 The home-VM tenant kind, when built, uses `home-tenant.yml` and a `home_tenants` registry, mirroring the edge's
-`edge-tenant.yml` and `edge_tenants` (owner's decision); this repo's layout must leave room for them.
+`platform-tenant.yml` and `edge_tenants` (owner's decision); this repo's layout must leave room for them.
 
 Anti-goals: copies of platform code in the home repo; a second private config repo.
 
@@ -43,7 +43,7 @@ public, and folding it into the platform repo would force every edge-only user t
   roles (`tailnet_host`, `docker`), the setup action, the runner's tailnet script and the sops and tailscale pins.
 - **One private config repo.** The home side keeps reading the owner's instance: `home.sops.yaml`, the `database` and
   `apps` inventory groups, `db_workloads`, the policy. The config repo's two home callers are repointed from
-  `davcs86/homelab-edge` to `davcs86/homelab-node-home` at a pinned commit, moved by Dependabot like the platform pin.
+  `davcs86/homelab-edge` to `davcs86/homelab-proxmox` at a pinned commit, moved by Dependabot like the platform pin.
 - **Example and CI.** The home repo ships `examples/instance-home/`: the home fragment of an instance on
   `example.com`. Its CI overlays that fragment on the platform's `examples/instance/` and runs the home tests with no
   secret.
@@ -57,7 +57,7 @@ public, and folding it into the platform repo would force every edge-only user t
 
 ## 6. Pass conditions
 
-1. The history scan finds nothing in `homelab-node-home`.
+1. The history scan finds nothing in `homelab-proxmox`.
 2. Its CI is green with no secret.
 3. From the private config repo, `db-host` and `app-host` in their verify modes are green against the new repo, and a
    converge run reports no change on either host.

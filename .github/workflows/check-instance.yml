@@ -9,7 +9,7 @@ jobs:
   check-instance:
     permissions:
       contents: read
-    uses: ./.github/workflows/edge-check-instance.yml
+    uses: ./.github/workflows/platform-check-instance.yml
     with:
       instance_path: instance
       # happybabytracker leaves with the instance in stage 4; its first start is tested in scripts/owner-instance-test.py

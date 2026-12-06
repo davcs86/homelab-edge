@@ -57,7 +57,7 @@ The database host's pins (`roles/db_host/versions.yml`), each at least two weeks
 ## Tenant image bumps
 
 `.github/workflows/bump-tenants.yml` runs daily (15:23 UTC) and from **Actions → bump-tenants → Run workflow**; it calls
-`edge-bump-tenants.yml`, which holds the jobs. The first
+`platform-bump-tenants.yml`, which holds the jobs. The first
 job lists the tenants to bump with `python3 scripts/tenant_model.py bump-matrix`: every registry entry that names a
 `source` and its images' `repository`. Then one job per tenant runs `scripts/bump-tenant.sh` on that tenant's branch
 `bump/<tenant>`; the jobs run side by side, a tenant whose job fails or proposes nothing does not stop the others, and a
@@ -77,11 +77,11 @@ nothing is proposed for it; titles, branches and the rejected and already-propos
 `docs/tenant-versions.md` rows say.
 
 **The manifest travels with the image.** When a bump knows the images' source commit (the
-`org.opencontainers.image.revision` label), `scripts/vendor_manifest.py` fetches `edge-tenant.yml` at that commit from
-`https://raw.githubusercontent.com/<source>/<commit>/edge-tenant.yml`, validates it against
+`org.opencontainers.image.revision` label), `scripts/vendor_manifest.py` fetches `platform-tenant.yml` at that commit from
+`https://raw.githubusercontent.com/<source>/<commit>/platform-tenant.yml`, validates it against
 `schemas/tenant-manifest.schema.json`, writes it to the registry's manifest path and sets the entry's `manifest` to
 `{path, source, commit}`; the pull request carries the pins, the manifest and the registry, and says whether the manifest
-changed. With no such file at that commit the bump proposes nothing (`<tenant> has no edge-tenant.yml at <commit>;
+changed. With no such file at that commit the bump proposes nothing (`<tenant> has no platform-tenant.yml at <commit>;
 nothing proposed.`); an invalid one fails the tenant's job. An image with no revision label keeps the manifest in place.
 A private source needs the optional secret `TENANT_READ_TOKEN` (read access to that repository), which the caller passes
 with `secrets: inherit`.

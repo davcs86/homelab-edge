@@ -30,7 +30,7 @@ PLATFORM_CHECKOUT = {"uses": CHECKOUT, "with": {"repository": "${{ job.workflow_
 PREFLIGHT = "The state token is set"
 GUARD = "The platform's tree is unchanged"
 WHERE = "Where this workflow file lives (informational; nothing reads it)"
-IN_INSTANCE = 'git -C "$EDGE_INSTANCE_DIR" '
+IN_INSTANCE = 'git -C "$PLATFORM_INSTANCE_DIR" '
 OLD_PUSH_BODY = """if [ -z "$PUSH_TOKEN" ]; then
   echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md)"
   exit 1
@@ -42,7 +42,7 @@ NEW_PUSH_BODY = """if [ "$STATE_TOKEN_REQUIRED" = true ] && [ -z "$STATE_TOKEN" 
   exit 1
 fi
 token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
-git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+git -C "$PLATFORM_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 """
 NEW_PUSH_ENV = {"STATE_TOKEN": "${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}",
                 "STATE_TOKEN_REQUIRED": "${{ inputs.state_token_required }}", "WORKFLOW_TOKEN": "${{ github.token }}"}
@@ -60,7 +60,7 @@ def old(name):
 
 
 def called(name):
-    return yaml.safe_load((WF / f"edge-{name}.yml").read_text())
+    return yaml.safe_load((WF / f"platform-{name}.yml").read_text())
 
 
 def caller(name):
@@ -87,7 +87,7 @@ def two_trees(job, new):
     """The caller's tree is at the workspace root and the platform beneath it: every run step starts in platform/."""
     job["steps"].insert(1, copy.deepcopy(PLATFORM_CHECKOUT))
     job["defaults"] = {"run": {"working-directory": "platform"}}
-    job["env"] = {"EDGE_INSTANCE_DIR": "../${{ inputs.instance_path }}", **job.get("env", {})}
+    job["env"] = {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}", **job.get("env", {})}
 
 
 def platform_actions(job, new):
@@ -146,7 +146,7 @@ def gh_names_the_caller(job, new):
 
 
 def tenant_read_token(job, new):
-    """A private tenant repository's edge-tenant.yml is read with this optional secret (stage 4 task 5)."""
+    """A private tenant repository's platform-tenant.yml is read with this optional secret (stage 4 task 5)."""
     s = step(job, "Pin the newest digests and open the pull request")
     s["env"] = {**s["env"], "TENANT_READ_TOKEN": "${{ secrets.TENANT_READ_TOKEN }}"}
 

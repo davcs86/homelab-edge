@@ -31,7 +31,7 @@ jobs:
   deploy:
     permissions:
       contents: read
-    uses: ./.github/workflows/edge-deploy.yml
+    uses: ./.github/workflows/platform-deploy.yml
     with:
       instance_path: instance
       environment: production
