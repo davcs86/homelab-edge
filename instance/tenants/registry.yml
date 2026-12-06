@@ -22,7 +22,7 @@ edge_tenants:
     adopt_volumes: {data: edge_webhooks-data}
   - name: commsgun
     source: davcs86/commsgun
-    manifest: tenants/commsgun/manifest.yml
+    manifest: {path: tenants/commsgun/manifest.yml, source: davcs86/commsgun, commit: b1cf467a853f8602552319797d99b3abfd620c71}
     images:
       api: {pin: commsgun_api_image, repository: ghcr.io/davcs86/commsgun-api}
       ui: {pin: commsgun_ui_image, repository: ghcr.io/davcs86/commsgun-ui}

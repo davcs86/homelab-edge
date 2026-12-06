@@ -2,7 +2,7 @@
 # The owner's own images, pinned by digest as soon as they are published; rationale per pin lives in this
 # instance's docs/tenant-versions.md, whose rows the bump workflows rewrite with these lines.
 webhooks_mcp_image: "ghcr.io/davcs86/webhooks-mcp@sha256:c6311c09627516916493e9b99af71e841217019cb3c44795ae42b5ac15f6fdcc"
-commsgun_api_image: "ghcr.io/davcs86/commsgun-api@sha256:fe8f851b817a56921a112ffbfc0e99223f3a0754b21b88366c81a25f9b4f2637"
-commsgun_ui_image: "ghcr.io/davcs86/commsgun-ui@sha256:1ba4d3148125f2ed7561b8314d392e8b6abda229779354cd3dc1fd0c30b2363b"
+commsgun_api_image: "ghcr.io/davcs86/commsgun-api@sha256:000abb48acf4251e214ce9df3f46a20a3cf778cd623aa17d34d33ff49669328b"
+commsgun_ui_image: "ghcr.io/davcs86/commsgun-ui@sha256:7929238c1734e4c402c2e43323df771763d5dd5fa071551ebe717ae11e2372be"
 happybabytracker_api_image: "ghcr.io/davcs86/happybabytracker-api@sha256:60060ed9e134abdcf16c98a552c87e38520e54906c2ef75af6ec6533c2af71b1"
 happybabytracker_ui_image: "ghcr.io/davcs86/happybabytracker-ui@sha256:36bbba3a51148689fbcdec1f532288f91cb501f978ff9e17c5d4af5e0f37e08d"
