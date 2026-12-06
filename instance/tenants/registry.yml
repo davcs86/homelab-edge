@@ -3,7 +3,7 @@
 edge_tenants:
   - name: happybabytracker
     source: davcs86/happybabytracker
-    manifest: {path: tenants/happybabytracker/manifest.yml, source: davcs86/happybabytracker, commit: 4e9b1f97cfc6ec0f79542cef89a819dbdcda3fff}
+    manifest: {path: tenants/happybabytracker/manifest.yml, source: davcs86/happybabytracker, commit: 50df73b7d91d37eb57c1be988a030c0976ff68ff}
     images:
       api: {pin: happybabytracker_api_image, repository: ghcr.io/davcs86/happybabytracker-api}
       ui: {pin: happybabytracker_ui_image, repository: ghcr.io/davcs86/happybabytracker-ui}
