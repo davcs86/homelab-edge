@@ -1,5 +1,5 @@
 ---
-name: edge-node-admin
+name: platform-node-admin
 
 # Called by an instance's node-admin workflow: manages tailnet devices. The result and a device table appear on the
 # run's Summary page.
@@ -47,7 +47,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -111,9 +111,9 @@ jobs:
         if: inputs.action == 'mint-ci-key'
         run: |
           . scripts/instance.sh
-          git -C "$EDGE_INSTANCE_DIR" add "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml"
-          if git -C "$EDGE_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git -C "$EDGE_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+          git -C "$PLATFORM_INSTANCE_DIR" add "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml"
+          if git -C "$PLATFORM_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git -C "$PLATFORM_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "chore(tailnet): rotate tag:ci key [run ${{ github.run_id }}]"
           echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Push to ${{ github.ref_name }}
@@ -128,7 +128,7 @@ jobs:
             exit 1
           fi
           token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
-          git -C "$EDGE_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          git -C "$PLATFORM_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
       - name: The platform's tree is unchanged
         if: always()
         run: |

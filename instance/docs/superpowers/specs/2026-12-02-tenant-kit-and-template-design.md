@@ -2,8 +2,8 @@
 
 Status: draft for owner approval; planning only, nothing is implemented in this session. Date: 2026-12-02.
 
-Builds on `2026-11-30-tenant-manifest-design.md` (stage 1). Repositories: `davcs86/homelab-node-kit` (Go module `github.com/davcs86/homelab-node-kit/go`) and
-`davcs86/homelab-node-tenant`. The npm scope is `@hom3lab`, the owner's npm organization; packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`.
+Builds on `2026-11-30-tenant-manifest-design.md` (stage 1). Repositories: `davcs86/homelab-tenant-kit` (Go module `github.com/davcs86/homelab-tenant-kit/go`) and
+`davcs86/homelab-tenant-template`. The npm scope is `@hom3lab`, the owner's npm organization; packages `@hom3lab/tenant-kit-ui` and `@hom3lab/tenant-kit-server`.
 
 ## 1. Intent
 
@@ -41,9 +41,9 @@ Evidence for the second point, from the owner's own repos (surveyed 2026-12-01):
 
 Goals
 
-- `nodekit new` produces a repository whose CI is green, whose images pass the smoke test and whose manifest the
+- `tenantkit new` produces a repository whose CI is green, whose images pass the smoke test and whose manifest the
   platform schema accepts, for every supported combination of choices.
-- A part can be added after setup (`nodekit add mcp`) without hand-copying.
+- A part can be added after setup (`tenantkit add mcp`) without hand-copying.
 - A business operation is written once and is reachable from the UI, from other services and from MCP.
 - One authorization decision point serves every transport.
 
@@ -53,7 +53,7 @@ Non-goals
 - Python or other service languages; a Python client library.
 - OpenTelemetry export. The kit logs structured JSON and propagates a trace id; a collector is a later addition.
 - The home-VM app kind (stage 5, phase 2 of the template). When it arrives it mirrors the edge names: a tenant's manifest for the
-  home side is `home-tenant.yml` and the registry is `home_tenants`, beside the edge's `edge-tenant.yml` and
+  home side is `home-tenant.yml` and the registry is `home_tenants`, beside the edge's `platform-tenant.yml` and
   `edge_tenants` (owner's decision).
 
 Anti-goals
@@ -92,23 +92,23 @@ The owner picked X.
 
 | Repo | Publishes |
 |---|---|
-| `davcs86/homelab-node-kit` (public) | Go module (`/go`), npm packages `@hom3lab/node-kit-ui` and `@hom3lab/node-kit-server`, the kit's protobuf module, a pinned codegen image, the `nodekit` scaffolder, the skills |
-| `davcs86/homelab-node-tenant` (public template) | Nothing; it is the starting point |
+| `davcs86/homelab-tenant-kit` (public) | Go module (`/go`), npm packages `@hom3lab/tenant-kit-ui` and `@hom3lab/tenant-kit-server`, the kit's protobuf module, a pinned codegen image, the `tenantkit` scaffolder, the skills |
+| `davcs86/homelab-tenant-template` (public template) | Nothing; it is the starting point |
 
 One kit version covers all artifacts, so a tenant pins one number. A release creates the tag pair `vX.Y.Z` and
 `go/vX.Y.Z`, which Go requires for a module in a subdirectory.
 
 Where artifacts are fetched from (author's calls): npm packages on the public npm registry, so installs need no token;
-the Go module through the public module proxy; the kit's protobuf files vendored into the tenant by `nodekit`, so
+the Go module through the public module proxy; the kit's protobuf files vendored into the tenant by `tenantkit`, so
 codegen needs no registry.
 
-The template repo contains only: `AGENTS.md`, `nodekit.yaml` with defaults, the pinned kit version, the skills, and a
+The template repo contains only: `AGENTS.md`, `tenantkit.yaml` with defaults, the pinned kit version, the skills, and a
 README. A scheduled workflow in the template repo refreshes its pin and skills from the newest kit release with its
-own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `nodekit new` in an empty
-repository gives the same result. Setup is `go run github.com/davcs86/homelab-node-kit/go/cmd/nodekit@<version> new`, run by a person or by an agent
+own workflow token, so it is never maintained by hand and the kit needs no cross-repo token. It is a convenience (one-click start, agent-ready from the first commit); `tenantkit new` in an empty
+repository gives the same result. Setup is `go run github.com/davcs86/homelab-tenant-kit/go/cmd/tenantkit@<version> new`, run by a person or by an agent
 following the `setup-tenant` skill.
 
-### 6.2 Choices (`nodekit.yaml`)
+### 6.2 Choices (`tenantkit.yaml`)
 
 ```yaml
 kit: v1.4.0
@@ -121,8 +121,8 @@ service_auth: token            # token; mtls only with the home-VM kind (6.9)
 exposure: private              # default zone suggested in the manifest: private | public
 ```
 
-`nodekit check` fails CI when generated wiring no longer matches this file. `nodekit add <part>` and
-`nodekit upgrade` rewrite only files the kit owns.
+`tenantkit check` fails CI when generated wiring no longer matches this file. `tenantkit add <part>` and
+`tenantkit upgrade` rewrite only files the kit owns.
 
 File ownership is explicit. Kit-owned files carry a header and are regenerated (entry-point wiring, Dockerfiles, CI
 workflow, codegen config, manifest skeleton, vendored skills). Everything else is written once and belongs to the
@@ -137,8 +137,8 @@ api/cmd/<name>-api/            entry point (kit-owned wiring): serve | admin | m
 api/internal/service/          business operations, one implementation per RPC (tenant-owned)
 api/internal/store/            queries in the chosen dialect; migrations/NNNN_*.sql
 api/acl/roles.yaml             roles and their permissions (tenant-owned, declarative)
-ui/                            SvelteKit app using @hom3lab/node-kit-ui and @hom3lab/node-kit-server   (if part ui)
-edge-tenant.yml                manifest for the platform, with a contract test
+ui/                            SvelteKit app using @hom3lab/tenant-kit-ui and @hom3lab/tenant-kit-server   (if part ui)
+platform-tenant.yml                manifest for the platform, with a contract test
 AGENTS.md, .agents/skills/     agent harness; CLAUDE.md is a symlink to AGENTS.md
 scripts/smoke.sh               hardened container smoke test
 .github/workflows/ci.yml       kit-owned
@@ -152,7 +152,7 @@ scripts/smoke.sh               hardened container smoke test
   is implemented twice.
 - The kit's protobuf module adds three things used on every RPC:
   - validation rules on messages (protovalidate);
-  - a method option naming the required permission, for example `(nodekit.auth.v1.permission) = "report:read"`, or
+  - a method option naming the required permission, for example `(tenantkit.auth.v1.permission) = "report:read"`, or
     marking the method public or service-only;
   - a method option exposing the RPC as an MCP tool, with its description.
 - Code generation produces Go and TypeScript stubs, permission constants for both languages, and JSON Schemas for MCP
@@ -303,9 +303,9 @@ home-VM kind, where services reach each other directly over the tailnet. No adap
 
 ### 6.10 UI packages
 
-- `@hom3lab/node-kit-ui`: design tokens, themes and the component set (built on shadcn-svelte and bits-ui), including the
+- `@hom3lab/tenant-kit-ui`: design tokens, themes and the component set (built on shadcn-svelte and bits-ui), including the
   login, account, user and role screens. A tenant overrides tokens, not components.
-- `@hom3lab/node-kit-server`: the SvelteKit server side that both apps duplicate today: environment loading, the origin
+- `@hom3lab/tenant-kit-server`: the SvelteKit server side that both apps duplicate today: environment loading, the origin
   check, the OIDC relying party with its sealed transaction cookie, the session cookie, the typed Connect client that
   carries the session to the API, and health routes.
 - The design rules that happybabytracker keeps in `AGENTS.md` (tokens only, accessibility checks, visual baselines)
@@ -315,28 +315,28 @@ home-VM kind, where services reach each other directly over the tailnet. No adap
 
 - `AGENTS.md` is canonical; `CLAUDE.md` is a symlink to it. Skills live in `.agents/skills/`, with `.claude/skills`
   linking to them, the layout xstockstrat already uses for vendored skills.
-- Skills ship with the kit, are vendored at the pinned version and updated by `nodekit upgrade`:
+- Skills ship with the kit, are vendored at the pinned version and updated by `tenantkit upgrade`:
 
 | Skill | Guides an agent to |
 |---|---|
-| `setup-tenant` | Fill `nodekit.yaml`, run the scaffolder, set names, make the first commit |
+| `setup-tenant` | Fill `tenantkit.yaml`, run the scaffolder, set names, make the first commit |
 | `add-rpc` | Add a contract method with validation and a permission, implement it once, test it |
 | `add-role-or-permission` | Change `roles.yaml`, generate the migration, update the manifest's role list |
 | `add-migration` | Write a tenant migration in the chosen dialect |
 | `add-mcp-tool` | Mark an RPC as a tool, write its description, test it through MCP |
 | `add-screen` | Build a screen from design-system components within the design rules |
-| `add-part` | Add UI or MCP to an existing tenant with `nodekit add` |
+| `add-part` | Add UI or MCP to an existing tenant with `tenantkit add` |
 | `configure-identity` | Add or change identity sources and the matching manifest blocks |
-| `edge-manifest` | Edit `edge-tenant.yml` and run its contract test |
+| `platform-manifest` | Edit `platform-tenant.yml` and run its contract test |
 | `release` | What merging publishes, and how the edge picks it up |
 
 ### 6.12 CI
 
 Generated tenant CI: contracts (lint, breaking, freshness), API (format, vet, static analysis, race tests), UI (check,
 lint, unit, end-to-end with accessibility checks, visual baselines), images (build with the revision label, smoke
-test, push by commit on `main`), the manifest contract test, and `nodekit check`.
+test, push by commit on `main`), the manifest contract test, and `tenantkit check`.
 
-Kit CI generates tenants from a covering set of `nodekit.yaml` files and runs each one's full CI and smoke test. Every
+Kit CI generates tenants from a covering set of `tenantkit.yaml` files and runs each one's full CI and smoke test. Every
 value of every choice is covered on each pull request; the full cross product runs before a release.
 
 ### 6.13 What this asks of the platform (amendments to the stage 1 manifest)
@@ -355,22 +355,22 @@ These are recorded in the stage 1 document when this design is approved.
 
 Shown with output, for the kit's first release:
 
-1. `nodekit new` for each configuration in the covering set yields a repository whose generated CI passes and whose
+1. `tenantkit new` for each configuration in the covering set yields a repository whose generated CI passes and whose
    images pass the smoke test under the edge's hardening (read-only, no capabilities, memory limit).
 2. For one reference tenant with parts API, UI and MCP: one RPC is called from the UI, from a service client and as an
    MCP tool, and a test proves all three hit the same method and the same authorization decision, including a denial.
 3. A search of a generated repository and its images finds no username, email or password literal outside tests.
 4. With each identity source: the first administrator is created by the documented bootstrap only, and a person with
    no role is refused.
-5. `nodekit add mcp` on an API-and-UI tenant produces the same tree as generating all three parts at once.
-6. The generated `edge-tenant.yml` passes the platform's schema test.
+5. `tenantkit add mcp` on an API-and-UI tenant produces the same tree as generating all three parts at once.
+6. The generated `platform-tenant.yml` passes the platform's schema test.
 7. A kit version bump in a tenant is one pull request that changes the pin and regenerates only kit-owned files.
 
 ## 8. Order of work
 
 Dependencies on the platform: steps 1 to 5 need nothing from it and can run in parallel with stage 1. Pass condition 6
 and step 9 need stage 1's manifest schema to exist; the kit vendors that schema at a pinned platform ref and
-`nodekit upgrade` refreshes it. Steps 6 to 8 each need one amendment of 6.13, made in whichever platform repository
+`tenantkit upgrade` refreshes it. Steps 6 to 8 each need one amendment of 6.13, made in whichever platform repository
 is live at that time.
 
 1. Kit protobuf module, codegen image and the `rpc` chain with a reference service.
@@ -389,8 +389,8 @@ Each step is usable alone and leaves the kit's CI green.
 
 - Package internals, exact option names in the kit's protobuf module, and the generator implementation.
 - The covering set of configurations for kit CI.
-- How `nodekit` marks and regenerates kit-owned files.
-- The exact component list of `@hom3lab/node-kit-ui` beyond the user-management screens.
+- How `tenantkit` marks and regenerates kit-owned files.
+- The exact component list of `@hom3lab/tenant-kit-ui` beyond the user-management screens.
 
 To confirm when planning, because they decide effort and not shape: the Go MCP SDK's support for registering tools
 from descriptors; the protobuf-to-JSON-Schema generator (the kit may need a small plugin of its own); LLDAP's support

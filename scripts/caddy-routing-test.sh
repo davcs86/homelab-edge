@@ -10,8 +10,8 @@ child_env_reexec "$0" "$@"; shift
 image="${1:?caddy image}"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh"
-[[ "$EDGE_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance" && pwd -P)" || "$EDGE_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance-home" && pwd -P)" ]] || {
-  echo "$(basename "$0"): the platform's tests run on an example instance; set EDGE_INSTANCE_DIR=examples/instance-home (the app sites)" >&2; exit 1; }
+[[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance" && pwd -P)" || "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance-home" && pwd -P)" ]] || {
+  echo "$(basename "$0"): the platform's tests run on an example instance; set PLATFORM_INSTANCE_DIR=examples/instance-home (the app sites)" >&2; exit 1; }
 work="$(mktemp -d)"
 tailnet_ip=100.64.0.250
 staging_vm_ip=100.64.0.251

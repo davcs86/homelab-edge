@@ -18,7 +18,7 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -64,7 +64,7 @@ jobs:
           EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"
         run: |
           command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
-          sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" EDGE_INSTANCE_DIR="$EDGE_INSTANCE_DIR" \
+          sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
             python3 scripts/edge-backup-test.py
       - name: No plaintext secrets in the instance's secrets; no age identity but the example's test key, used nowhere else
         run: |
@@ -76,7 +76,7 @@ jobs:
           if git grep -lE 'AGE-SECRET-KEY-1[0-9A-Z]{58}' -- . ':!examples/instance/secrets/test-age-key.txt'; then
             echo "::error::an age identity is committed; only examples/instance/secrets/test-age-key.txt may hold one"; exit 1
           fi
-          test_recipient=$(EDGE_INSTANCE_DIR=examples/instance; . scripts/instance.sh; grep -oE 'age1[0-9a-z]{58}' "$EDGE_SOPS_CONFIG")
+          test_recipient=$(PLATFORM_INSTANCE_DIR=examples/instance; . scripts/instance.sh; grep -oE 'age1[0-9a-z]{58}' "$EDGE_SOPS_CONFIG")
           if git grep -lF "$test_recipient" -- . ':!examples/instance'; then
             echo "::error::the example's test key is a recipient outside examples/instance; it protects fake values only"; exit 1
           fi
@@ -84,7 +84,7 @@ jobs:
   policy:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Headscale policy parses, and its tests block passes against fake tagged nodes
@@ -93,7 +93,7 @@ jobs:
   tools:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -108,7 +108,7 @@ jobs:
   secrets:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/setup
@@ -126,7 +126,7 @@ jobs:
   caddy:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -157,7 +157,7 @@ jobs:
   sso:
     runs-on: ubuntu-24.04
     env:
-      EDGE_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0

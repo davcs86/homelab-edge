@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The instance directory is resolved in one place: scripts/instance.py, its shell twin scripts/instance.sh and the
-playbooks' group_vars; no other file spells a path into it, and all three resolve EDGE_INSTANCE_DIR alike."""
+playbooks' group_vars; no other file spells a path into it, and all three resolve PLATFORM_INSTANCE_DIR alike."""
 import ast
 import json
 import re
@@ -56,7 +56,7 @@ RESOLVERS = {"scripts/instance.py", "scripts/instance.sh", "playbooks/group_vars
              "scripts/history-scan.sh", "scripts/history-scan-test.sh", "scripts/gitleaks.toml",
              ".agents/context-forge.json"}  # names where the instance keeps the scrubber's findings
 # Shell variable -> resolver function; the Ansible variables are the subset a playbook or role reads.
-SHELL = {"EDGE_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": instance.inventory_dir,
+SHELL = {"PLATFORM_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": instance.inventory_dir,
          "ANSIBLE_INVENTORY": instance.inventory_file, "EDGE_VARS_DIR": instance.vars_dir, "EDGE_SECRETS_DIR": instance.secrets_dir,
          "EDGE_SOPS_CONFIG": instance.sops_config,
          "EDGE_TENANTS_DIR": instance.tenants_dir, "EDGE_POLICY_FILE": instance.policy_file, "EDGE_CORE_VERSIONS": instance.core_versions,
@@ -217,9 +217,9 @@ class Paths(unittest.TestCase):
         for other in (ROOT / instance.DEFAULT, Path(tempfile.gettempdir())):
             with self.subTest(other):
                 r = subprocess.run([sys.executable, str(ROOT / "scripts/gatus-config-test.py")], capture_output=True, text=True,
-                                   env=child_env({"EDGE_INSTANCE_DIR": str(other)}))
+                                   env=child_env({"PLATFORM_INSTANCE_DIR": str(other)}))
                 self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertIn("set EDGE_INSTANCE_DIR=examples/instance", r.stderr)
+                self.assertIn("set PLATFORM_INSTANCE_DIR=examples/instance", r.stderr)
                 self.assertNotIn("Ran ", r.stderr)
         suites = [p for p in sorted(ROOT.glob("scripts/*-test.py")) if re.search(r"^import (?:instance|tenant_test_vars)\b", p.read_text(), re.M)]
         self.assertEqual([str(p.relative_to(ROOT)) for p in suites if "\ntenant_test_vars.require_example()\n" not in p.read_text()],
@@ -228,7 +228,7 @@ class Paths(unittest.TestCase):
             return  # the platform's own tree: the owner's repo holds that suite
         # The stated exception (it names the owner's commsgun and happybabytracker): it refuses the example.
         r = subprocess.run([sys.executable, str(ROOT / OWNER_BOUND)], capture_output=True, text=True,
-                           env=child_env({"EDGE_INSTANCE_DIR": str(ROOT / "examples/instance"), "EDGE_CHECK_INSTANCE": "1"}))
+                           env=child_env({"PLATFORM_INSTANCE_DIR": str(ROOT / "examples/instance"), "EDGE_CHECK_INSTANCE": "1"}))
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("runs on the owner's instance only", r.stderr)
         self.assertNotIn("Ran ", r.stderr)
@@ -239,7 +239,7 @@ class Paths(unittest.TestCase):
                 with self.subTest(value=value):
                     env = child_env()
                     if value is not None:
-                        env["EDGE_INSTANCE_DIR"] = value
+                        env["PLATFORM_INSTANCE_DIR"] = value
                     self.assertEqual(python_paths(env)["instance_dir"], str(want.resolve()))
 
     def test_shell_and_python_agree(self):
@@ -252,7 +252,7 @@ class Paths(unittest.TestCase):
                             continue  # the default place holds the owner's instance, which the platform's tree lacks
                         env = child_env()
                         if value is not None:
-                            env["EDGE_INSTANCE_DIR"] = value
+                            env["PLATFORM_INSTANCE_DIR"] = value
                         py, sh = python_paths(env), shell_paths(env)
                         self.assertEqual({k: sh[k] for k in SHELL}, {k: py[f.__name__] for k, f in SHELL.items()})
                         self.assertEqual(ansible_paths(env), {k: py[f.__name__] for k, f in ANSIBLE.items()})
@@ -260,14 +260,14 @@ class Paths(unittest.TestCase):
                 shutil.rmtree(rel)
 
     def test_the_shell_twin_refuses_a_missing_directory(self):
-        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance"})
+        env = child_env({"PLATFORM_INSTANCE_DIR": "/nonexistent/instance"})
         r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh"'], env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("/nonexistent/instance", r.stderr)
 
     def test_a_failed_resolution_leaves_the_callers_values_untouched(self):
-        env = child_env({"EDGE_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"})
-        r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$EDGE_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
+        env = child_env({"PLATFORM_INSTANCE_DIR": "/nonexistent/instance", "ANSIBLE_INVENTORY": "/caller/hosts.yml"})
+        r = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/instance.sh" || printf "%s|%s" "$PLATFORM_INSTANCE_DIR" "$ANSIBLE_INVENTORY"'],
                            env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
 
@@ -549,11 +549,11 @@ class ChildEnvironment(unittest.TestCase):
                  "print(init_secrets.run('env').decode())")
         r = subprocess.run([sys.executable, "-c", probe, str(ROOT / "scripts")], capture_output=True, text=True, timeout=60,
                            env=child_env({**{k: v + "-again" for k, v in self.CANARIES.items()}, "DIGITALOCEAN_TOKEN": "",
-                                           "EDGE_INSTANCE_DIR": str(instance.instance_dir())}))
+                                           "PLATFORM_INSTANCE_DIR": str(instance.instance_dir())}))
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         seen = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
         self.assert_clean(seen)
-        self.assertNotIn("EDGE_INSTANCE_DIR", seen)
+        self.assertNotIn("PLATFORM_INSTANCE_DIR", seen)
 
     def test_the_guard_catches_each_form(self):
         bad = ("import subprocess\nsubprocess.run(['x'])\n",
@@ -688,14 +688,14 @@ class Plays(unittest.TestCase):
         self.assertEqual(plays_started(out), ["Check the instance"])  # the whole run stops, on every host
 
     def test_every_playbook_refuses_an_instance_whose_inventory_it_does_not_use(self):
-        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))  # the variable alone, scripts/instance.sh not sourced
+        half = clean_env(PLATFORM_INSTANCE_DIR=str(self.other))  # the variable alone, scripts/instance.sh not sourced
         for path in PLAYBOOKS:
             with self.subTest(path.name):
                 rc, out = self.run_in_checkout(path.name, half)
                 self.assert_refused(out, rc)
 
     def test_the_refusal_holds_under_limit_and_tags(self):
-        half = clean_env(EDGE_INSTANCE_DIR=str(self.other))
+        half = clean_env(PLATFORM_INSTANCE_DIR=str(self.other))
         cases = (("app.yml", "--limit", LIMIT_HOST),  # as .github/workflows/app-host.yml runs it
                  *((("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
                     ("db.yml", "--limit", "db", "--tags", "nothing-matches")) if "apps" in _GROUPS else ()),
@@ -733,7 +733,7 @@ class Plays(unittest.TestCase):
             inventory.write_text(yaml.safe_dump(real))  # the real connection settings, never connected to: the check opens none
             rc, out = self.run_in_checkout("instance-check.yml", clean_env(), "-e", "edge_connect=public", "--limit", "edge")
             self.assertEqual(rc, 0, out)
-            rc, out = self.run_in_checkout("instance-check.yml", clean_env(EDGE_INSTANCE_DIR=str(self.other)), "-e", "edge_connect=public",
+            rc, out = self.run_in_checkout("instance-check.yml", clean_env(PLATFORM_INSTANCE_DIR=str(self.other)), "-e", "edge_connect=public",
                                            "--limit", "edge")
             self.assertNotEqual(rc, 0, out)
             self.assertIn("source scripts/instance.sh", out)
@@ -743,7 +743,7 @@ class Plays(unittest.TestCase):
             inventory.write_text(hosts)
 
     def test_the_check_passes_for_the_default_a_resolved_instance_and_a_directory_source(self):
-        resolved = {"EDGE_INSTANCE_DIR": str(self.other), "ANSIBLE_INVENTORY": str(instance.inventory_file(self.other))}
+        resolved = {"PLATFORM_INSTANCE_DIR": str(self.other), "ANSIBLE_INVENTORY": str(instance.inventory_file(self.other))}
         cases = (("default", {}, ()), ("resolved", resolved, ()),
                  ("directory", {}, ("-i", str(instance.inventory_dir(self.co.inst)))),
                  ("limited", {}, ("--limit", LIMIT_HOST)))  # the host's port is closed: no connection

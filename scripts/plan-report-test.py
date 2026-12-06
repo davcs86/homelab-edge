@@ -216,7 +216,7 @@ cat "$FAKE_OUTPUT"; exit "${FAKE_RC:-0}"
 """
 
     def step(self):
-        doc = yaml.safe_load((ROOT / ".github/workflows/edge-deploy.yml").read_text())
+        doc = yaml.safe_load((ROOT / ".github/workflows/platform-deploy.yml").read_text())
         (found,) = [s for s in doc["jobs"]["plan"]["steps"] if "ansible-playbook" in s.get("run", "")]
         return found
 

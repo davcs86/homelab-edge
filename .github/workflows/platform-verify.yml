@@ -1,5 +1,5 @@
 ---
-name: edge-verify
+name: platform-verify
 
 # Called by an instance's verify workflow: checks from outside (an internet vantage point) and from inside the tailnet.
 on:
@@ -25,7 +25,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
       DIGITALOCEAN_READ_TOKEN: ${{ secrets.DIGITALOCEAN_READ_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -172,7 +172,7 @@ jobs:
       run:
         working-directory: platform
     env:
-      EDGE_INSTANCE_DIR: ../${{ inputs.instance_path }}
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

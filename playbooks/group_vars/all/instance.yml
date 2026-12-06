@@ -1,7 +1,7 @@
 ---
-# The instance directory: EDGE_INSTANCE_DIR, default `instance`, relative to the repo root (twin of scripts/instance.py).
+# The instance directory: PLATFORM_INSTANCE_DIR, default `instance`, relative to the repo root (twin of scripts/instance.py).
 instance_dir: >-
-  {{ [playbook_dir ~ '/..', lookup('ansible.builtin.env', 'EDGE_INSTANCE_DIR') or 'instance']
+  {{ [playbook_dir ~ '/..', lookup('ansible.builtin.env', 'PLATFORM_INSTANCE_DIR') or 'instance']
      | ansible.builtin.path_join | ansible.builtin.realpath }}
 instance_inventory_dir: "{{ instance_dir }}/inventory"
 instance_vars_dir: "{{ instance_inventory_dir }}/group_vars/all"

@@ -51,7 +51,7 @@ class Checkout:
         env = child_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(self.key)})
         env.update({"ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         if self.outside:
-            env["EDGE_INSTANCE_DIR"] = str(self.inst)
+            env["PLATFORM_INSTANCE_DIR"] = str(self.inst)
             env["ANSIBLE_INVENTORY"] = str(instance.inventory_file(self.inst))
         return {**env, **extra}
 
@@ -77,7 +77,7 @@ class Checkout:
 
 
 def workflow_step(workflow: str, name: str) -> dict:
-    doc = yaml.safe_load((ROOT / ".github/workflows" / f"edge-{workflow}.yml").read_text())
+    doc = yaml.safe_load((ROOT / ".github/workflows" / f"platform-{workflow}.yml").read_text())
     return next(s for job in doc["jobs"].values() for s in job["steps"] if s.get("name") == name)
 
 

@@ -15,7 +15,7 @@ jobs:
   verify:
     permissions:
       contents: read
-    uses: ./.github/workflows/edge-verify.yml
+    uses: ./.github/workflows/platform-verify.yml
     with:
       instance_path: instance
       environment: production

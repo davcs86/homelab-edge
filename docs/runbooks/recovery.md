@@ -131,7 +131,7 @@ nothing reviews a `check_mode: false` added to their roles, and their command ta
 read the empty results check mode leaves: their `--check` output proves nothing.
 
 Run **Actions → deploy**, mode `plan`, with the edge host's name in `confirm`; it waits for approval on `production` like a
-deploy. The `plan` job of `edge-deploy` joins the tailnet as an ephemeral `tag:deploy` node (as a deploy does), runs
+deploy. The `plan` job of `platform-deploy` joins the tailnet as an ephemeral `tag:deploy` node (as a deploy does), runs
 `site.yml --check --diff`, and writes the report to the run's Summary. It reads two secrets, `DEPLOY_SSH_KEY` (SSH to the
 edge) and `SOPS_AGE_SSH_PRIVATE_KEY` (the instance's variables and the tailnet key); it holds no DigitalOcean token and
 no token that can push, runs no other playbook, and has no step that commits. The callback's output goes through a pipe
@@ -140,7 +140,7 @@ checkout. The job is green on exit 0 and red otherwise (the exits are listed bel
 the committed key has expired the join fails, and a normal deploy with `rotate_deploy_key` is the fix.
 
 By hand, from the platform's root on a machine that can deploy (requirements installed, the SOPS age key, SSH to the edge
-over the tailnet as the deploy user): source `scripts/instance.sh` first. It resolves `EDGE_INSTANCE_DIR` (default
+over the tailnet as the deploy user): source `scripts/instance.sh` first. It resolves `PLATFORM_INSTANCE_DIR` (default
 `instance`) and exports `ANSIBLE_INVENTORY`, and `instance-check.yml`, which `site.yml` imports first, stops the plan
 when the inventory is not the instance's.
 

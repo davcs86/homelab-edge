@@ -19,7 +19,7 @@ runs:
       shell: bash
       run: |
         . "$GITHUB_ACTION_PATH/../../../scripts/instance.sh"
-        { echo "EDGE_INSTANCE_DIR=$EDGE_INSTANCE_DIR"; echo "ANSIBLE_INVENTORY=$ANSIBLE_INVENTORY"; } >> "$GITHUB_ENV"
+        { echo "PLATFORM_INSTANCE_DIR=$PLATFORM_INSTANCE_DIR"; echo "ANSIBLE_INVENTORY=$ANSIBLE_INVENTORY"; } >> "$GITHUB_ENV"
     - name: sops (pinned, checksum-verified)
       shell: bash
       run: |

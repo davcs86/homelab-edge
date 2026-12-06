@@ -141,7 +141,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   not recreate it. Service names are `<tenant>-<service key>`, so env files and the app contracts (EDGE-11) kept their
   names, and existing volumes were adopted by name, so no data moved and the backup paths held. Spec:
   `instance/docs/superpowers/specs/2026-11-30-tenant-manifest-design.md`; mechanism: `scripts/tenant_model.py`, `roles/tenant/`.
-- **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `EDGE_INSTANCE_DIR`,
+- **The owner's files live in one instance directory, resolved in one place** (stage 3, task 1): `PLATFORM_INSTANCE_DIR`,
   default `instance`, read by `scripts/instance.py`, its shell twin `scripts/instance.sh` (which also exports
   `ANSIBLE_INVENTORY`; `.github/actions/instance` passes both to later steps, and the setup action repeats its lines,
   because a local action nested in another resolves in the calling repository) and `playbooks/group_vars/all/instance.yml`.
@@ -154,19 +154,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `site.yml` and `diag-boot.yml` load it with an `include_vars` pre-task (a play `vars_files` templated with a group
   variable warns on every run), and the model resolves the registry's `manifest` paths against the instance directory,
   so the registry and manifests moved unchanged. Every playbook imports `instance-check.yml` first, which fails unless
-  the inventory in use is the instance's (`EDGE_INSTANCE_DIR` set without sourcing `scripts/instance.sh`); it targets
+  the inventory in use is the instance's (`PLATFORM_INSTANCE_DIR` set without sourcing `scripts/instance.sh`); it targets
   `all:localhost` with a `run_once` assert delegated to localhost (no host's connection settings are evaluated) and the
   tag `always`, so `--limit` and `--tags` still run it, and `any_errors_fatal` stops the whole run. What skips it:
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
   Spec: `instance/docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
-- **The workflows are reusable; an instance's repository holds callers only** (stage 4, task 1). `edge-deploy`,
-  `edge-verify`, `edge-init-secrets`, `edge-node-admin`, `edge-bump-tenants` and `edge-check-instance` hold every step and
+- **The workflows are reusable; an instance's repository holds callers only** (stage 4, task 1). `platform-deploy`,
+  `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants` and `platform-check-instance` hold every step and
   take `workflow_call` only; the workflows of the old names are callers: triggers, the dispatch form, `concurrency`,
   `run-name`, `permissions` and one `uses:` (`scripts/callers-test.py`). Each called job checks out two trees, the
   caller's at the workspace root and the platform at `platform/` at the commit of the workflow file itself (`job.workflow_repository`,
-  `job.workflow_sha`), starts every run step in `platform/`, and reads the instance through `EDGE_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
+  `job.workflow_sha`), starts every run step in `platform/`, and reads the instance through `PLATFORM_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
   `./platform/.github/actions/…`, because a local `uses:` resolves from the workspace root, which is the caller's tree.
-  State is committed with `git -C "$EDGE_INSTANCE_DIR"`, and a last step fails the run if anything was written into the
+  State is committed with `git -C "$PLATFORM_INSTANCE_DIR"`, and a last step fails the run if anything was written into the
   platform's tree. There is no `platform_ref` input: a ref that a dispatcher or caller can choose is what CodeQL's cache-poisoning queries flag
   when it feeds a checkout whose code is then run. The platform is checked out at the commit the caller's `uses:` names, read
   from the `job` context (an empty value makes the checkout fail, never fall back to a branch), and `scripts/check-instance.sh`
@@ -217,7 +217,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   on the DB host (its pin is not a switch). With the PKI present and the DB keys absent, fill-missing creates only the DB keys;
   a partial set is refused. `EDGE_EXTRA_VARS` (a path from the repo root, read only by `instance.extra_vars_file`) layers a
   vars file over the inventory for tests and CI, never for a deploy. `edge_sites` is already data: no switch was added, and the
-  `edge-verify` app checks still name the owner's hosts (left for a later change).
+  `platform-verify` app checks still name the owner's hosts (left for a later change).
 - **The example has no home peers; `examples/instance-home` has them** (stage 3, task 4e). Tests whose subject is a home feature
   carry `tenant_test_vars.home_only` and are skipped on `examples/instance` with their reason; the `platform-home-on` job runs
   them on `examples/instance-home`, where the switches are on. `HOME` is read from `pgbackrest_repo_enabled`, not from a path,
@@ -279,7 +279,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   compare an instance with itself or the code (schemas, model, secret keys, the SMTP link's address and port, the backup
   host key, Gatus's probed ports against the policy, zone rules, policy tests, renders validated by
   the pinned Caddy and Authelia, `--start-images`), so the owner's edge is checked in CI without a test naming it. The
-  trap: a test that renders "the instance" silently follows `EDGE_INSTANCE_DIR`, and a child process started with
+  trap: a test that renders "the instance" silently follows `PLATFORM_INSTANCE_DIR`, and a child process started with
   `child_env` does not inherit it: pass `tenant_test_vars.instance_env()` to any child that resolves the instance.
   Production code a suite calls in-process (`init_secrets.run`) starts its children without `env=`, and must keep doing
   so on the runner: each suite calls `child_env.isolate()` instead, and `instance-paths-test.py` fails a suite that
@@ -300,7 +300,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 
 - **A tenant's manifest is the tenant repository's, vendored by the bump.** The registry's `manifest` is a path or a
   record `{path, source, commit}` (both read, so an instance migrates when its first bump lands). The bump copies
-  `edge-tenant.yml` from the images' labelled commit, so the contract and the image that implements it move in one pull
+  `platform-tenant.yml` from the images' labelled commit, so the contract and the image that implements it move in one pull
   request; a tenant without the file at that commit is not bumped, and an unlabelled image keeps its manifest, because
   the commit is the only thing tying the two together.
 

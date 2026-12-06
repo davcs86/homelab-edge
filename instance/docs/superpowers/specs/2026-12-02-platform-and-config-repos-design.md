@@ -17,12 +17,12 @@ deploy state go to a private config repo that calls the platform at a pinned com
 
 | # | Repo | Visibility | Created in | Holds |
 |---|---|---|---|---|
-| 1 | `davcs86/homelab-node-edge` | Public | Stage 4 | Edge roles and playbooks, generic tenant role, schemas, scripts, reusable workflows, an example instance, docs |
-| 2 | `davcs86/homelab-node-edge-config` | Public template | Stage 4 | A copy of the platform's example instance: thin caller workflows, `example.com` inventory, empty tenant registry, setup guide |
-| 3 | `davcs86/homelab-node-edge-config-private` | **Private** | Stage 4 | The owner's instance: inventory, SOPS files, policy, tenant registry and vendored manifests, deploy state, environment secrets |
-| 4 | `davcs86/homelab-node-kit` | Public | Stage 5 | Shared libraries, scaffolder, skills (kit design doc) |
-| 5 | `davcs86/homelab-node-tenant` | Public template | Stage 5 | Starting point for a tenant (kit design doc) |
-| 6 | `davcs86/homelab-node-home` | Public | Stage 6 | DB host, app VMs, Proxmox tooling, with clean history |
+| 1 | `davcs86/homelab-platform` | Public | Stage 4 | Edge roles and playbooks, generic tenant role, schemas, scripts, reusable workflows, an example instance, docs |
+| 2 | `davcs86/homelab-platform-config` | Public template | Stage 4 | A copy of the platform's example instance: thin caller workflows, `example.com` inventory, empty tenant registry, setup guide |
+| 3 | `davcs86/homelab-platform-config-private` | **Private** | Stage 4 | The owner's instance: inventory, SOPS files, policy, tenant registry and vendored manifests, deploy state, environment secrets |
+| 4 | `davcs86/homelab-tenant-kit` | Public | Stage 5 | Shared libraries, scaffolder, skills (kit design doc) |
+| 5 | `davcs86/homelab-tenant-template` | Public template | Stage 5 | Starting point for a tenant (kit design doc) |
+| 6 | `davcs86/homelab-proxmox` | Public | Stage 6 | DB host, app VMs, Proxmox tooling, with clean history |
 
 Existing repos: `homelab-edge` keeps only the home-side code after cutover and is archived at stage 6. The tenant repos
 are not created or moved. The three edge tenants (commsgun, happybabytracker, webhooks-mcp) each receive one pull
@@ -64,7 +64,7 @@ Anti-goals
 ## 5. Approaches: how the config repo consumes the platform
 
 **A. Reusable workflows called at a pinned commit (chosen).** The config repo's workflows are a few lines each and call
-the platform's workflows with `uses: davcs86/homelab-node-edge/.github/workflows/<name>.yml@<sha>`. One pin moves code and
+the platform's workflows with `uses: davcs86/homelab-platform/.github/workflows/<name>.yml@<sha>`. One pin moves code and
 workflow logic together; the config repo holds no logic to drift.
 
 **B. Platform as an Ansible collection, workflows owned by the config repo.** The pin is clean for roles, but every
@@ -125,7 +125,7 @@ name: deploy
 on: {workflow_dispatch: {inputs: {mode: {type: choice, options: [tailnet, bootstrap, provision]}}}}
 jobs:
   deploy:
-    uses: davcs86/homelab-node-edge/.github/workflows/deploy.yml@<sha>
+    uses: davcs86/homelab-platform/.github/workflows/deploy.yml@<sha>
     with: {mode: "${{ inputs.mode }}"}
     secrets: inherit
 ```
@@ -163,7 +163,7 @@ modes, which is today's rebuild-from-scratch path.
   updater handles references to reusable workflows and is allowed to change workflow files, which the workflow token
   is not; this repo already uses it with a 14-day cooldown. A broken `main` never reaches an instance, because only
   tags are followed. How Dependabot rewrites a commit-pinned reference is to be confirmed when planning.
-- Each edge tenant's manifest lives at `edge-tenant.yml` in the root of its repo, with a contract test against the
+- Each edge tenant's manifest lives at `platform-tenant.yml` in the root of its repo, with a contract test against the
   platform's schema. This stage opens that pull request in each of the three tenant repos. When the images' source
   commit has no manifest, the bump proposes nothing and says why, as it does today for images from different commits.
 - The tenant bump reads each image's source-commit label, as today, and fetches the manifest from the tenant's repo
@@ -214,7 +214,7 @@ Rollback before step 6: disable the config repo's workflows, copy the state file
 ### 6.8 What only the owner can do
 
 The six repositories exist (created 2026-12-02, MIT). Remaining: add the deploy secrets to the private config repo, and
-enable the template flag on `homelab-node-edge-config` and `homelab-node-tenant`.
+enable the template flag on `homelab-platform-config` and `homelab-tenant-template`.
 
 ### 6.9 GitHub plan for the private config repo
 

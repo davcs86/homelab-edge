@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendors a tenant's edge-tenant.yml, as it was at the commit its images were built from, into the instance:
+"""Vendors a tenant's platform-tenant.yml, as it was at the commit its images were built from, into the instance:
 writes the file at the registry's manifest path and sets the registry's `manifest` to {path, source, commit}.
 Exit 0 vendored, 3 no such file at that commit (nothing written), 1 anything else. Prints manifest=, registry= and
 manifest_changed=; never a token or a manifest value."""
@@ -21,7 +21,7 @@ from child_env import isolate  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 ROOT = Path(__file__).resolve().parent.parent
-FILE = "edge-tenant.yml"
+FILE = "platform-tenant.yml"
 MAX_BYTES = 256 * 1024
 TENANT_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 SOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")

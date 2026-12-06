@@ -31,7 +31,7 @@ isolate()  # in-process production code starts its children under the allow-list
 
 tenant_test_vars.require_example()
 
-WF = ROOT / ".github/workflows/edge-bump-tenants.yml"
+WF = ROOT / ".github/workflows/platform-bump-tenants.yml"
 CALLER = ROOT / ".github/workflows/bump-tenants.yml"
 VAR = "ok_mcp_image"
 IMAGE = "ghcr.io/example/ok-mcp"
@@ -263,7 +263,7 @@ class Cli(unittest.TestCase):
         for path, text in ((instance.tenant_versions(inst), VERSIONS), (instance.tenant_versions_doc(inst), DOCS)):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
+        with patched_environ({"PLATFORM_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
             rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
         self.assertEqual(rc, 0)
         self.assertEqual(bump.current_pin(instance.tenant_versions(inst).read_text(), VAR, IMAGE), NEW)
@@ -275,7 +275,7 @@ class Cli(unittest.TestCase):
         shutil.copytree(instance.instance_dir(), inst)
         core = {p: p.read_bytes() for p in (instance.core_versions(), ROOT / "docs/versions.md")}
         before = {p: p.read_bytes() for p in inst.rglob("*") if p.is_file()}
-        with patched_environ({"EDGE_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
+        with patched_environ({"PLATFORM_INSTANCE_DIR": str(inst)}, unset=("GITHUB_OUTPUT",)), contextlib.redirect_stdout(io.StringIO()):
             rc = bump.main(["--var", VAR, "--image", IMAGE], fetch=registry(), today="2026-12-01")
         self.assertEqual(rc, 0)
         self.assertEqual({p: p.read_bytes() for p in core}, core)
@@ -419,7 +419,7 @@ class Workflow(unittest.TestCase):
         for name, job in jobs().items():
             self.assertNotIn("environment", job, name)
         text = WF.read_text()
-        # TENANT_READ_TOKEN is optional and only reads a private tenant repository's edge-tenant.yml
+        # TENANT_READ_TOKEN is optional and only reads a private tenant repository's platform-tenant.yml
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"GITHUB_TOKEN", "TENANT_READ_TOKEN"})
         self.assertNotIn("PUSH_TOKEN", text)
         holders = [s for job in jobs().values() for s in job["steps"] if "secrets." in yaml.safe_dump(s)]
@@ -468,7 +468,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), (["bump-tenants.yml"] if HAS_CALLER else []) + ["edge-bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), (["bump-tenants.yml"] if HAS_CALLER else []) + ["platform-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):
@@ -728,7 +728,7 @@ def run_bump(tenant, item=None, newest=None, labels=None, docs_commits=None, prs
                          "BUMP_TESTS": str(Path(__file__).resolve()), "FAKE_PR_LIST": json.dumps(prs or []),
                          "FAKE_RUN_LIST": json.dumps(ci_runs or []), "FAKE_BEHIND_BY": behind, "GH_TOKEN": SECRET,
                          "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": MAIN_SHA, "GITHUB_STEP_SUMMARY": str(summary),
-                         "RUNNER_TEMP": str(Path(d, "tmp")), "EDGE_INSTANCE_DIR": str(Path(d, INST)),
+                         "RUNNER_TEMP": str(Path(d, "tmp")), "PLATFORM_INSTANCE_DIR": str(Path(d, INST)),
                          "VENDOR_REAL": str(ROOT / "scripts/vendor_manifest.py"), "FAKE_MANIFEST_FILE": str(Path(d, "manifest.yml")),
                          "FAKE_MANIFEST_MODE": manifest})
         if read_token:
@@ -934,7 +934,7 @@ class Tenant(unittest.TestCase):
                 newer = "newer images are"
             self.assertEqual(pr["body"], digests + (
                 f"\nSource commit, as labelled by the image (not verified): https://github.com/{item['source']}/commit/{COMMIT}\n"
-                f"Manifest: edge-tenant.yml at `{COMMIT}`, changed.\n"
+                f"Manifest: platform-tenant.yml at `{COMMIT}`, changed.\n"
                 "\nMerging this deploys nothing: run deploy (tailnet) afterwards.\n"
                 "CI for this PR was started by the bump-tenants workflow (PRs opened with the workflow token do not trigger it).\n"
                 f"This branch is rebuilt by that workflow when {newer} published; commits added to it by hand are lost.\n"))
@@ -1067,7 +1067,7 @@ class Tenant(unittest.TestCase):
         self.assertEqual(run["rc"], 0, run["out"])
         (call,) = calls_of(run, "vendor_manifest.py")
         self.assertEqual(call["argv"], ["--tenant", "ok-mcp", "--source", "example/ok-mcp", "--commit", COMMIT])
-        self.assertEqual(call["url"], f"https://raw.githubusercontent.com/example/ok-mcp/{COMMIT}/edge-tenant.yml")
+        self.assertEqual(call["url"], f"https://raw.githubusercontent.com/example/ok-mcp/{COMMIT}/platform-tenant.yml")
         self.assertEqual(run["manifest"], run["manifest_expected"])
         record = f"    manifest: {{path: {TENANTS}/ok-mcp/manifest.yml, source: example/ok-mcp, commit: {COMMIT}}}\n"
         self.assertIn(record, run["registry"])
@@ -1078,9 +1078,9 @@ class Tenant(unittest.TestCase):
     def test_missing_manifest_proposes_nothing(self):
         run = run_bump("ok-mcp", manifest="absent")
         self.assertEqual(run["rc"], 0, run["out"])
-        message = f"ok-mcp has no edge-tenant.yml at {COMMIT}; nothing proposed."
+        message = f"ok-mcp has no platform-tenant.yml at {COMMIT}; nothing proposed."
         self.assertIn(f"::warning::{message}", run["out"])
-        self.assertEqual(run["summary"], f"ok-mcp has no edge-tenant.yml at `{COMMIT}`; nothing proposed.\n")
+        self.assertEqual(run["summary"], f"ok-mcp has no platform-tenant.yml at `{COMMIT}`; nothing proposed.\n")
         self.assert_nothing_written(run)
         self.assertEqual(run["manifest"], "old: true\n")
         self.assertNotIn("commit:", run["registry"])
@@ -1089,16 +1089,16 @@ class Tenant(unittest.TestCase):
         run = run_bump("ok-mcp", manifest="not: a manifest\n")
         self.assertEqual(run["rc"], 1, run["out"])
         self.assertIn("does not match schemas/tenant-manifest.schema.json", run["out"])
-        self.assertIn("ok-mcp: its edge-tenant.yml at", run["out"])
+        self.assertIn("ok-mcp: its platform-tenant.yml at", run["out"])
         self.assert_nothing_written(run)
         self.assertEqual(run["manifest"], "old: true\n")
 
     def test_manifest_change_appears_in_the_pr_diff(self):
         changed = run_bump("ok-mcp")
-        self.assertIn("Manifest: edge-tenant.yml at `" + COMMIT + "`, changed.\n", created_pr(changed)["body"])
+        self.assertIn("Manifest: platform-tenant.yml at `" + COMMIT + "`, changed.\n", created_pr(changed)["body"])
         same = run_bump("ok-mcp", vendored_before=True)
         self.assertEqual(same["rc"], 0, same["out"])
-        self.assertIn("Manifest: edge-tenant.yml at `" + COMMIT + "`, unchanged.\n", created_pr(same)["body"])
+        self.assertIn("Manifest: platform-tenant.yml at `" + COMMIT + "`, unchanged.\n", created_pr(same)["body"])
         self.assertEqual([c["argv"][0] for c in calls_of(same, "git", "add")], ["add"])  # the record is staged even when the file is not new
 
     def test_private_source_uses_the_read_token(self):
