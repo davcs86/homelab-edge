@@ -308,7 +308,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   CPU, memory, disks and network, is declarative state that Terraform diffs and Ansible would re-derive on every run; it
   replaces `tools/pve-setup.py`'s `vm-template`, `vm-create` and `lxc-create` in stage 6. Everything else stays Ansible:
   the droplet (DO API through `uri`), the PVE host's own setup, and every guest once it exists. Terraform state holds
-  secrets, so it never enters a repository; where it lives is decided in stage 6 Task 1.
+  secrets, so it never enters a repository: Terraform runs on the PVE host and keeps the state on its local disk, where
+  the local backend's file lock holds (not over SSHFS, where it does not reach the server).
 
 ## Known traps
 
