@@ -246,6 +246,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `flat_secrets` merges the file over `edge_secrets`, so a key absent from the file still reads from the platform file and an
   unsplit instance renders as before. Keys of the core's own links (`oidc.web`, `ldap.bind_password`) stay in the platform file.
   `roles/secrets_load` sets `tenant_secrets` by tenant name; `init_secrets.py` places, splits and fills them like the core files.
+  The core reads a tenant's key only from that file (`sso_smtp`: `tenant_secrets.<tenant>.<name>`), since `edge_secrets`
+  holds the core files alone; the first deploy after the split failed on `sso_smtp` still reading them flat. Rejected:
+  merging every tenant's keys back into `edge_secrets`, which undoes the ownership the split made.
+  `secret_keys.misplaced_reads` (in `check-instance.sh`) refuses a read from the file that does not hold the key.
 - **The platform export is scanned before it leaves** (stage 4, task 3, part 1). `scripts/export-platform.sh` copies the
   tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS

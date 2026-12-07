@@ -186,10 +186,10 @@ sso_smtp:
   address: 172.16.200.26
   port: 9203
   username: authelia
-  password: "{{ edge_secrets.commsgun_app_key_authelia }}"
-  sender: "{{ edge_secrets.commsgun_senders.authelia.default_sender }}"
+  password: "{{ tenant_secrets.commsgun.app_key_authelia }}"
+  sender: "{{ tenant_secrets.commsgun.senders.authelia.default_sender }}"
   tls_server_name: smtp.commsgun.invalid
-  ca_crt: "{{ edge_secrets.commsgun_smtp_tls_ca_crt }}"
+  ca_crt: "{{ tenant_secrets.commsgun.smtp_tls_ca_crt }}"
 # Each name except sso_people is an Authelia authorization policy; a client's `group` must be one of them.
 sso_groups: [sso_people, xstockstrat, xstockstrat-staging]
 # `key` names the SOPS key holding the web client's pbkdf2 hash (init_secrets.OIDC_CLIENT_KEYS + _pbkdf2).
