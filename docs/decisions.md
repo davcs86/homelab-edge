@@ -260,7 +260,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when
   it is absent; the owner's repo still runs it in full. The export carries its own `ci.yml` and `release.yml` from `scripts/export/`
-  (the owner's callers, `caddy-routing-test.sh` and the export tool itself stay behind); `scripts/platform-ci-test.py` keeps that
+  (`caddy-routing-test.sh` and the export tool itself stay behind); `scripts/platform-ci-test.py` keeps that
   CI to the owner's `ci.yml` less the home side, so the two cannot drift. `release.yml` tags a version once CI Gate is green on `main`.
 - **An instance's required values are a schema** (stage 4, task 4, step 1). Roles define no defaults for the values an instance
   sets in `inventory/group_vars/all/main.yml`, so `schemas/instance.schema.json` requires all of them (the example's) with their
@@ -757,3 +757,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   operator's shell and the workflow's `ANSIBLE_*` variables, `-e` extra vars, the values in SOPS files, the tenant
   manifests (read by the model in Python, not templated by Ansible), and the pinned collections (runbook: `recovery.md`
   § Plan a deploy).
+
+- **A platform tag without its GitHub release leaves `releases/latest` behind.** The config template's weekly `refresh` job
+  copies `examples/instance` from the platform's `releases/latest`, not from the newest tag. A tag pushed by hand and
+  released later let a refresh copy the previous version's example into the template, and its `check-instance` failed
+  against the callers' newer pins. Release only through the platform's `release` workflow, which creates the tag and the
+  release in one call once CI Gate is green on `main`; never push a `v*` tag by hand.
