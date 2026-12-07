@@ -124,8 +124,8 @@ apt list), after one confirmation. Cluster config, network and fstab are never a
 ## Before you start
 
 - Key for `tailscale-join`: `preauthkeys create --tags tag:pve --expiration 1h` on the edge (`docs/runbooks/tailnet-devices.md`), or skip it and approve the login URL. If an old `pve` or `pve01` node exists, remove it first (`node-admin -> list-devices`, `remove-device`), or the new one registers as `pve-1`.
-- Token for `heartbeat`: `gatus_heartbeat_pve_token` from `instance/secrets/edge.sops.yaml`; the edge's tailnet IP from `ssh david_admin@edge tailscale ip -4`.
-- Token for `db-heartbeat`: `gatus_heartbeat_db_token`, read on your laptop with `sops decrypt --extract '["gatus_heartbeat_db_token"]' instance/secrets/edge.sops.yaml` and typed into the hidden prompt; the container must be running with the PostgreSQL client installed (`pg_isready`).
+- Token for `heartbeat`: `gatus_heartbeat_pve_token` from `instance/secrets/home.sops.yaml`; the edge's tailnet IP from `ssh david_admin@edge tailscale ip -4`.
+- Token for `db-heartbeat`: `gatus_heartbeat_db_token`, read on your laptop with `sops decrypt --extract '["gatus_heartbeat_db_token"]' instance/secrets/home.sops.yaml` and typed into the hidden prompt; the container must be running with the PostgreSQL client installed (`pg_isready`).
 - Cloud image: pick the image and its published SHA-256 yourself; the script refuses to import without a matching checksum.
   Use an image with `qemu-guest-agent` and `cloud-init`.
 - For `ssh-harden`: your public key (from 1Password, `ssh-add -L`, or a GitHub `.keys` URL), a second key that is independent of 1Password, a second machine for the two login proofs, and the console. `ssh-keygen` must be installed (it is on Proxmox).

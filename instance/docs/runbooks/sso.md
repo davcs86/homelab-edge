@@ -220,7 +220,7 @@ The backup copies only `db.sqlite3`, never this file.
 Sign in at `https://lldap.private.<domain>` as `admin` with the SOPS value `lldap_admin_password`:
 
 ```sh
-SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin sops decrypt --extract '["lldap_admin_password"]' instance/secrets/edge.sops.yaml
+SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin sops decrypt --extract '["lldap_admin_password"]' instance/secrets/platform.sops.yaml
 ```
 
 lldap reads that value only at its first start, and every deploy signs in with it. To change it, change it in lldap's UI
@@ -305,7 +305,7 @@ and fails closed, so a new key is picked up within 300 s, well inside step 2.
 A planned outage per client: from the deploy that loads the new hash until the app holds the new plain value, that client's
 logins fail. In P1 no app holds a secret yet.
 
-1. On a branch, remove both halves: `sops unset instance/secrets/edge.sops.yaml '["authelia_client_secret_<client>"]'` and the same
+1. On a branch, remove both halves: `sops unset instance/secrets/platform.sops.yaml '["authelia_client_secret_<client>"]'` and the same
    for `authelia_client_secret_<client>_pbkdf2`. Run **init-secrets** with `fill_missing` on that branch
    (`docs/runbooks/commsgun.md` § 2, step 3): it creates the pair whole. Merge.
 2. Deploy: Authelia restarts with the new hash.
@@ -379,6 +379,6 @@ A tenant whose manifest sets `ldap: true` signs people in by binding to lldap as
   (the same generator and rules as commsgun's SMTP set, `docs/runbooks/commsgun.md` § 10). The CA key stays in SOPS only,
   for reissuing. LDAPS is on only while a tenant sets `ldap: true`; the deploy writes the pair to
   `/opt/edge/lldap/ldaps/` and restarts lldap when it changes (lldap reads it only at start). Read the expiry dates with
-  `sops decrypt --extract '["lldap_ldaps_server_crt"]' instance/secrets/edge.sops.yaml | openssl x509 -noout -enddate` (and
+  `sops decrypt --extract '["lldap_ldaps_server_crt"]' instance/secrets/platform.sops.yaml | openssl x509 -noout -enddate` (and
   `…_ca_crt`). No probe alerts on it. To renew: on a branch, `sops unset` the four keys, run **init-secrets**
   `fill_missing` on it, merge and deploy; lldap and each LDAP tenant's API restart on the new files.
