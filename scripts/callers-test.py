@@ -25,7 +25,8 @@ ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
 OWN = {"ci.yml", "app-host.yml", "db-host.yml"}  # the platform's own workflows: neither a caller nor called
 CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
-CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED)
+ONE_OFF = {"migrate-env-secrets.yml"}  # the owner's one-time secret copy, removed after its run: no platform caller
+CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN | ONE_OFF and p.name not in CALLED)
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 PLATFORM = {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}",
             "path": "platform", "persist-credentials": False}

@@ -118,7 +118,8 @@ class Wiring(unittest.TestCase):
     @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
     def test_the_pat_is_read_only_by_the_workflows_that_commit_state_and_required_only_for_production(self):
         named = sorted(f.stem for f in WF.glob("*.yml") if "PUSH_TOKEN" in f.read_text())
-        self.assertEqual(named, sorted(f"platform-{n}" for n in PUSHERS))
+        # The one-time copy reads it in production to copy it, never to push; removed with that workflow.
+        self.assertEqual(sorted(set(named) - {"migrate-env-secrets"}), sorted(f"platform-{n}" for n in PUSHERS))
         for name in PUSHERS:
             job = caller(name)
             self.assertIs(job["with"]["state_token_required"], True, name)
