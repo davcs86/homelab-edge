@@ -27,7 +27,7 @@ it was online, because that run writes its `hostssl` line):
 
 ```sh
 export SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/keys/sops_admin
-PGPASSWORD="$(sops decrypt --extract '["db_role_superadmin_password"]' instance/secrets/edge.sops.yaml)" \
+PGPASSWORD="$(sops decrypt --extract '["db_role_superadmin_password"]' instance/secrets/home.sops.yaml)" \
   psql "host=db.ts.natanddavehouse.com user=superadmin dbname=postgres sslmode=require"
 ```
 

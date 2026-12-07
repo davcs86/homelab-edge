@@ -172,14 +172,13 @@ def ntfy_admin_password(job, new):
 
 
 def core_files_by_owner(job, new):
-    """The core's secrets are platform.sops.yaml and home.sops.yaml (the old edge.sops.yaml until the split mode ran): every
-    step that names the file, and the split step, are the called workflow's own (scripts/workflow-push-test.py, scripts/init-secrets-test.py)."""
+    """The core's secrets are platform.sops.yaml and home.sops.yaml, not the old edge.sops.yaml: every step that names the
+    files is the called workflow's own (scripts/workflow-push-test.py, scripts/init-secrets-test.py)."""
     names = ["Refuse conflicting inputs", "Refuse to clobber unless asked", "Decryption key (file only, never echoed)",
              "Add the missing generated credentials", "Generate and encrypt", "Commit encrypted file"]
     index = {s.get("name"): i for i, s in enumerate(job["steps"])}
     for n in names:
         job["steps"][index[n]] = step(new, n)
-    job["steps"].insert(index["Add the missing generated credentials"], step(new, "Split the old file by owner"))
 
 
 STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
@@ -198,18 +197,24 @@ NEW_JOBS = {"deploy": {"confirm": "the typed confirmation, checked with no envir
 # Dispatch inputs the old workflow did not have, and inputs whose form changed.
 NEW_INPUTS = {"deploy": {"confirm": "the edge host's name, typed; anything else stops the run before a secret is read"}}
 # Optional dispatch inputs the old workflow did not have: the boolean's name and why.
-NEW_OPTIONAL_INPUTS = {"init-secrets": {"split": "moves the old edge.sops.yaml into the owners' files (stage 3 task 5)"},
-                       "check-instance": {"start_images": "the template's images are placeholders (stage 4 task 4)",
+NEW_OPTIONAL_INPUTS = {"check-instance": {"start_images": "the template's images are placeholders (stage 4 task 4)",
                                           "require_rules": "the template has no home peers (stage 4 task 4)"}}
 # Dispatch inputs that changed: (what the old one held, what the caller's holds now, why).
 PLAN_LINE = " plan = site.yml in check mode over the tailnet; lists the tasks a deploy would change and changes nothing."
 CHANGED_INPUTS = {"deploy": {"mode": (
     {"options": ["tailnet", "provision", "bootstrap"]}, {"options": ["tailnet", "plan", "provision", "bootstrap"]},
     "the plan mode is one more option, and one more sentence of the description")}}
-# Inputs whose form changed: (the old one's type and options, the caller's now). The owner's user names move to the inventory.
+# Inputs whose form changed: (the old one's type and options, the caller's now). The owner's user names move to the inventory;
+# init-secrets' inputs name the files that replaced edge.sops.yaml.
 RETYPED_INPUTS = {"node-admin": {"user": (
     {"type": "choice"},
-    {"required": False, "description": "approve-device: the headscale user who owns it (one of headscale_users in the inventory)"})}}
+    {"required": False, "description": "approve-device: the headscale user who owns it (one of headscale_users in the inventory)"})},
+                  "init-secrets": {
+    "overwrite": ({"type": "boolean"}, {"description": "Replace the instance's existing SOPS files (rotates every generated credential)",
+                                        "type": "boolean", "default": False}),
+    "fill_missing": ({"type": "boolean"}, {"description": "Add only the generated credentials the existing files lack (for example a new "
+                                                          "Gatus heartbeat token); nothing already there changes",
+                                           "type": "boolean", "default": False})}}
 # What a workflow_call input cannot carry (type: choice, its options, a dispatch default) stays in the caller.
 COMMON = {"instance_path", "environment", "state_token_required"}
 

@@ -36,7 +36,7 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
 1. **Gate key.** On your laptop: `ssh-keygen -t ed25519 -N '' -C gha-deploy-xstockstrat-<env> -f gate-<env>`. The private half
    becomes the app repo's `DEPLOY_SSH_KEY` for that environment (section 3); delete the local copy afterwards. Add the public half
    to SOPS in a PR (CI fails until both environments' keys are there):
-   `sops set instance/secrets/edge.sops.yaml '["app_gate_xstockstrat_<env>_public_key"]' "\"$(cat gate-<env>.pub)\""`.
+   `sops set instance/secrets/home.sops.yaml '["app_gate_xstockstrat_<env>_public_key"]' "\"$(cat gate-<env>.pub)\""`.
 2. **VM.** On the PVE host: `python3 pve-setup.py vm-template` once (a Debian 13 `genericcloud` image and its published SHA-256,
    cloud-init user of your choice, your key), then `vm-create`: name `xstockstrat-staging` (or `xstockstrat`), **4** cores,
    **8192** MiB, disk **40G**, start at boot. The template's CPU type must be `host` (`qm config <id> | grep ^cpu`): the `kvm64`
@@ -150,7 +150,7 @@ Extra inputs per environment, both in GitHub (environment secret) and 1Password 
 
 Create `mtls-ca` with the other four items: one missing item sends every secret to the GitHub fallback.
 
-- `DB_PASSWORD` is the role's SOPS value, `sops decrypt --extract '["db_role_xstockstrat_<env>_password"]' instance/secrets/edge.sops.yaml`.
+- `DB_PASSWORD` is the role's SOPS value, `sops decrypt --extract '["db_role_xstockstrat_<env>_password"]' instance/secrets/home.sops.yaml`.
   It must be URL- and dotenv-safe: no `$`, `@`, `:`, `/` or `#` (hex is).
 - `APP_URL` is `https://xstockstrat.public.natanddavehouse.com` (production) or `https://xstockstrat-staging.public.natanddavehouse.com`
   (staging), the edge name and not the VM's node name. `AGENT_PUBLIC_URL` and `UI_BASE_URL` are derived from it; do not set them.

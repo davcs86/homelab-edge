@@ -5,7 +5,7 @@
       - edge_secrets[gate_sops_key] is defined
       - edge_secrets[gate_sops_key] is match('^ssh-ed25519 [A-Za-z0-9+/=]+( \S+)?$')
     fail_msg: >-
-      edge.sops.yaml lacks {{ gate_sops_key }}, or it is not one ssh-ed25519 public key
+      home.sops.yaml lacks {{ gate_sops_key }}, or it is not one ssh-ed25519 public key
       (docs/runbooks/deploy-compose-app.md section 1)
     quiet: true
 

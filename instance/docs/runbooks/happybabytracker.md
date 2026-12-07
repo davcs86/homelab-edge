@@ -90,9 +90,10 @@ happybabytracker; the rest of the deploy goes on, and the play fails at its end 
 without printing them (this prints each key's length and whether it holds a forbidden character):
 
 ```sh
-for k in happybabytracker_internal_api_token happybabytracker_session_seal_key happybabytracker_vapid_private_key authelia_client_secret_happybabytracker; do
+for fk in tenants/happybabytracker:internal_api_token tenants/happybabytracker:session_seal_key tenants/happybabytracker:vapid_private_key platform:authelia_client_secret_happybabytracker; do
+  f=${fk%%:*} k=${fk#*:}
   printf '%s: ' "$k"
-  sops decrypt --extract "[\"$k\"]" instance/secrets/edge.sops.yaml | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
+  sops decrypt --extract "[\"$k\"]" "instance/secrets/$f.sops.yaml" | python3 -c 'import sys; v = sys.stdin.read(); print(len(v), "characters;", "BAD (quote, backslash or line break)" if any(c in v for c in "\x27\\\r\n") else "no forbidden character")'
 done
 ```
 
@@ -151,7 +152,7 @@ session opened before it is back at `/login`.
 line break):
 
 ```sh
-sops set instance/secrets/edge.sops.yaml '["happybabytracker_internal_api_token"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
+sops set instance/secrets/tenants/happybabytracker.sops.yaml '["internal_api_token"]' "\"$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')\""
 ```
 
 Commit, merge, run **Actions → deploy** (`tailnet`): it rewrites both env files and recreates both containers; the data
