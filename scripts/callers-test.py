@@ -25,7 +25,8 @@ ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
 OWN = {"ci.yml", "app-host.yml", "db-host.yml"}  # the platform's own workflows: neither a caller nor called
 CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
-CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED)
+HOME_CALLED = sorted(p.name for p in WF.glob("home-*.yml"))  # the home side's, checked by scripts/home-callers-test.py
+CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED + HOME_CALLED)
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 PLATFORM = {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}",
             "path": "platform", "persist-credentials": False}
@@ -338,6 +339,15 @@ class Pins(unittest.TestCase):
 
     def test_the_rule(self):
         remote = "o/platform/.github/workflows/platform-{}.yml@{}"
+        home = "o/home/.github/workflows/home-{}-host.yml@{}"
+
+        def platform_at(sha):
+            return {"platform_repository": "o/platform", "platform_ref": sha}
+
+        self.assertEqual(self.problems({**{"deploy.yml": caller_text(remote.format("deploy", SHA_A))},
+                                        "db-host.yml": caller_text(home.format("db", SHA_B), platform_at(SHA_A)),
+                                        "app-host.yml": caller_text(home.format("app", SHA_B), platform_at(SHA_A))}),
+                         (0, f"1 caller(s) at o/platform@{SHA_A}; 2 home caller(s) at o/home@{SHA_B}"))
         good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A)),
                 "verify.yml": caller_text(remote.format("verify", SHA_A))}
         self.assertEqual(self.problems(good), (0, f"2 caller(s) at o/platform@{SHA_A}"))
@@ -358,6 +368,17 @@ class Pins(unittest.TestCase):
                                                   ["deploy.yml: platform_repository is not an input of the called workflow"]),
             "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/platform-verify.yml@{SHA_A}")},
                                  ["more than one platform commit", "p/platform@"]),
+            "a home caller on another platform commit": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), platform_at(SHA_B))},
+                                                         [f"runs the platform at o/platform@{SHA_B}, not at o/platform@{SHA_A}"]),
+            "a home caller on another platform repository": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), {**platform_at(SHA_A), "platform_repository": "p/platform"})},
+                                                             ["runs the platform at p/platform@"]),
+            "a home caller that names no platform": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), {"platform_ref": SHA_A})},
+                                                     ["db-host.yml: a home caller passes platform_repository and platform_ref"]),
+            "two home commits": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), platform_at(SHA_A)),
+                                  "app-host.yml": caller_text(home.format("app", SHA_B), platform_at(SHA_A))},
+                                 ["more than one home commit", f"o/home@{SHA_A} (db-host.yml)", f"o/home@{SHA_B} (app-host.yml)"]),
+            "a home caller on a branch": ({**good, "db-host.yml": caller_text(home.format("db", "main"), platform_at(SHA_A))},
+                                          ["o/home@main, which is not a full commit SHA"]),
         }
         for label, (files, wants) in cases.items():
             with self.subTest(case=label):
