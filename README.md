@@ -111,7 +111,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and one call (`docs/decisions.md`). `db-host` and `app-host` stay until the config repository's home callers have run |
+| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and one call (`docs/decisions.md`). |
 
 ## Rebuild from scratch
 

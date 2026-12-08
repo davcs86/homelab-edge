@@ -23,7 +23,7 @@ tenant_test_vars.require_example()
 
 ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
-OWN = {"ci.yml", "app-host.yml", "db-host.yml"}  # the platform's own workflows: neither a caller nor called
+OWN = {"ci.yml"}  # the platform's own workflow: neither a caller nor called
 CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
 HOME_CALLED = sorted(p.name for p in WF.glob("home-*.yml"))  # the home side's, checked by scripts/home-callers-test.py
 CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED + HOME_CALLED)

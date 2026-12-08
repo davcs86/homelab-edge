@@ -18,7 +18,7 @@ mkdir -p "$target"
 excluded=(
   instance
   roles/db_host roles/app_host playbooks/db.yml playbooks/app.yml tools templates/app-deploy
-  .github/workflows/db-host.yml .github/workflows/app-host.yml .github/workflows/home-db-host.yml .github/workflows/home-app-host.yml
+  .github/workflows/home-db-host.yml .github/workflows/home-app-host.yml
   scripts/app-deploy-template-test.py scripts/app-deploy-test.sh
   scripts/callers-test.py scripts/home-callers-test.py scripts/workflow-equivalence-test.py scripts/owner-instance-test.py
   examples/instance-home 'examples/*/secrets/h*.sops.yaml' scripts/caddy-routing-test.sh
