@@ -63,6 +63,8 @@ jobs:
         run: python3 scripts/tenant-snapshot-test.py
       - name: Gatus config renders with the expected probes (the example's sites and tenants)
         run: python3 scripts/gatus-config-test.py
+      - name: External verify targets come from the instance (sites, tenant probes, rate limits); local TLS for the request
+        run: python3 scripts/verify-external-test.py
       - name: Dead-man and boot diagnosis cover the core and every tenant project (fake docker)
         run: python3 scripts/monitoring-test.py
       - name: Portal zones (*.public, *.private) - names, tenant routes, tailnet DNS route
@@ -159,7 +161,7 @@ jobs:
         env:
           INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
         run: |
-          for t in gatus-config portal-zones tenant-manifest secrets-keys authelia-config init-secrets; do
+          for t in gatus-config portal-zones tenant-manifest secrets-keys authelia-config init-secrets verify-external; do
             python3 "scripts/$t-test.py"
           done
       - name: Backup scripts with the remote copy on, as root

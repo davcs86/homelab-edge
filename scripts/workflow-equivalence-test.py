@@ -182,12 +182,26 @@ def core_files_by_owner(job, new):
         job["steps"][index[n]] = step(new, n)
 
 
+def targets_from_the_instance(job, new):
+    """External verify reads each public site, tenant probe and rate limit from the instance (scripts/verify-external.py,
+    stage 3 leftover): the steps that named the owner's apps and their targets go, one step runs the script."""
+    gone = ["Public routes - /agent proxied, UI public, other agent paths 404, login rate limited",
+            "Staging public route - agent proxied, tool catalog private, unknown names refused, login rate limited",
+            "commsgun dashboard - public, login limited; old private name not public",
+            "happybabytracker - public health and login page; old private name not public"]
+    names = [s.get("name") for s in job["steps"]]
+    assert all(n in names for n in gone), names
+    job["steps"] = [step(new, "Targets") if s.get("name") == "Targets" else s for s in job["steps"] if s.get("name") not in gone]
+    job["steps"] += new["steps"][-2:]
+    assert new["steps"][-1]["run"].startswith("python3 scripts/verify-external.py "), new["steps"][-1]
+
+
 STATE_JOB = [two_trees, preflight, platform_actions, environment_by_input, state_in_the_instance, token_by_name, guard]
 DELTAS = {
     "deploy": {"deploy": [*STATE_JOB, after_confirm, not_in_plan_mode, host_from_inventory]},
     "init-secrets": {"init": [*STATE_JOB, ntfy_admin_password, core_files_by_owner]},
     "node-admin": {"run": STATE_JOB},
-    "verify": {"external": [two_trees, where_the_workflow_lives],
+    "verify": {"external": [two_trees, where_the_workflow_lives, targets_from_the_instance],
                "tailnet": [two_trees, platform_actions, environment_by_input]},
     "bump-tenants": {"matrix": [two_trees, platform_actions],
                      "bump": [two_trees, platform_actions, gh_names_the_caller, tenant_read_token, guard]},
