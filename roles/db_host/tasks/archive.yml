@@ -6,6 +6,7 @@
   become_user: postgres
   register: _stanza_info
   changed_when: false
+  check_mode: false
   failed_when: false
   when: db_archive_enabled and pgbackrest_repo_enabled | bool
 

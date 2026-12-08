@@ -3,6 +3,7 @@
   ansible.builtin.command: docker compose version --short
   register: _compose
   changed_when: false
+  check_mode: false
 
 # A one-shot dependency (the migrator) counts toward `up --wait` only from compose v2.17.0.
 - name: Compose is new enough for the gate

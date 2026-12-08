@@ -23,6 +23,7 @@
   become_user: postgres
   register: _settings
   changed_when: false
+  check_mode: false
 
 - name: Require TLS on, 1024 locks, UTF8 and a clean pg_hba.conf
   ansible.builtin.assert:
