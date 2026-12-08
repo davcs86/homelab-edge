@@ -30,7 +30,7 @@ Settled while building stage 3 Task 4e and exporting the platform; stage 6 start
 - **No silent skips.** The home CI fails when a home-bound suite runs with its `home_only` tests skipped.
 
 - **Home workflows' checkouts.** `home_ref` is a commit of `davcs86/homelab-proxmox` and `platform_ref` one of `davcs86/homelab-platform`. Platform workflows differ: they check the platform out at `job.workflow_sha` and take no `platform_ref` input (stage 4 Task 4), so Task 1 decides whether the home workflows follow that shape (own commit from `job.workflow_sha`, platform commit from an input) or keep both inputs.
-- **Platform code that names the owner's home keys.** `CORE_OIDC_CLIENT_KEYS` (xstockstrat), `db_role_xstockstrat_*` and `app_gate_xstockstrat_*` in `scripts/core_secret_keys.py` and `scripts/init_secrets.py` still sit in the platform. Task 1 moves them to the home side or makes them data in `home.sops.yaml`'s owner list.
+- **Platform code that names the owner's home keys.** Resolved 2026-12-08 (stage 3 leftover): `scripts/core_secret_keys.py#inventory_keys` derives them from `db_workloads`, `authelia_oidc_clients` and `hosts.yml`'s `gate_sops_key`; the platform names none.
 - **Secrets and the schema.** The home side's secrets are `home.sops.yaml` (stage 3 Task 5); the platform's `edge.sops.yaml` fallback goes away in Task 5 part 3, before the home callers repoint. The home instance values validate against `schemas/instance.schema.json` plus `schemas/instance-home.schema.json`.
 - **The callers.** `db-host.yml` and `app-host.yml` callers (stage 4 Task 6) are created in the private config repo against `davcs86/homelab-proxmox` directly once it exists; until then they pin a `homelab-edge` commit.
 

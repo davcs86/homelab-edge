@@ -3,6 +3,7 @@
 domain: natanddavehouse.com
 headscale_hostname: "hs.{{ domain }}"
 magicdns_base_domain: "ts.{{ domain }}"
+edge_derp_region_name: Edge SFO3 (embedded)
 acme_zone: "acme.{{ domain }}"          # delegated to deSEC; holds only ACME TXT records
 # One wildcard certificate each (ACME labels `public`, `private`). private_zone has no public DNS records.
 public_zone: "public.{{ domain }}"
