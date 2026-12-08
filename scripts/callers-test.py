@@ -126,7 +126,7 @@ class Callers(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "1 caller(s) at this repository@${{ github.sha }}\n"), r.stderr)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
-        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
+        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
