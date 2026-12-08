@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -65,7 +66,7 @@ class Plan(unittest.TestCase):
         self.assertEqual([(c["method"], c["url"]) for c in got[:3]],
                          [("POST", f"{u}/agent"), ("GET", f"{u}/agent/api/tools"), ("POST", f"{u}/api/auth/login")])
         self.assertEqual(got[2]["repeat"], VARS["ratelimit"]["login"]["events"] + 1)
-        self.assertFalse(any("h2.example.org" in c["url"] for c in got), "a site outside the public zone is not checked")
+        self.assertNotIn("h2.example.org", {urllib.parse.urlsplit(c["url"]).hostname for c in got}, "a site outside the public zone is not checked")
 
     def test_a_site_kind_without_checks_stops_the_plan(self):
         with self.assertRaises(SystemExit):
@@ -135,6 +136,7 @@ class Fetch(unittest.TestCase):
             "-extfile", "ext", "-out", "leaf.crt")
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        sctx.minimum_version = ssl.TLSVersion.TLSv1_2
         sctx.load_cert_chain(d / "leaf.crt", d / "leaf.key")
         cls.server.socket = sctx.wrap_socket(cls.server.socket, server_side=True)
         cls.port = cls.server.server_address[1]

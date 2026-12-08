@@ -77,6 +77,7 @@ def plan(vars, model, ip):
 def fetch(method, url, resolve=None):
     """The status code, or NO_ANSWER; TLS is verified against the runner's trust store under the URL's name."""
     u, ctx = urllib.parse.urlsplit(url), ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=TIMEOUT, context=ctx)
     body = b"{}" if method == "POST" else None
     try:
