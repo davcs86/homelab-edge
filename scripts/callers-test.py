@@ -116,30 +116,16 @@ class Actions(unittest.TestCase):
 
 
 class Callers(unittest.TestCase):
-    def test_callers_are_thin(self):
-        """A caller holds triggers and one call: no step, no second job, nothing a config repository would have to keep in step."""
-        self.assertEqual(CALLERS, ["bump-tenants.yml", "check-instance.yml", "deploy.yml", "init-secrets.yml", "node-admin.yml", "verify.yml"])
-        for name in CALLERS:
-            doc = workflow(name)
-            with self.subTest(caller=name):
-                self.assertLessEqual(set(doc), {"name", True, "run-name", "concurrency", "jobs"})
-                (job,) = doc["jobs"].values()
-                self.assertLessEqual(set(job), {"uses", "with", "secrets", "permissions"})
-                self.assertEqual(job["uses"], f"./.github/workflows/platform-{name}")
-                self.assertIn("permissions", job)
-                self.assertEqual(job.get("secrets"), "inherit" if reads_a_secret(f"platform-{name}") else None)
+    def test_this_repository_runs_no_caller(self):
+        """The owner's callers live in the private config repository only, so a second repository never deploys the same host."""
+        self.assertEqual(CALLERS, [])
 
-    def test_the_callers_here_pin_their_own_commit(self):
+    def test_ci_calls_the_platform_at_its_own_commit(self):
         r = run_callers(WF)
-        self.assertEqual((r.returncode, r.stdout), (0, f"{len(CALLERS) + 1} caller(s) at this repository@${{{{ github.sha }}}}\n"), r.stderr)
-        for name in CALLERS:
-            (job,) = workflow(name)["jobs"].values()
-            self.assertNotIn("platform_ref", job["with"], name)
-            self.assertNotIn("platform_repository", job["with"], name)
-            self.assertEqual(job["with"]["instance_path"], instance.DEFAULT, name)
+        self.assertEqual((r.returncode, r.stdout), (0, "1 caller(s) at this repository@${{ github.sha }}\n"), r.stderr)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
-        self.assertEqual(CALLED, [f"platform-{n}" for n in CALLERS])
+        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
@@ -177,13 +163,12 @@ class Callers(unittest.TestCase):
         job = ci["jobs"]["instance"]
         self.assertEqual(set(job), {"permissions", "uses", "with"})
         self.assertEqual(job["uses"], "./.github/workflows/platform-check-instance.yml")
-        self.assertEqual(job["with"], workflow("check-instance.yml")["jobs"]["check-instance"]["with"])
+        self.assertEqual(job["with"]["instance_path"], instance.DEFAULT)
         gate = ci["jobs"]["ci-gate"]
         self.assertEqual(gate["name"], "CI Gate")
         self.assertIn("instance", gate["needs"])
         self.assertEqual(gate["if"], "always()")
         self.assertEqual(gate["steps"][-1]["if"], "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
-        self.assertEqual(set(workflow("check-instance.yml")[True]), {"workflow_dispatch"})
         check = workflow("platform-check-instance.yml")
         self.assertEqual(check["permissions"], {"contents": "read"})
         self.assertFalse(reads_a_secret("platform-check-instance.yml"))
@@ -218,7 +203,6 @@ class Confirm(unittest.TestCase):
                 self.assertNotIn("failure()", str(other.get("if", "")), name)
         required = workflow("platform-deploy.yml")[True]["workflow_call"]["inputs"]["confirm"]
         self.assertEqual((required["type"], required["required"]), ("string", True))
-        self.assertTrue(workflow("deploy.yml")[True]["workflow_dispatch"]["inputs"]["confirm"]["required"])
 
     def confirm(self, where, typed, mode="tailnet"):
         script = workflow("platform-deploy.yml")["jobs"]["confirm"]["steps"][2]["run"]

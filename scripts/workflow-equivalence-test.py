@@ -3,8 +3,8 @@
 environment and every step of every job are equal once the differences listed here, each with its reason, are applied.
 An unlisted difference fails, and so does a listed one that no longer applies.
 
-The old files are read from git at BASE, so the suite needs that commit: in a clone without it (a shallow one) it fails
-and names the commit."""
+The old files are read from git at BASE and the callers at CALLERS_AT, so the suite needs both commits: in a clone without
+one (a shallow one) it fails and names the commit."""
 import copy
 import subprocess
 import sys
@@ -20,6 +20,7 @@ from child_env import child_env, isolate  # noqa: E402
 isolate()  # in-process production code starts its children under the allow-list
 
 BASE = "2a34c3932826c7409e2f63248078d2ccba510603"  # the last commit whose five workflows held their own steps
+CALLERS_AT = "d172e7c3d314f106abbd8de8e4f8a1fda6338c1d"  # the last commit with the owner's callers; they live in the config repository now
 WF = ROOT / ".github/workflows"
 NAMES = ("deploy", "verify", "init-secrets", "node-admin", "bump-tenants")
 STATE = ("deploy", "init-secrets", "node-admin")  # the ones that commit state
@@ -52,10 +53,10 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], env=child_env(), capture_output=True, text=True, check=False)
 
 
-def old(name):
-    r = git("show", f"{BASE}:.github/workflows/{name}.yml")
+def old(name, at=BASE):
+    r = git("show", f"{at}:.github/workflows/{name}.yml")
     if r.returncode != 0:
-        raise AssertionError(f"commit {BASE} is not in this clone: fetch the full history (git fetch --unshallow) and run again")
+        raise AssertionError(f"commit {at} is not in this clone: fetch the full history (git fetch --unshallow) and run again")
     return yaml.safe_load(r.stdout)
 
 
@@ -64,7 +65,7 @@ def called(name):
 
 
 def caller(name):
-    return yaml.safe_load((WF / f"{name}.yml").read_text())
+    return old(name, CALLERS_AT)
 
 
 def triggers(doc):
