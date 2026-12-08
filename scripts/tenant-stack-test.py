@@ -1182,7 +1182,13 @@ def apt_candidate(package):
     return next((line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("Candidate:")), "")
 
 
-def run_core(work: Path, edge_root: Path, args=()):
+def root_run(cmd, home: Path):
+    """cmd as root with its own HOME: root's ~/.docker or ~/.ansible in the shared test HOME breaks later non-root runs."""
+    full, env = as_root(cmd, {"HOME": str(home)})
+    return run(*full, env=env, timeout=600)
+
+
+def run_core(work: Path, edge_root: Path, home: Path, args=()):
     """site.yml's secrets and model pre_tasks, then the stack role, on this host as root; returns (rc, output)."""
     site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
     pre = [t for t in site["pre_tasks"] if t["name"] in ("Load secrets", "Tenant registry", "Tenant model")]
@@ -1199,7 +1205,7 @@ def run_core(work: Path, edge_root: Path, args=()):
         "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
         "ANSIBLE_INVENTORY": str(instance.instance_dir() / "inventory/hosts.yml"),
         "SOPS_AGE_KEY_FILE": str(tenant_test_vars.EXAMPLE / "secrets/test-age-key.txt"),
-        "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
+        "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false", "HOME": str(home)})
     cmd, full_env = as_root([ansible_playbook(), str(work / "playbooks/core.yml"), "-e", f"@{work / 'vars.json'}",
                              "--skip-tags", "public_names", *args], env)
     r = run(*cmd, env=full_env, cwd=ROOT, timeout=1800)
@@ -1229,15 +1235,17 @@ class Core(unittest.TestCase):
         self.assertEqual({k: v.get(k) for k in SWITCHES}, SWITCHES)
         taken = run("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={CORE_PROJECT}").stdout.strip()
         self.assertEqual(taken, "", f"this host already runs a compose project {CORE_PROJECT}: not touching it")
-        if run("dpkg", "--get-selections", "python3-yaml").stdout.split()[1:] != ["hold"]:  # the role holds it: undo that
-            self.addCleanup(lambda: run(*as_root(["apt-mark", "unhold", "python3-yaml"], {})[0]))
         d = Path(tempfile.mkdtemp())
+        home = d / "root-home"
+        home.mkdir()
         self.addCleanup(remove_tree, d)
+        if run("dpkg", "--get-selections", "python3-yaml").stdout.split()[1:] != ["hold"]:  # the role holds it: undo that
+            self.addCleanup(root_run, ["apt-mark", "unhold", "python3-yaml"], home)
         compose = d / "edge/compose.yml"
-        self.addCleanup(lambda: run(*as_root(["docker", "compose", "-p", CORE_PROJECT, "down", "-v", "--remove-orphans"], {})[0]))
-        rc, out = run_core(d / "work", d / "edge")
+        self.addCleanup(lambda: root_run(["docker", "compose", "-p", CORE_PROJECT, "down", "-v", "--remove-orphans"], home))
+        rc, out = run_core(d / "work", d / "edge", home)
         self.assertEqual(rc, 0, out[-20000:])
-        services = set(run(*as_root(["docker", "compose", "-f", str(compose), "config", "--services"], {})[0]).stdout.split())
+        services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
         self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia"})
         first = core_containers()
         time.sleep(30)  # a crash loop shows as a new StartedAt or a restart count
