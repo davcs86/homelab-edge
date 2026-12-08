@@ -45,6 +45,8 @@ jobs:
         run: python3 scripts/workflow-push-test.py
       - name: Callers and called workflows (thin callers at one commit, two trees, confirm before any secret, the actions' paths)
         run: python3 scripts/callers-test.py
+      - name: Home workflows (three trees, the mode checked before any secret, check mode, shared roles from the platform)
+        run: python3 scripts/home-callers-test.py
       - name: Each called workflow equals the old workflow of its name plus the listed differences
         run: python3 scripts/workflow-equivalence-test.py
       - name: The platform's CI is this one less the home side and the owner's instance

@@ -53,7 +53,8 @@ and the database host answers on 5432 and 6432. Re-run it after every change to 
      -e app_stage=bootstrap -e ansible_user=<cloud-init user> -e ansible_host=<LAN IP>
    ```
    Check **node-admin → list-devices**: the node carries its tag. Then run **db-host**, which writes the VM's `hostssl` line.
-5. **Converge.** **node-admin → mint-ci-key** (24 h), then **Actions → app-host** with the host.
+5. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → app-host** with the host and
+   mode `check` (changes nothing), then mode `converge`.
 6. **`DEPLOY_KNOWN_HOSTS`** for the app repo: the same line as step 3 with the name the app repo pins (`DEPLOY_HOST`).
 
 ### 1.2 Any other VM (by hand, as an admin over the tailnet)

@@ -256,6 +256,16 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   public `*_sha256` pin lines). It is required, not optional: a scan without it on PATH exits 2. `git-secret` was not
   chosen because it encrypts files and scans nothing. The export is not pushed anywhere until stage 3 task 3 (owner literals out of code) and task 4 (home switches) are merged.
   The committed `instance/owner-strings.txt` was derived from the instance's own domain, email and keys; the owner extends it.
+- **The home side runs as reusable workflows over three trees** (stage 4, task 6). `home-db-host` and `home-app-host` check
+  out the caller's tree at the root, the home repository at `home/` at the commit the caller's `uses:` names (`job.workflow_sha`),
+  and the platform at `platform/` at `platform_repository`@`platform_ref`; steps start in `platform/`, and
+  `ANSIBLE_ROLES_PATH=roles:../home/roles` puts the platform's roles first, so `tailnet_host`, `docker` and `secrets_load` come
+  from the pinned platform even while this repository still carries copies (it stays the platform's source until stage 6
+  archives it; the stage 4 strip was not done, owner, 2026-12-08). The platform pin is an input because it names another
+  repository; a step refuses anything but owner/name and a full SHA before the checkout, and `check-instance` fails a home
+  caller whose platform differs from the one its platform callers pin, so one platform version runs on both sides. Mode
+  `check` runs the play with `--check` and never `--diff`, which would print rendered secrets; no home task sets `check_mode`
+  (`scripts/home-callers-test.py`). `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when

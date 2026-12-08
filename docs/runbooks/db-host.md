@@ -62,7 +62,8 @@ rewrites `pg_hba.conf` whole. Passwords never go on a command line: read them fr
    ```
    It creates the `deploy` user and your admin user (`david_admin`, keys from `admin_ssh_public_keys`), hardens sshd, installs the pinned Tailscale and joins as `db` with `tag:db`. Check
    **node-admin → list-devices**: `db` carries `tag:db`.
-6. **Converge.** **node-admin → mint-ci-key** (24 h), then **Actions → db-host**. It installs the pinned packages, writes the
+6. **Converge.** **node-admin → mint-ci-key** (24 h), then, in the config repository, **Actions → db-host** with mode `check`
+   (`--check`: changes nothing, lists what would change), then with mode `converge`. It installs the pinned packages, writes the
    configuration, creates roles, databases and the TimescaleDB extension, sets passwords, builds the PgBouncer user list from
    PostgreSQL's SCRAM verifiers, and ends with checks: all four listeners answer, `ssl=on`, `max_locks_per_transaction=1024`,
    UTF8, no `pg_hba` errors, the extension version equals `db_timescaledb_version`, and a pooled query succeeds as each workload role.
