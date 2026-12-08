@@ -633,7 +633,9 @@
   when: ansible_check_mode
   changed_when: true
 
+# public_names: needs DNS and a CA for the public names; the core-start test (scripts/tenant-stack-test.py) skips it.
 - name: Publicly trusted certificates for every site, with ACME diagnostics on failure
+  tags: [public_names]
   vars:
     # One SNI per certificate Caddy manages; the wildcards (*.{{ public_zone }}, *.{{ private_zone }}) through one name each.
     _cert_check: >-
@@ -728,6 +730,7 @@
                  + _egress.stdout_lines + _caddy_acme_log.stdout_lines }}"
 
 - name: The portal answers on its public name  # noqa: command-instead-of-module
+  tags: [public_names]
   ansible.builtin.command: >-
     curl -fsS --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/api/health
@@ -735,6 +738,7 @@
   check_mode: false
 
 - name: The portal's discovery names its public issuer exactly  # noqa: command-instead-of-module
+  tags: [public_names]
   ansible.builtin.command: >-
     curl -fsS --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/.well-known/openid-configuration
@@ -744,5 +748,6 @@
   failed_when: _authelia_discovery.rc != 0 or (_authelia_discovery.stdout | from_json).issuer != 'https://' ~ authelia_public_hostname
 
 - name: Show health
+  tags: [public_names]
   ansible.builtin.debug:
     msg: "{{ _hs_health.stdout }}"
