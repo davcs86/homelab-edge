@@ -29,6 +29,33 @@ MODE_STEP = "The mode is check or converge"
 PIN_STEP = "The platform is named by repository and full commit SHA"
 HOME_ROLES = {"db_host", "app_host"}
 HOME_FILES = ["playbooks/db.yml", "playbooks/app.yml", "playbooks/instance-check.yml"]
+TASK_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
+MODULE_KEYS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.raw", "ansible.builtin.script", "command",
+               "shell", "raw", "script", "action", "local_action"}
+D = "roles/db_host/tasks/{}.yml".format
+VERIFIERS = ("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ({% for w in db_workloads %}'{{ w.role }}'"
+             "{{ ', ' if not loop.last }}{% endfor %}) ORDER BY 1;")
+# The only tasks check mode runs for real: each reviewed read-only; later tasks and templates read their results.
+PROBES = {
+    (D("main"), "Tailnet address of this host"): ("tailscale ip -4", None),
+    (D("archive"), "What the repository on the edge says about the stanza"):
+        ("pgbackrest --stanza={{ pgbackrest_stanza }} --output=json info", None),
+    (D("postgres"), "Resolve the app and admin devices on the tailnet"): ("tailscale ip -4 {{ item }}", None),
+    (D("workloads"), "Can each role log in with its password"):
+        ("psql -X -tA -h 127.0.0.1 -U {{ item.role | quote }} -d {{ item.database | quote }} -c 'SELECT 1'", None),
+    (D("workloads"), "SCRAM verifiers of the pooled roles"): ("psql -X -tA -F ' ' -d postgres -f -", VERIFIERS),
+    (D("verify"), "Settings that matter, as the server sees them"):
+        ("psql -X -tA -d postgres -c \"SELECT current_setting('ssl'), current_setting('max_locks_per_transaction'), "
+         "current_setting('server_encoding'), (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)\"", None),
+    ("roles/app_host/tasks/verify.yml", "Compose version"): ("docker compose version --short", None),
+}
+
+
+def walk(tasks):
+    for t in tasks:
+        yield t
+        for k in ("block", "rescue", "always"):
+            yield from walk(t.get(k) or [])
 
 
 def workflow(name):
@@ -137,12 +164,33 @@ class Mode(unittest.TestCase):
                     self.assertIn(f"{address}=100.64.0.9", args)
                     self.assertEqual("--limit" in args, play == "app")
 
-    def test_no_home_task_turns_check_mode_off(self):
-        """Check mode changes nothing only while no task, block, play or role entry sets check_mode."""
-        files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in (ROOT / "roles" / r).rglob("*.y*ml")]
+    def test_only_reviewed_read_only_probes_run_in_check_mode(self):
+        """Check mode changes nothing while the only tasks that run for real are the reviewed probes, word for word."""
+        files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in sorted((ROOT / "roles" / r).rglob("*.y*ml"))]
+        found = {}
         for f in files:
-            with self.subTest(file=str(f.relative_to(ROOT))):
-                self.assertNotRegex(f.read_text(), r"\bcheck_mode\b")
+            rel = str(f.relative_to(ROOT))
+            doc = yaml.safe_load(f.read_text()) or []
+            if rel.startswith("playbooks/"):
+                tasks = [t for play in doc for k in TASK_LISTS for t in play.get(k) or []]
+            else:  # defaults, vars and meta hold no task, so no check_mode either
+                tasks = doc if f.parent.name in ("tasks", "handlers") else []
+            reals = [t for t in walk(tasks) if "check_mode" in t]
+            with self.subTest(file=rel):
+                # One mention per probe: none on a play, block, role entry or keyword.
+                self.assertEqual(len(re.findall(r"\bcheck_mode\b", f.read_text())), len(reals))
+            for t in reals:
+                key = (rel, t.get("name"))
+                with self.subTest(task=key):
+                    self.assertIn(key, PROBES)
+                    self.assertNotIn(key, found, "duplicate task name")
+                    self.assertIs(t["check_mode"], False)
+                    self.assertIs(t.get("changed_when"), False)
+                    self.assertNotIn("notify", t)
+                    self.assertEqual(set(t) & MODULE_KEYS, {"ansible.builtin.command"})
+                    self.assertEqual((t["ansible.builtin.command"], (t.get("args") or {}).get("stdin")), PROBES[key])
+                found[key] = t
+        self.assertEqual(set(found), set(PROBES))
 
 
 class PlatformPin(unittest.TestCase):

@@ -264,8 +264,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   archives it; the stage 4 strip was not done, owner, 2026-12-08). The platform pin is an input because it names another
   repository; a step refuses anything but owner/name and a full SHA before the checkout, and `check-instance` fails a home
   caller whose platform differs from the one its platform callers pin, so one platform version runs on both sides. Mode
-  `check` runs the play with `--check` and never `--diff`, which would print rendered secrets; no home task sets `check_mode`
-  (`scripts/home-callers-test.py`). `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
+  `check` runs the play with `--check` and never `--diff`, which would print rendered secrets. Check mode skips every command, so
+  the probes later tasks read (`tailscale ip`, `pgbackrest info`, the `psql` reads, `docker compose version`) set
+  `check_mode: false`; first run, 2026-12-08, failed on an empty `pgbackrest info` and rendered a blank tailnet address.
+  `scripts/home-callers-test.py` allows `check_mode` only on that reviewed list, each probe's command pinned word for word. `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when

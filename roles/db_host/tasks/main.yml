@@ -18,6 +18,7 @@
   ansible.builtin.command: tailscale ip -4
   register: _tsip
   changed_when: false
+  check_mode: false
 
 - name: Keep it
   ansible.builtin.set_fact:
