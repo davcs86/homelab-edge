@@ -49,8 +49,6 @@ jobs:
         run: python3 scripts/home-callers-test.py
       - name: Each called workflow equals the old workflow of its name plus the listed differences
         run: python3 scripts/workflow-equivalence-test.py
-      - name: The platform's CI is this one less the home side and the owner's instance
-        run: python3 scripts/platform-ci-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
       - name: Platform bump script and its workflow (offline, fake gh, git without a remote)
@@ -123,12 +121,11 @@ jobs:
         run: python -m unittest tools/test_pve_setup.py
       - name: App deploy gate script against a fake docker
         run: scripts/app-deploy-test.sh
-      - name: History scan and platform export, on throwaway trees
+      - name: History scan, on throwaway trees
         run: |
           scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
           export PATH="$RUNNER_TEMP/gitleaks-bin:$PATH"
           scripts/history-scan-test.sh
-          scripts/export-platform-test.sh
 
   secrets:
     runs-on: ubuntu-24.04

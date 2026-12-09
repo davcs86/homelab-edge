@@ -1,5 +1,7 @@
 # homelab edge (DigitalOcean control node)
 
+> Platform code is developed in `davcs86/homelab-platform`; this repo takes no platform changes.
+
 Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
 public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
 
