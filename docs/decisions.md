@@ -288,7 +288,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.
 - **This repository is a frozen platform source** (stage 6, task 1). The export pipeline (`export-platform.sh`, its test, `scripts/export/`,
   `platform-ci-test.py`) is gone: platform code is developed in `davcs86/homelab-platform`, and `callers-test.py` and
-  `caddy-routing-test.sh` were copied there. The two entries below describe the export as it was.
+  `caddy-routing-test.sh` were copied there. The entries on the platform export and on what it holds describe it as it was.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when

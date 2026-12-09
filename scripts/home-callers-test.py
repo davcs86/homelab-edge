@@ -211,6 +211,7 @@ class PlatformPin(unittest.TestCase):
 
 class SharedRoles(unittest.TestCase):
     def test_every_role_the_home_side_uses_is_its_own_or_the_platforms(self):
+        # The platform's instance-paths-test.py asserts the home roles are absent from it.
         files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in (ROOT / "roles" / r).rglob("*.y*ml")]
         used = set()
         for f in files:
