@@ -211,8 +211,7 @@ class PlatformPin(unittest.TestCase):
 
 class SharedRoles(unittest.TestCase):
     def test_every_role_the_home_side_uses_is_its_own_or_the_platforms(self):
-        excluded = set(re.findall(r"\broles/(\w+)", (ROOT / "scripts/export-platform.sh").read_text()))
-        self.assertEqual(excluded, HOME_ROLES)
+        # The platform's instance-paths-test.py asserts the home roles are absent from it.
         files = [ROOT / f for f in HOME_FILES] + [p for r in HOME_ROLES for p in (ROOT / "roles" / r).rglob("*.y*ml")]
         used = set()
         for f in files:
@@ -222,7 +221,6 @@ class SharedRoles(unittest.TestCase):
         for role in used - HOME_ROLES:
             with self.subTest(role=role):
                 self.assertTrue((ROOT / "roles" / role / "tasks").is_dir())
-                self.assertNotIn(role, excluded)
 
 
 if __name__ == "__main__":
