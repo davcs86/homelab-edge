@@ -31,7 +31,7 @@ No exceptions for small or obvious tasks — honoring the letter while dodging t
 Ansible (run from GitHub Actions) for one DigitalOcean droplet: headscale + embedded DERP/STUN, Caddy as the only
 public entry point, Gatus, ntfy, twice-daily age backups, a pgBackRest repo. Human overview: `README.md`.
 
-Platform code is developed in `davcs86/homelab-platform`; this repo takes no platform changes.
+Platform code is developed in `<github-owner>/homelab-platform`; this repo takes no platform changes.
 
 ## Rules
 
